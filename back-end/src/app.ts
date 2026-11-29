@@ -35,6 +35,8 @@ import portfolioRoutes from './modules/portfolio/portfolio.routes';
 import aiRoutes from './modules/ai/ai.routes';
 import communityRoutes from './modules/community/community.routes';
 import workspaceRoutes from './modules/workspace/workspace.routes';
+import adminRoutes from './modules/admin/admin.routes';
+import { adminTelemetryCollector } from './modules/admin/adminTelemetry.collector';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -72,9 +74,19 @@ app.use(cors({
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
 }));
 
-app.use(compression());
+app.use(
+  compression({
+    filter: (req, res) => {
+      if (req.headers.accept === 'text/event-stream' || req.path.endsWith('/stream')) {
+        return false;
+      }
+      return compression.filter(req, res);
+    },
+  }),
+);
 app.use(express.json({ limit: '10mb' }));
 app.use(morgan(isProduction ? 'combined' : 'dev'));
+app.use(adminTelemetryCollector.middleware);
 
 // ── Health Check ──────────────────────────────────────
 app.get('/api/health', (_req, res) => {
@@ -124,6 +136,7 @@ app.use('/api/v1/portfolio', portfolioLimiter, portfolioRoutes);
 app.use('/api/v1/ai', aiLimiter, aiRoutes);
 app.use('/api/v1/community', portfolioLimiter, communityRoutes);
 app.use('/api/v1/workspace', portfolioLimiter, workspaceRoutes);
+app.use('/api/v1/admin', adminRoutes);
 
 // ── Error Handler ─────────────────────────────────────
 app.use(errorHandler);
