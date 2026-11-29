@@ -118,7 +118,30 @@ export interface ExecutiveOverviewResponse {
     p99: number
     requests: number
     errors5xx: number
+    rateLimited429?: number
   }>
+  rateLimit?: {
+    mode: "enforce" | "shadow"
+    algorithm: string
+    backend: "redis" | "local"
+    totalBlocked429: number
+    totalShadowBlocked: number
+    byPolicy: Array<{
+      policy: string
+      blocked: number
+      shadowBlocked: number
+      concurrencyBlocked: number
+      lastEventAt: string | null
+    }>
+    recentEvents: Array<{
+      timestamp: string
+      policy: string
+      keyPreview: string
+      shadowOnly: boolean
+      backend: "redis" | "local"
+      reason: "GCRA" | "CONCURRENCY" | "SOCKET"
+    }>
+  }
   services: Array<{
     name: string
     zone: string

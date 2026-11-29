@@ -1,6 +1,7 @@
 import { Router, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { authMiddleware, AuthRequest } from '../../middleware/auth';
+import { orderWriteLimiter } from '../../middleware/rateLimiter';
 import * as portfolioService from '../../services/portfolio.service';
 
 const router = Router();
@@ -53,7 +54,7 @@ router.get('/engine-stats', async (_req: AuthRequest, res: Response, next: NextF
   }
 });
 
-router.post('/order', async (req: AuthRequest, res: Response, next: NextFunction) => {
+router.post('/order', orderWriteLimiter, async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const body = orderSchema.parse(req.body);
     const order = await portfolioService.placeOrder(req.userId!, body);
@@ -68,7 +69,7 @@ router.post('/order', async (req: AuthRequest, res: Response, next: NextFunction
   }
 });
 
-router.patch('/order/:id', async (req: AuthRequest, res: Response, next: NextFunction) => {
+router.patch('/order/:id', orderWriteLimiter, async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const patch = amendOrderSchema.parse(req.body);
     const updated = await portfolioService.amendOrder(req.userId!, String(req.params.id), patch);
@@ -83,7 +84,7 @@ router.patch('/order/:id', async (req: AuthRequest, res: Response, next: NextFun
   }
 });
 
-router.delete('/order/:id', async (req: AuthRequest, res: Response, next: NextFunction) => {
+router.delete('/order/:id', orderWriteLimiter, async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const cancelled = await portfolioService.cancelOrder(req.userId!, String(req.params.id));
     res.json(cancelled);

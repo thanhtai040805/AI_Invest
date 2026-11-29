@@ -43,6 +43,9 @@ export const config = {
     enabled: process.env.DNSE_ENABLED === 'true',
     redisChannelPrefix: process.env.DNSE_REDIS_CHANNEL_PREFIX ?? 'dnse:event',
   },
+  rateLimit: {
+    mode: (process.env.RATE_LIMIT_MODE === 'shadow' ? 'shadow' : 'enforce') as 'enforce' | 'shadow',
+  },
   jwt: {
     accessSecret: requireEnvProduction('JWT_ACCESS_SECRET') || requireEnvProduction('JWT_SECRET'),
     refreshSecret: requireEnvProduction('JWT_REFRESH_SECRET') || requireEnvProduction('JWT_SECRET'),

@@ -1,9 +1,9 @@
 import bcrypt from 'bcryptjs';
 import { Router, Request, Response, NextFunction } from 'express';
-import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import prisma from '../../config/database';
 import { config } from '../../config';
+import { adminAuthLimiter, adminStepUpLimiter } from '../../middleware/rateLimiter';
 import {
   buildTotpOtpAuthUri,
   canonicalJsonSha256,
@@ -35,32 +35,6 @@ import {
 } from './admin.types';
 
 const router = Router();
-
-const adminAuthLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  max: 12,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    code: 'ADMIN_AUTH_RATE_LIMITED',
-    error: 'Quá nhiều yêu cầu xác thực quản trị. Vui lòng thử lại sau 60 giây.',
-  },
-});
-
-const adminStepUpLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  max: 20,
-  standardHeaders: true,
-  legacyHeaders: false,
-  keyGenerator: (req: Request) =>
-    (req as AdminRequest).adminSession?.userId ??
-    (req as AdminRequest).adminSession?.ipHash ??
-    'anonymous',
-  message: {
-    code: 'ADMIN_STEP_UP_RATE_LIMITED',
-    error: 'Quá nhiều yêu cầu xác thực Step-Up Sudo trên phiên quản trị này. Vui lòng thử lại sau 60 giây.',
-  },
-});
 
 const loginChallengeSchema = z
   .object({

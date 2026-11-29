@@ -1050,6 +1050,84 @@ export function ExecutiveOverviewModule({
               </div>
             </CobaltPanel>
           </div>
+
+          {/* Row 6: Production Rate Limit Shield (Nginx Edge + Redis Lua GCRA + Concurrency) */}
+          {overview.rateLimit && (
+            <CobaltPanel className="p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-[13.5px] font-bold text-[#0F172A]">
+                    Lá Chắn Rate Limit Đa Tầng (Nginx Edge + Redis Lua GCRA)
+                  </h3>
+                  <p className="text-[11.5px] text-[#64748B]">
+                    {overview.rateLimit.algorithm} · Verified JWT Identity + IPv6 /64 + Lease Concurrency
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <StatusBadge tone={overview.rateLimit.mode === "enforce" ? "good" : "warn"}>
+                    MODE: {overview.rateLimit.mode.toUpperCase()}
+                  </StatusBadge>
+                  <StatusBadge tone={overview.rateLimit.backend === "redis" ? "cobalt" : "warn"}>
+                    STORE: {overview.rateLimit.backend.toUpperCase()}
+                  </StatusBadge>
+                  <StatusBadge tone={overview.rateLimit.totalBlocked429 > 0 ? "warn" : "neutral"}>
+                    429 BLOCKED: {overview.rateLimit.totalBlocked429.toLocaleString("vi-VN")}
+                  </StatusBadge>
+                  {overview.rateLimit.totalShadowBlocked > 0 && (
+                    <StatusBadge tone="neutral">
+                      SHADOW: {overview.rateLimit.totalShadowBlocked.toLocaleString("vi-VN")}
+                    </StatusBadge>
+                  )}
+                </div>
+              </div>
+
+              {overview.rateLimit.byPolicy.length === 0 ? (
+                <div className="px-3 py-2.5 rounded-[5px] bg-[#F8FAFC] border border-[#E2E8F0] text-[12px] text-[#475569]">
+                  Chưa có yêu cầu nào chạm ngưỡng chặn 429 kể từ lần khởi động gần nhất — toàn bộ chính sách GCRA (Auth, Orders, Market, Screener, AI Concurrency, Admin, Socket.IO) đang vận hành ổn định.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                  <div className="rounded-[5px] border border-[#E2E8F0] overflow-hidden">
+                    <table className="w-full text-left text-[11.5px]">
+                      <thead className="bg-[#F8FAFC] text-[#64748B] border-b border-[#E2E8F0]">
+                        <tr>
+                          <th className="py-1.5 px-2.5 font-semibold">Chính sách</th>
+                          <th className="py-1.5 px-2.5 font-semibold text-right">429 Chặn</th>
+                          <th className="py-1.5 px-2.5 font-semibold text-right">Concurrency</th>
+                          <th className="py-1.5 px-2.5 font-semibold text-right">Shadow</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#F1F5F9] font-mono">
+                        {overview.rateLimit.byPolicy.slice(0, 8).map((p) => (
+                          <tr key={p.policy}>
+                            <td className="py-1.5 px-2.5 text-[#0F172A] font-medium">{p.policy}</td>
+                            <td className="py-1.5 px-2.5 text-right text-[#B91C1C]">{p.blocked}</td>
+                            <td className="py-1.5 px-2.5 text-right text-[#D97706]">{p.concurrencyBlocked}</td>
+                            <td className="py-1.5 px-2.5 text-right text-[#64748B]">{p.shadowBlocked}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div className="rounded-[5px] border border-[#E2E8F0] p-2.5 space-y-1.5 text-[11.5px]">
+                    <div className="font-semibold text-[#0F172A]">Sự kiện chặn 429 gần nhất</div>
+                    <div className="divide-y divide-[#F1F5F9] font-mono">
+                      {overview.rateLimit.recentEvents.slice(0, 6).map((ev, idx) => (
+                        <div key={`${ev.timestamp}-${idx}`} className="py-1 flex items-center justify-between gap-2">
+                          <span className="truncate text-[#0F172A]">
+                            [{ev.reason}] <span className="text-[#1E56D9]">{ev.policy}</span> · {ev.keyPreview}
+                          </span>
+                          <span className="text-[#64748B] shrink-0">
+                            {ev.shadowOnly ? "SHADOW" : "429"}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </CobaltPanel>
+          )}
         </div>
       )}
     </PanelDataBoundary>
