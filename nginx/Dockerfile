@@ -1,4 +1,4 @@
-FROM nginx:1.27-alpine
+FROM nginx:1.30-alpine
 
 # Cài đặt curl để kiểm tra healthcheck
 RUN apk add --no-cache curl
