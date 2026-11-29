@@ -360,3 +360,143 @@ body {
 ::selection {
   background: color-mix(in srgb, var(--color-mineral) 22%, transparent);
 }
+
+button:focus:not(:focus-visible),
+[role='tab']:focus:not(:focus-visible),
+a:focus:not(:focus-visible) {
+  outline: none;
+}
+
+/* ── Sovereign Admin White & Cobalt Precision Primitives ── */
+.admin-pro-panel {
+  position: relative;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    0 1px 2px rgba(15, 23, 42, 0.03),
+    0 8px 22px -14px rgba(15, 23, 42, 0.06);
+}
+
+.admin-pro-panel::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: radial-gradient(
+    240px circle at var(--mx, -240px) var(--my, -240px),
+    rgba(30, 86, 217, 0.28),
+    transparent 70%
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+.admin-inline-expand {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 200ms var(--ease-out-expo);
+}
+
+.admin-inline-expand[data-open='true'] {
+  grid-template-rows: 1fr;
+}
+
+.admin-inline-expand > div {
+  overflow: hidden;
+}
+
+@keyframes admin-stagger-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.admin-stagger-enter {
+  animation: admin-stagger-in 320ms var(--ease-out-expo) both;
+  animation-delay: calc(var(--stagger-idx, 0) * 45ms);
+}
+
+@keyframes admin-bar-grow-y {
+  from {
+    transform: scaleY(0);
+    opacity: 0.35;
+  }
+  to {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+.admin-bar-grow-y {
+  transform-box: fill-box;
+  transform-origin: bottom;
+  animation: admin-bar-grow-y 460ms var(--ease-out-expo) both;
+}
+
+@keyframes admin-bar-grow-x {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+.admin-bar-grow-x {
+  transform-origin: left center;
+  animation: admin-bar-grow-x 440ms var(--ease-out-expo) both;
+}
+
+@keyframes admin-line-draw {
+  from {
+    stroke-dashoffset: 1800;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.admin-line-draw {
+  stroke-dasharray: 1800;
+  animation: admin-line-draw 820ms var(--ease-out-expo) both;
+}
+
+@keyframes admin-flow-dash {
+  from {
+    stroke-dashoffset: 52;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.admin-flow-packet {
+  stroke-dasharray: 7 19;
+  animation: admin-flow-dash 1.8s linear infinite;
+}
+
+@keyframes admin-radar-ring {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.65;
+  }
+  100% {
+    transform: scale(2.1);
+    opacity: 0;
+  }
+}
+
+.admin-radar-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: admin-radar-ring 2.2s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}

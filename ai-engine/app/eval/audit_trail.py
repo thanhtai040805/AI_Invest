@@ -11,7 +11,7 @@ import hashlib
 import json
 import logging
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
@@ -26,6 +26,9 @@ class AuditTrailEngine:
 
     def __init__(self, db_url: Optional[str] = None):
         self.db_url = db_url or os.getenv("DATABASE_URL", "postgresql://postgres:123@localhost:5432/aiinvest")
+        self.degraded: bool = False
+        self.degraded_in_memory_count: int = 0
+        self.last_persistence_error: Optional[str] = None
         self.last_hash = self._get_latest_hash_from_db()
         logger.info(f"[AuditTrailEngine] Khởi tạo sổ cái thành công. Head Hash: {self.last_hash[:12]}...")
 
@@ -41,7 +44,7 @@ class AuditTrailEngine:
                     cur.execute("""
                         CREATE TABLE IF NOT EXISTS audit_logs (
                             id SERIAL PRIMARY KEY,
-                            timestamp TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+                            timestamp VARCHAR(64) NOT NULL,
                             agent_id VARCHAR(64) NOT NULL,
                             event_type VARCHAR(64) NOT NULL,
                             details JSONB,
@@ -61,10 +64,10 @@ class AuditTrailEngine:
     def log_event(self, agent_id: str, event_type: str, details: Dict[str, Any]) -> str:
         """
         Ghi nhận một sự kiện vào Sổ cái Bất biến SHA-256 Hash Chaining.
-        Khóa bảng EXCLUSIVE trong giao dịch để đảm bảo tính tuần tự tuyệt đối (Strict Serializability),
-        tránh đứt gãy chuỗi băm khi có nhiều agent / luồng ghi nhận đồng thời.
+        Dùng Advisory Transaction Lock để đồng bộ chuỗi hash chaining tuần tự tuyệt đối.
+        Nếu CSDL sự cố, phát cảnh báo CRITICAL + đánh dấu degraded=True (Zero Silent Fail-Open).
         """
-        timestamp = datetime.now().isoformat()
+        timestamp = datetime.now(timezone.utc).isoformat()
         clean_details = details if isinstance(details, dict) else {"payload": str(details)}
 
         from psycopg2.extras import Json
@@ -73,7 +76,6 @@ class AuditTrailEngine:
         try:
             with get_conn() as conn:
                 with conn.cursor() as cur:
-                    # Dùng Advisory Transaction Lock để đồng bộ chuỗi hash chaining an toàn mà không khóa chết bảng
                     cur.execute("""
                         CREATE TABLE IF NOT EXISTS audit_logs (
                             id SERIAL PRIMARY KEY,
@@ -102,17 +104,36 @@ class AuditTrailEngine:
 
                     cur.execute("""
                         INSERT INTO audit_logs (
-                            timestamp, agent_id, event_type, details, 
+                            timestamp, agent_id, event_type, details,
                             previous_hash, current_hash
                         ) VALUES (%s, %s, %s, %s, %s, %s);
                     """, (timestamp, str(agent_id), str(event_type), Json(clean_details), prev_hash, current_hash))
 
                     self.last_hash = current_hash
+                    self.degraded = False
+                    self.last_persistence_error = None
                     logger.debug(f"[AuditTrailEngine] Ghi log thành công: {event_type} by {agent_id}, Hash: {current_hash[:8]}")
                     return current_hash
         except Exception as e:
-            logger.warning(f"[AuditTrailEngine] Ghi log CSDL gặp lỗi ({e}), chuyển sang fallback bộ nhớ.")
-            # Fallback in-memory
+            self.degraded = True
+            self.degraded_in_memory_count += 1
+            self.last_persistence_error = str(e)
+            logger.error(f"[AuditTrailEngine] DEGRADED: Ghi log CSDL gặp lỗi ({e}), ghi nhận cảnh báo hạ tầng.")
+            try:
+                from app.infrastructure.monitoring.monitoring import monitoring_svc
+                monitoring_svc.critical(
+                    "audit_trail",
+                    f"Audit ledger DB persistence degraded: {e}",
+                    data={
+                        "degraded": True,
+                        "degraded_in_memory_count": self.degraded_in_memory_count,
+                        "agent_id": str(agent_id),
+                        "event_type": str(event_type),
+                    },
+                )
+            except Exception:
+                pass
+
             payload = {
                 "timestamp": timestamp,
                 "agent_id": str(agent_id),
@@ -124,7 +145,6 @@ class AuditTrailEngine:
             current_hash = hashlib.sha256(payload_str.encode("utf-8")).hexdigest()
             self.last_hash = current_hash
             return current_hash
-
 
     def verify_full_chain(self) -> Tuple[bool, int, Optional[str]]:
         """
@@ -150,20 +170,22 @@ class AuditTrailEngine:
         if not records:
             return True, 0, None
 
-        expected_prev = records[0][5]  # previous_hash của bản ghi đầu tiên
+        expected_prev = records[0][5]
 
         for r in records:
             rec_id, ts, agent, ev_type, details, prev_h, curr_h = r
 
-            # Kiểm tra mắt xích liên tục
             if prev_h != expected_prev:
                 err = f"ĐỨT GÃY CHUỖI BĂM tại ID={rec_id}: previous_hash ({prev_h}) != expected ({expected_prev})."
                 logger.critical(f"[AuditTrailEngine] {err}")
                 return False, rec_id, err
 
-            # Tái tính toán mã băm SHA-256 của khối
             ts_str = ts.isoformat() if hasattr(ts, "isoformat") else str(ts)
-            clean_details = details if isinstance(details, dict) else (json.loads(details) if isinstance(details, str) else {"payload": str(details)})
+            clean_details = (
+                details
+                if isinstance(details, dict)
+                else (json.loads(details) if isinstance(details, str) else {"payload": str(details)})
+            )
 
             recomputed_payload = {
                 "timestamp": ts_str,
@@ -185,6 +207,50 @@ class AuditTrailEngine:
 
         logger.info(f"[AuditTrailEngine] Toàn vẹn sổ cái được xác thực 100% ({len(records)} bản ghi).")
         return True, len(records), None
+
+    def get_chain_status(self, limit: int = 25) -> Dict[str, Any]:
+        """Trả về trạng thái kiểm toán toàn bộ chuỗi băm và danh sách các khối gần nhất cho Admin Control Plane."""
+        is_valid, checked, err = self.verify_full_chain()
+        recent_blocks: List[Dict[str, Any]] = []
+        try:
+            from app.infrastructure.database.pg_pool import get_conn
+            with get_conn() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT id, timestamp, agent_id, event_type, details, previous_hash, current_hash
+                        FROM audit_logs
+                        ORDER BY id DESC
+                        LIMIT %s;
+                        """,
+                        (max(1, min(limit, 200)),),
+                    )
+                    for r in cur.fetchall():
+                        recent_blocks.append({
+                            "id": r[0],
+                            "timestamp": r[1].isoformat() if hasattr(r[1], "isoformat") else str(r[1]),
+                            "agent_id": r[2],
+                            "event_type": r[3],
+                            "details": r[4] if isinstance(r[4], dict) else {},
+                            "previous_hash": r[5],
+                            "current_hash": r[6],
+                        })
+        except Exception as db_err:
+            if not err:
+                err = str(db_err)
+
+        return {
+            "is_valid": is_valid and not self.degraded,
+            "chain_intact": is_valid,
+            "records_checked": checked,
+            "head_hash": self.last_hash,
+            "genesis_block": self.GENESIS_BLOCK,
+            "degraded": self.degraded,
+            "degraded_in_memory_count": self.degraded_in_memory_count,
+            "last_persistence_error": self.last_persistence_error,
+            "error": err,
+            "recent_blocks": recent_blocks,
+        }
 
     def verify_chain(self) -> bool:
         """Phương thức tương thích ngược trả về boolean."""

@@ -433,8 +433,20 @@ async function revokeRefreshToken(tokenId: string) {
   });
 }
 
-function buildUserResponse(user: { id: string; email: string; displayName: string | null }) {
-  return { id: user.id, email: user.email, displayName: user.displayName };
+function buildUserResponse(user: {
+  id: string;
+  email: string;
+  displayName: string | null;
+  role?: string;
+  status?: string;
+}) {
+  return {
+    id: user.id,
+    email: user.email,
+    displayName: user.displayName,
+    role: user.role ?? 'USER',
+    status: user.status ?? 'ACTIVE',
+  };
 }
 
 router.post('/register/send-code', authLimiter, async (req: Request, res: Response, next: NextFunction) => {
@@ -540,6 +552,19 @@ router.post('/login', authLimiter, async (req: Request, res: Response, next: Nex
       res.status(401).json({ error: 'Invalid credentials' });
       return;
     }
+
+    if (user.status && user.status !== 'ACTIVE') {
+      res.status(403).json({
+        code: 'ACCOUNT_SUSPENDED',
+        error: 'Tài khoản của bạn hiện đang bị tạm khóa hoặc đình chỉ.',
+      });
+      return;
+    }
+
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { lastLoginAt: new Date() },
+    });
 
     const tokens = await createSessionTokens(user.id);
     setRefreshTokenCookie(res, tokens.refreshToken);
@@ -783,6 +808,16 @@ router.post('/refresh', async (req: Request, res: Response, next: NextFunction) 
       return;
     }
 
+    const activeUser = await prisma.user.findUnique({
+      where: { id: decoded.userId },
+      select: { id: true, status: true },
+    });
+    if (!activeUser || (activeUser.status && activeUser.status !== 'ACTIVE')) {
+      clearRefreshTokenCookie(res);
+      res.status(403).json({ code: 'ACCOUNT_SUSPENDED', error: 'Account suspended or locked' });
+      return;
+    }
+
     const tokens = await prisma.$transaction(async (tx) => {
       const consumed = await (tx as any).refreshToken.updateMany({
         where: {
@@ -843,11 +878,15 @@ router.get('/me', authMiddleware, authLimiter, async (req: AuthRequest, res: Res
   try {
     const user = await prisma.user.findUnique({
       where: { id: req.userId },
-      select: { id: true, email: true, displayName: true, createdAt: true },
+      select: { id: true, email: true, displayName: true, role: true, status: true, createdAt: true },
     });
 
     if (!user) {
       res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    if (user.status && user.status !== 'ACTIVE') {
+      res.status(403).json({ code: 'ACCOUNT_SUSPENDED', error: 'Account suspended or locked' });
       return;
     }
 
