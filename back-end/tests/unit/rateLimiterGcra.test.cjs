@@ -284,9 +284,15 @@ test('L2: Lua scripts and Nginx edge config satisfy PROD 429, Anti-Slowloris, HT
   assert.match(CONCURRENCY_ACQUIRE_LUA_SCRIPT, /ZREMRANGEBYSCORE/);
 
   const repoRoot = path.resolve(__dirname, '../../..');
+  const nginxDockerfile = fs.readFileSync(path.join(repoRoot, 'nginx/Dockerfile'), 'utf8');
+  assert.match(nginxDockerfile, /^FROM nginx:1\.30-alpine/m);
+  assert.doesNotMatch(nginxDockerfile, /nginx:1\.27/);
+
   const nginx = fs.readFileSync(path.join(repoRoot, 'nginx/nginx.conf'), 'utf8');
   assert.match(nginx, /worker_connections 4096;/);
   assert.match(nginx, /http2 on;/);
+  assert.match(nginx, /real_ip_header CF-Connecting-IP;/);
+  assert.match(nginx, /set_real_ip_from 173\.245\.48\.0\/20;/);
   assert.match(nginx, /limit_req_status 429;/);
   assert.match(nginx, /limit_conn_status 429;/);
   assert.match(nginx, /limit_conn_zone \$binary_remote_addr zone=addr_conn_zone/);
