@@ -1,49 +1,242 @@
-import rateLimit from 'express-rate-limit';
+import { Request, Response, NextFunction, RequestHandler } from 'express';
+import {
+  createGcraRateLimiter,
+  defaultIdentityKey,
+  extractClientIp,
+  hashIdentityFragment,
+  resolveVerifiedUserId,
+} from './gcraEngine';
 
-export const apiLimiter = rateLimit({
+function composeLimiters(...limiters: RequestHandler[]): RequestHandler {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    let idx = 0;
+    const step = (err?: unknown): void => {
+      if (err) {
+        next(err);
+        return;
+      }
+      if (res.headersSent || idx >= limiters.length) {
+        if (!res.headersSent) next();
+        return;
+      }
+      const fn = limiters[idx++];
+      fn(req, res, step);
+    };
+    step();
+  };
+}
+
+/**
+ * Fallback general API policy (preserved for backward compatibility).
+ * Route-specific limiters in app.ts govern each resource class directly so high-frequency
+ * market reads are never throttled by a coarse global ceiling.
+ */
+export const apiLimiter: RequestHandler = createGcraRateLimiter({
+  name: 'api_general',
+  rate: 180,
   windowMs: 60 * 1000,
-  max: 120,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: 'Too many requests, please try again later' },
+  burst: 45,
+  code: 'API_RATE_LIMITED',
+  message: 'Quá nhiều yêu cầu API. Vui lòng thử lại sau giây lát.',
 });
 
-export const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 20,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: 'Too many auth attempts, please try again later' },
+/**
+ * Dual-layer Auth Credential Limiter (IP + Hashed Email):
+ * - Layer A (IP): stops password spraying across many accounts from 1 host (20/5m, burst 10).
+ * - Layer B (Email): stops distributed credential stuffing targeting 1 account (8/5m, burst 5).
+ */
+const authIpLimiter = createGcraRateLimiter({
+  name: 'auth_cred_ip',
+  rate: 20,
+  windowMs: 5 * 60 * 1000,
+  burst: 10,
+  keyGenerator: (req) => `ip:${extractClientIp(req)}`,
+  forceEnforce: true,
+  code: 'AUTH_RATE_LIMITED',
+  message: 'Quá nhiều yêu cầu xác thực từ địa chỉ này. Vui lòng thử lại sau ít phút.',
 });
 
-export const aiLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  max: 10,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: 'AI rate limit exceeded. Please wait before sending more requests.' },
+const authEmailLimiter = createGcraRateLimiter({
+  name: 'auth_cred_account',
+  rate: 8,
+  windowMs: 5 * 60 * 1000,
+  burst: 5,
+  skip: (req) => {
+    const email = (req.body as { email?: unknown } | undefined)?.email;
+    return typeof email !== 'string' || !email.includes('@');
+  },
+  keyGenerator: (req) => {
+    const email = String((req.body as { email?: string })?.email ?? '');
+    return `acct:${hashIdentityFragment(email)}`;
+  },
+  forceEnforce: true,
+  code: 'AUTH_ACCOUNT_RATE_LIMITED',
+  message: 'Tài khoản này đang có quá nhiều lần thử đăng nhập/OTP. Vui lòng chờ ít phút.',
 });
 
-export const marketLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  max: 300,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: 'Market data rate limit exceeded.' },
+export const authLimiter: RequestHandler = composeLimiters(authIpLimiter, authEmailLimiter);
+
+/** Dedicated limiter for token rotation & logout so legitimate tab refreshes are never blocked. */
+export const authRefreshLimiter: RequestHandler = createGcraRateLimiter({
+  name: 'auth_refresh',
+  rate: 30,
+  windowMs: 5 * 60 * 1000,
+  burst: 10,
+  keyGenerator: (req) => `ip:${extractClientIp(req)}`,
+  code: 'AUTH_REFRESH_RATE_LIMITED',
+  message: 'Quá nhiều yêu cầu làm mới phiên. Vui lòng thử lại sau giây lát.',
 });
 
-export const screenerLimiter = rateLimit({
+/** Dedicated limiter for GET /auth/me keyed by verified userId (immune to Vietnam CGNAT). */
+export const authProfileLimiter: RequestHandler = createGcraRateLimiter({
+  name: 'auth_profile',
+  rate: 60,
   windowMs: 60 * 1000,
-  max: 60,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: 'Screener rate limit exceeded.' },
+  burst: 20,
+  keyGenerator: defaultIdentityKey,
+  code: 'AUTH_PROFILE_RATE_LIMITED',
+  message: 'Quá nhiều yêu cầu tải thông tin tài khoản. Vui lòng thử lại sau giây lát.',
 });
 
-export const portfolioLimiter = rateLimit({
+/** Lightweight GET routes under /api/v1/ai/* (history, status, sessions). */
+export const aiReadLimiter: RequestHandler = createGcraRateLimiter({
+  name: 'ai_read',
+  rate: 120,
   windowMs: 60 * 1000,
-  max: 120,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: 'Portfolio rate limit exceeded.' },
+  burst: 30,
+  skip: (req) => req.method !== 'GET',
+  keyGenerator: defaultIdentityKey,
+  code: 'AI_READ_RATE_LIMITED',
+  message: 'Quá nhiều yêu cầu đọc dữ liệu AI. Vui lòng thử lại sau giây lát.',
+});
+
+/**
+ * Heavy AI compute & streaming endpoints (POST /backtest, POST /research-chat/stream).
+ * Combines GCRA (10/min, burst 4) + Distributed Lease Concurrency Semaphore (max 2 concurrent streams).
+ * Preserves full exemption for GET reads, memory CRUD, and session deletes.
+ */
+export const aiLimiter: RequestHandler = createGcraRateLimiter({
+  name: 'ai_compute',
+  rate: 10,
+  windowMs: 60 * 1000,
+  burst: 4,
+  maxConcurrent: 2,
+  concurrencyLeaseMs: 180 * 1000,
+  keyGenerator: defaultIdentityKey,
+  skip: (req) => {
+    if (req.method === 'GET') return true;
+    const path = req.path ?? '';
+    const originalUrl = req.originalUrl ?? '';
+    const isResearchChat =
+      path.startsWith('/research-chat/') || originalUrl.startsWith('/api/v1/ai/research-chat/');
+    if (!isResearchChat) return false;
+    const isMemoryCrud =
+      path.startsWith('/research-chat/memories') ||
+      originalUrl.startsWith('/api/v1/ai/research-chat/memories');
+    if (isMemoryCrud && (req.method === 'PATCH' || req.method === 'DELETE' || req.method === 'POST')) {
+      return true;
+    }
+    const isSessionDelete =
+      req.method === 'DELETE' &&
+      (path.startsWith('/research-chat/sessions/') ||
+        originalUrl.startsWith('/api/v1/ai/research-chat/sessions/'));
+    return isSessionDelete;
+  },
+  code: 'AI_RATE_LIMITED',
+  message: 'AI rate limit exceeded. Please wait before sending more requests.',
+});
+
+/** High-throughput market & stock data endpoints (verified userId -> IPv6 /64). */
+export const marketLimiter: RequestHandler = createGcraRateLimiter({
+  name: 'market_data',
+  rate: 300,
+  windowMs: 60 * 1000,
+  burst: 60,
+  keyGenerator: defaultIdentityKey,
+  code: 'MARKET_RATE_LIMITED',
+  message: 'Market data rate limit exceeded.',
+});
+
+/** Cost-weighted screener limiter: complex multi-filter POST queries consume 2 units. */
+export const screenerLimiter: RequestHandler = createGcraRateLimiter({
+  name: 'screener',
+  rate: 45,
+  windowMs: 60 * 1000,
+  burst: 15,
+  cost: (req) => {
+    if (req.method !== 'POST') return 1;
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const filterKeys = Object.keys(body).length;
+    const limit = Number(body.limit ?? 0);
+    return filterKeys > 5 || limit > 50 ? 2 : 1;
+  },
+  keyGenerator: defaultIdentityKey,
+  code: 'SCREENER_RATE_LIMITED',
+  message: 'Screener rate limit exceeded.',
+});
+
+/** Portfolio / Workspace / Community standard read-write limiter keyed by verified userId. */
+export const portfolioLimiter: RequestHandler = createGcraRateLimiter({
+  name: 'portfolio_workspace',
+  rate: 120,
+  windowMs: 60 * 1000,
+  burst: 30,
+  keyGenerator: defaultIdentityKey,
+  code: 'PORTFOLIO_RATE_LIMITED',
+  message: 'Portfolio rate limit exceeded.',
+});
+
+/** Strict Order Execution Write Limiter (POST/PATCH/DELETE /api/v1/portfolio/order*). */
+export const orderWriteLimiter: RequestHandler = createGcraRateLimiter({
+  name: 'order_write',
+  rate: 12,
+  windowMs: 60 * 1000,
+  burst: 4,
+  forceEnforce: true,
+  keyGenerator: defaultIdentityKey,
+  code: 'ORDER_RATE_LIMITED',
+  message: 'Thao tác đặt/sửa/hủy lệnh quá nhanh. Vui lòng chờ vài giây rồi thử lại.',
+});
+
+/** Hardened Zero-Trust Admin Auth Limiter (Login Challenge, TOTP, WebAuthn). */
+export const adminAuthLimiter: RequestHandler = createGcraRateLimiter({
+  name: 'admin_auth',
+  rate: 12,
+  windowMs: 60 * 1000,
+  burst: 12,
+  forceEnforce: true,
+  bypassInternal: false,
+  keyGenerator: (req) => `ip:${extractClientIp(req)}`,
+  code: 'ADMIN_AUTH_RATE_LIMITED',
+  message: 'Quá nhiều yêu cầu xác thực quản trị. Vui lòng thử lại sau 60 giây.',
+});
+
+/** Hardened Zero-Trust Admin Step-Up Sudo Limiter. */
+export const adminStepUpLimiter: RequestHandler = createGcraRateLimiter({
+  name: 'admin_step_up',
+  rate: 20,
+  windowMs: 60 * 1000,
+  burst: 8,
+  forceEnforce: true,
+  bypassInternal: false,
+  keyGenerator: (req) => {
+    const uid = resolveVerifiedUserId(req);
+    if (uid) return `admin:${uid}`;
+    const ipHash = (req as { adminSession?: { ipHash?: string } }).adminSession?.ipHash;
+    return ipHash ? `admin_ip:${ipHash}` : `ip:${extractClientIp(req)}`;
+  },
+  code: 'ADMIN_STEP_UP_RATE_LIMITED',
+  message: 'Quá nhiều yêu cầu xác thực Step-Up Sudo trên phiên quản trị này. Vui lòng thử lại sau 60 giây.',
+});
+
+/** General Admin API GCRA Limiter (replaces global apiLimiter collision). */
+export const adminApiLimiter: RequestHandler = createGcraRateLimiter({
+  name: 'admin_api',
+  rate: 90,
+  windowMs: 60 * 1000,
+  burst: 30,
+  bypassInternal: false,
+  keyGenerator: defaultIdentityKey,
+  code: 'ADMIN_API_RATE_LIMITED',
+  message: 'Quá nhiều yêu cầu tới bảng điều khiển quản trị. Vui lòng giảm tần suất.',
 });

@@ -11,11 +11,12 @@ import compression from 'compression';
 import { config } from './config';
 import { errorHandler } from './middleware/errorHandler';
 import {
-  apiLimiter,
   aiLimiter,
+  aiReadLimiter,
   marketLimiter,
   screenerLimiter,
   portfolioLimiter,
+  adminApiLimiter,
 } from './middleware/rateLimiter';
 import { socketService } from './services/socket.service';
 import { redisService } from './services/redis.service';
@@ -72,6 +73,7 @@ app.use(cors({
   origin: corsOrigins,
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
+  exposedHeaders: ['RateLimit', 'RateLimit-Policy', 'Retry-After'],
 }));
 
 app.use(
@@ -125,18 +127,17 @@ app.get('/api/health/detailed', async (_req, res) => {
   }
 });
 
-// ── API Routes (per-route rate limiting) ───────────────
-app.use('/api/v1', apiLimiter);
+// ── API Routes (dedicated per-tier GCRA rate limiting — no global override) ─
 app.use('/api/v1/auth', authRoutes);
 app.use('/api/v1/market', marketLimiter, marketRoutes);
 app.use('/api/v1/stock', marketLimiter, stockRoutes);
 app.use('/api/v1/stock', marketLimiter, stockAdminRoutes);
 app.use('/api/v1/screener', screenerLimiter, screenerRoutes);
 app.use('/api/v1/portfolio', portfolioLimiter, portfolioRoutes);
-app.use('/api/v1/ai', aiLimiter, aiRoutes);
+app.use('/api/v1/ai', aiReadLimiter, aiLimiter, aiRoutes);
 app.use('/api/v1/community', portfolioLimiter, communityRoutes);
 app.use('/api/v1/workspace', portfolioLimiter, workspaceRoutes);
-app.use('/api/v1/admin', adminRoutes);
+app.use('/api/v1/admin', adminApiLimiter, adminRoutes);
 
 // ── Error Handler ─────────────────────────────────────
 app.use(errorHandler);

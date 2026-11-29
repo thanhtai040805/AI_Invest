@@ -8,7 +8,11 @@ import { z } from 'zod';
 import prisma from '../../config/database';
 import { config } from '../../config';
 import { authMiddleware, AuthRequest } from '../../middleware/auth';
-import { authLimiter } from '../../middleware/rateLimiter';
+import {
+  authLimiter,
+  authProfileLimiter,
+  authRefreshLimiter,
+} from '../../middleware/rateLimiter';
 
 const router = Router();
 const db = prisma as any;
@@ -787,7 +791,7 @@ router.post('/google', authLimiter, async (req: Request, res: Response, next: Ne
   }
 });
 
-router.post('/refresh', async (req: Request, res: Response, next: NextFunction) => {
+router.post('/refresh', authRefreshLimiter, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const refreshToken = getRefreshTokenFromRequest(req);
     if (!refreshToken) {
@@ -849,7 +853,7 @@ router.post('/refresh', async (req: Request, res: Response, next: NextFunction) 
   }
 });
 
-router.post('/logout', async (req: Request, res: Response, next: NextFunction) => {
+router.post('/logout', authRefreshLimiter, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const refreshToken = getRefreshTokenFromRequest(req);
     if (refreshToken) {
@@ -874,7 +878,7 @@ router.post('/logout', async (req: Request, res: Response, next: NextFunction) =
   }
 });
 
-router.get('/me', authMiddleware, authLimiter, async (req: AuthRequest, res: Response, next: NextFunction) => {
+router.get('/me', authMiddleware, authProfileLimiter, async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const user = await prisma.user.findUnique({
       where: { id: req.userId },

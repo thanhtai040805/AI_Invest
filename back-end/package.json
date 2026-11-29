@@ -7,7 +7,7 @@
     "build": "tsc",
     "test": "npm run build && npm run test:critical && npm run test:admin",
     "test:admin": "node --test tests/admin/adminControlPlane.test.cjs",
-    "test:critical": "node --test tests/shadowFill.test.cjs tests/unit/portfolioAccounting.test.cjs tests/unit/marketQuote.test.cjs tests/unit/matchingEngine.test.cjs tests/service/stockSync.test.cjs tests/service/validation.test.cjs",
+    "test:critical": "node --test tests/shadowFill.test.cjs tests/unit/portfolioAccounting.test.cjs tests/unit/marketQuote.test.cjs tests/unit/matchingEngine.test.cjs tests/unit/rateLimiterGcra.test.cjs tests/service/stockSync.test.cjs tests/service/validation.test.cjs",
     "test:portfolio": "node --test tests/unit/portfolioAccounting.test.cjs tests/service/portfolioSnapshot.test.cjs",
     "start": "node dist/app.js",
     "db:generate": "prisma generate",

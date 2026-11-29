@@ -548,6 +548,10 @@ export class AdminControlService {
       platformPulseSeries: dbStats.platformPulseSeries,
       recentAuditEvents: dbStats.recentAuditEvents,
       latencySeries: latency.series,
+      rateLimit: adminTelemetryCollector.getRateLimitSnapshot(
+        config.rateLimit.mode,
+        redisStats.connected,
+      ),
       services,
       aiEngineHealth: aiReachable ? (aiHealthRes as { data?: Record<string, unknown> }).data ?? null : null,
       featureFlags: flags,
