@@ -1727,6 +1727,228 @@ export const adminApi = {
       method: "PATCH",
       body: JSON.stringify(patch),
     }),
+
+  getTrafficRadar: (params?: {
+    days?: number
+    filter?: "ALL" | "USER" | "GUEST" | "BOT_PROBE" | "FRICTION"
+    country?: string
+  }) => {
+    const qs = new URLSearchParams()
+    if (params?.days) qs.set("days", String(params.days))
+    if (params?.filter) qs.set("filter", params.filter)
+    if (params?.country && params.country !== "ALL") qs.set("country", params.country)
+    const suffix = qs.toString() ? `?${qs.toString()}` : ""
+    return adminFetch<TrafficRadarSnapshot>(`/traffic/radar${suffix}`)
+  },
+
+  getUserJourney: (userId: string, days = 14) =>
+    adminFetch<UserJourneyResponse>(`/traffic/user-journey/${encodeURIComponent(userId)}?days=${days}`),
+
+  getBlockedIps: () =>
+    adminFetch<{ activeBans: BlockedIpItem[] }>("/traffic/blocked-ips"),
+
+  blockTrafficIp: (body: {
+    ipHash?: string
+    rawIp?: string
+    ipMasked?: string
+    country?: string
+    countryName?: string
+    durationMinutes: 15 | 60 | 1440 | 10080
+    reason: string
+  }) =>
+    adminFetch<{ blocked: BlockedIpItem; activeBans: BlockedIpItem[] }>("/traffic/block-ip", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  unblockTrafficIp: (ipHash: string) =>
+    adminFetch<{ removed: boolean; activeBans: BlockedIpItem[] }>(
+      `/traffic/block-ip/${encodeURIComponent(ipHash)}`,
+      { method: "DELETE" },
+    ),
+}
+
+export interface BlockedIpItem {
+  ipHash: string
+  ipMasked: string
+  country: string
+  countryName: string
+  reason: string
+  blockedBy: string
+  blockedByRole: string
+  blockedAt: string
+  expiresAt: string
+  durationMinutes: 15 | 60 | 1440 | 10080
+  blockedHits: number
+  remainingSeconds: number
+}
+
+export interface TrafficCohortSummary {
+  totalRegistered: number
+  newUsersPeriod: number
+  guestSessionsEstimate: number
+  activatedCount: number
+  activationRatePct: number
+  aiAdoptionOfActivePct: number
+  tiers: Array<{
+    key: "order" | "research" | "active" | "dormant"
+    label: string
+    shortLabel: string
+    count: number
+    sharePct: number
+  }>
+}
+
+export interface TrafficGlobeMarker {
+  code: string
+  name: string
+  cityLabel: string
+  lat: number
+  lng: number
+  hits: number
+  onlineCount: number
+  botHits: number
+  tone: "cobalt" | "emerald" | "crimson"
+  size: number
+}
+
+export interface TrafficRadarSnapshot {
+  timestamp: string
+  windowDays: number
+  kpis: {
+    onlineNow: number
+    onlineAuthenticated: number
+    socketConnections: number
+    totalHitsPeriod: number
+    humanHitsPeriod: number
+    botProbesPeriod: number
+    countriesCount: number
+    frictionEventsPeriod: number
+    blockedIpsCount?: number
+  }
+  globeMarkers: TrafficGlobeMarker[]
+  countries: Array<{
+    code: string
+    name: string
+    pop: string | null
+    cityLabel: string
+    lat: number
+    lng: number
+    hits: number
+    sharePct: number
+    onlineCount: number
+    botHits: number
+    tone: "cobalt" | "emerald" | "crimson"
+  }>
+  onlineSessions: Array<{
+    key: string
+    userId: string | null
+    displayName: string
+    emailMask: string | null
+    role: string | null
+    country: string
+    countryName: string
+    cityLabel: string
+    device: "DESKTOP" | "MOBILE" | "TABLET" | "BOT"
+    browser: string
+    currentRoute: string
+    currentLabel: string
+    activeTicker: string | null
+    hits: number
+    activeMinutes: number
+    lastSeenIso: string
+  }>
+  cohortSummary?: TrafficCohortSummary
+  funnel: Array<{
+    stage: string
+    count: number
+    key: string
+    note?: string
+  }>
+  blockedIps?: BlockedIpItem[]
+  trafficClassBreakdown: Array<{ key: string; label: string; count: number }>
+  deviceBreakdown: Array<{ key: string; count: number }>
+  browserBreakdown: Array<{ key: string; count: number }>
+  hotTickers: Array<{ key: string; count: number }>
+  topFeatures: Array<{ key: string; count: number }>
+  frictionAlerts: Array<{ kind: string; path: string; count: number }>
+  recentKnocks: Array<{
+    id: string
+    timestamp: string
+    method: string
+    path: string
+    label: string
+    statusCode: number
+    durationMs: number
+    country: string
+    countryName: string
+    pop: string | null
+    cityLabel: string
+    ipMasked: string
+    ipHash: string
+    isLoopback?: boolean
+    isBlocked?: boolean
+    isCurrentAdminIp?: boolean
+    cfRay: string | null
+    device: "DESKTOP" | "MOBILE" | "TABLET" | "BOT"
+    browser: string
+    trafficClass: "USER" | "GUEST" | "BOT_PROBE"
+    userId: string | null
+    userDisplayName: string | null
+    userEmailMask: string | null
+    ticker: string | null
+    isFriction: boolean
+    isSuspicious: boolean
+    suspiciousReason: string | null
+  }>
+  selectableUsers: Array<{
+    id: string
+    displayName: string
+    emailMask: string
+    role: string
+    lastLoginAt: string | null
+  }>
+  storageGuard: {
+    ringBufferUsed: number
+    ringBufferCap: number
+    ringBufferRamKb: number
+    rollupRows: number
+    userEventRows: number
+    estimatedDbKb: number
+    retentionDays: number
+    hourlyCapPerUser: number
+    totalObservedSinceBoot: number
+  }
+}
+
+export interface UserJourneyResponse {
+  user: {
+    id: string
+    displayName: string
+    emailMask: string
+    role: string
+    status: string
+    lastLoginAt: string | null
+    createdAt: string
+  }
+  windowDays: number
+  stats: {
+    totalActions: number
+    activeDaysCount: number
+    ordersCount: number
+    aiRunsCount: number
+  }
+  favoriteTickers: Array<{ ticker: string; count: number }>
+  timeline: Array<{
+    id: string
+    timestamp: string
+    category: "NAV" | "TICKER" | "ORDER" | "AI" | "AUTH"
+    label: string
+    route: string | null
+    ticker: string | null
+    country: string | null
+    device: string | null
+  }>
 }
 
 export function subscribeAdminTelemetryStream(

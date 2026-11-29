@@ -4,6 +4,7 @@ import prisma from '../../config/database';
 import { authMiddleware, optionalAuth, AuthRequest } from '../../middleware/auth';
 import { getSnapshot } from '../../services/portfolio.service';
 import { cached } from '../../utils/cache';
+import { trafficRadarService } from '../admin/trafficRadar.service';
 
 const router = Router();
 const db = prisma as any;
@@ -249,6 +250,38 @@ router.delete('/watchlists/:id', authMiddleware, async (req: AuthRequest, res, n
     if (!result.count) { res.status(404).json({ code: 'NOT_FOUND', message: 'Không tìm thấy danh sách theo dõi.' }); return; }
     res.status(204).send();
   } catch (error) { next(error); }
+});
+
+const NO_CONTROL_CHARS_RE = /^[^\u0000-\u001F\u007F]*$/;
+const VALID_BEACON_ROUTE_RE = /^\/[a-z0-9/_-]{0,60}$/i;
+const VALID_BEACON_TICKER_RE = /^[A-Za-z0-9]{2,10}$/;
+
+const telemetryBeaconSchema = z
+  .object({
+    events: z
+      .array(
+        z
+          .object({
+            eventType: z.enum(['PAGE_VIEW', 'TICKER_VIEW', 'SEARCH', 'AI_QUERY', 'ORDER_SUBMIT', 'LOGIN']),
+            route: z.string().trim().max(64).regex(VALID_BEACON_ROUTE_RE).optional(),
+            ticker: z.string().trim().max(10).regex(VALID_BEACON_TICKER_RE).optional(),
+            label: z.string().trim().max(160).regex(NO_CONTROL_CHARS_RE).optional(),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(10),
+  })
+  .strict();
+
+router.post('/telemetry/events', optionalAuth, (req: AuthRequest, res: Response) => {
+  const parsed = telemetryBeaconSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(204).send();
+    return;
+  }
+  const result = trafficRadarService.ingestClientBeacon(req, parsed.data.events);
+  res.status(202).json(result);
 });
 
 export default router;

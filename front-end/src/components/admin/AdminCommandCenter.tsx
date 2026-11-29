@@ -6,6 +6,7 @@ import {
   Bot,
   Coins,
   FileCheck2,
+  Globe,
   KeyRound,
   LogOut,
   PanelLeftClose,
@@ -45,9 +46,10 @@ import { ExecutiveOverviewModule } from "./ExecutiveOverviewModule"
 import { OrderBookAnalyticsModule } from "./OrderBookAnalyticsModule"
 import { Quant12AgentsModule } from "./Quant12AgentsModule"
 import { TokenManagementModule } from "./TokenManagementModule"
+import { TrafficRadarModule } from "./TrafficRadarModule"
 import { UserManagementModule } from "./UserManagementModule"
 
-export type ModuleId = "overview" | "users" | "tokens" | "orders" | "quant" | "sag" | "security"
+export type ModuleId = "overview" | "traffic" | "users" | "tokens" | "orders" | "quant" | "sag" | "security"
 
 interface ModuleDef {
   id: ModuleId
@@ -59,12 +61,13 @@ interface ModuleDef {
 
 const MODULES: ModuleDef[] = [
   { id: "overview", label: "Tổng quan & Hạ tầng", shortHint: "Alt+1", icon: Activity, permission: "telemetry:read" },
-  { id: "users", label: "Quản lý Người dùng", shortHint: "Alt+2", icon: Users, permission: "iam:read" },
-  { id: "tokens", label: "Quản lý Token AI", shortHint: "Alt+3", icon: Coins, permission: "finops:read" },
-  { id: "orders", label: "Sổ lệnh Người dùng", shortHint: "Alt+4", icon: ReceiptText, permission: "oms:read" },
-  { id: "quant", label: "12 Agents & Rủi ro Quỹ", shortHint: "Alt+5", icon: Bot, permission: "quant:read" },
-  { id: "sag", label: "Kiểm định SAG & BCTC", shortHint: "Alt+6", icon: FileCheck2, permission: "sag:read" },
-  { id: "security", label: "Bảo mật & Sổ cái SHA-256", shortHint: "Alt+7", icon: ShieldCheck, permission: "audit:read" },
+  { id: "traffic", label: "Radar Lưu lượng & Hành vi", shortHint: "Alt+2", icon: Globe, permission: "telemetry:read" },
+  { id: "users", label: "Quản lý Người dùng", shortHint: "Alt+3", icon: Users, permission: "iam:read" },
+  { id: "tokens", label: "Quản lý Token AI", shortHint: "Alt+4", icon: Coins, permission: "finops:read" },
+  { id: "orders", label: "Sổ lệnh Người dùng", shortHint: "Alt+5", icon: ReceiptText, permission: "oms:read" },
+  { id: "quant", label: "12 Agents & Rủi ro Quỹ", shortHint: "Alt+6", icon: Bot, permission: "quant:read" },
+  { id: "sag", label: "Kiểm định SAG & BCTC", shortHint: "Alt+7", icon: FileCheck2, permission: "sag:read" },
+  { id: "security", label: "Bảo mật & Sổ cái SHA-256", shortHint: "Alt+8", icon: ShieldCheck, permission: "audit:read" },
 ]
 
 function getHosePhaseIct(): string {
@@ -299,7 +302,7 @@ export function AdminCommandCenter() {
     )
   }, [sessionUserId, canReadTelemetry])
 
-  // Global Keyboard Shortcuts (Ctrl+K, [, Alt+1..7, ESC)
+  // Global Keyboard Shortcuts (Ctrl+K, [, Alt+1..8, ESC)
   useEffect(() => {
     if (!session) return
     const onKey = (e: KeyboardEvent) => {
@@ -318,7 +321,7 @@ export function AdminCommandCenter() {
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return
       if (e.key === "[") {
         setSidebarCollapsed((c) => !c)
-      } else if (e.altKey && /^[1-7]$/.test(e.key)) {
+      } else if (e.altKey && /^[1-9]$/.test(e.key)) {
         const idx = Number(e.key) - 1
         const target = visibleModules[idx]
         if (target) selectModule(target.id)
@@ -535,6 +538,14 @@ export function AdminCommandCenter() {
               onReload={loadOverview}
               onNavigateModule={(nextMod) => selectModule(nextMod)}
               onNotify={notify}
+            />
+          )}
+
+          {/* MODULE 2: GLOBAL TRAFFIC RADAR (3D GLOBE) & USER BEHAVIOR JOURNEY */}
+          {activeModule === "traffic" && (
+            <TrafficRadarModule
+              canReadIam={session.permissions.includes("iam:read")}
+              canManageIpBlock={session.permissions.includes("iam:manage_user")}
             />
           )}
 
