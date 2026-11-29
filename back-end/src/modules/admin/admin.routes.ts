@@ -4,6 +4,7 @@ import { z } from 'zod';
 import prisma from '../../config/database';
 import { config } from '../../config';
 import { adminAuthLimiter, adminStepUpLimiter } from '../../middleware/rateLimiter';
+import { extractClientIp } from '../../middleware/gcraEngine';
 import {
   buildTotpOtpAuthUri,
   canonicalJsonSha256,
@@ -27,10 +28,13 @@ import { adminDeepOpsService } from './adminDeepOps.service';
 import { adminFinOpsService } from './adminFinops.service';
 import { adminLedgerService } from './adminLedger.service';
 import { adminSessionService } from './adminSession.service';
+import { trafficRadarService } from './trafficRadar.service';
+import { ipBlockService } from './ipBlock.service';
 import {
   ADMIN_ROLES,
   AdminRequest,
   ROLE_PERMISSIONS,
+  hasAdminPermission,
   isAdminRole,
 } from './admin.types';
 
@@ -245,6 +249,23 @@ const featureFlagsPatchSchema = z
     researchMaxConcurrency: z.number().int().min(1).max(32).optional(),
     finopsDailyBudgetUsd: z.number().min(1).max(10_000).optional(),
     newRegistrationsEnabled: z.boolean().optional(),
+  })
+  .strict();
+
+const blockIpSchema = z
+  .object({
+    ipHash: z.string().trim().regex(/^[a-f0-9]{64}$/i).optional(),
+    rawIp: z.string().trim().min(3).max(64).optional(),
+    ipMasked: z.string().trim().max(48).optional(),
+    country: z.string().trim().max(8).optional(),
+    countryName: z.string().trim().max(64).optional(),
+    durationMinutes: z.union([
+      z.literal(15),
+      z.literal(60),
+      z.literal(1440),
+      z.literal(10080),
+    ]),
+    reason: z.string().trim().min(4).max(300),
   })
   .strict();
 
@@ -886,6 +907,122 @@ router.get('/overview', requireAdminPermission('telemetry:read'), async (req: Ad
     res.json(data);
   } catch (err) {
     forwardRouteError(err, res, next);
+  }
+});
+
+router.get('/traffic/radar', requireAdminPermission('telemetry:read'), async (req: AdminRequest, res: Response, next: NextFunction) => {
+  try {
+    const daysRaw = Number(req.query.days ?? 7);
+    const days = Number.isFinite(daysRaw) ? daysRaw : 7;
+    const filterRaw = String(req.query.filter ?? 'ALL').toUpperCase();
+    const filter = (['ALL', 'USER', 'GUEST', 'BOT_PROBE', 'FRICTION'].includes(filterRaw)
+      ? filterRaw
+      : 'ALL') as 'ALL' | 'USER' | 'GUEST' | 'BOT_PROBE' | 'FRICTION';
+    const country = typeof req.query.country === 'string' ? req.query.country : undefined;
+    const snapshot = await trafficRadarService.getRadarSnapshot({
+      days,
+      filter,
+      country,
+      currentAdminIp: extractClientIp(req),
+      canReadIam: hasAdminPermission(req.adminSession!.role, 'iam:read'),
+    });
+    res.json(snapshot);
+  } catch (err) {
+    forwardRouteError(err, res, next);
+  }
+});
+
+router.get('/traffic/blocked-ips', requireAdminPermission('telemetry:read'), async (_req: AdminRequest, res: Response, next: NextFunction) => {
+  try {
+    const activeBans = await ipBlockService.listActiveBans();
+    res.json({ activeBans });
+  } catch (err) {
+    forwardRouteError(err, res, next);
+  }
+});
+
+router.post('/traffic/block-ip', requireAdminPermission('iam:manage_user'), async (req: AdminRequest, res: Response, next: NextFunction) => {
+  try {
+    const session = req.adminSession!;
+    const parsed = blockIpSchema.parse(req.body);
+    const blocked = await ipBlockService.blockIp({
+      ...parsed,
+      actorEmailMask: session.emailMask,
+      actorRole: session.role,
+      actorSessionIpHash: session.ipHash,
+      actorRequestIp: extractClientIp(req),
+    });
+
+    await adminLedgerService.appendLog({
+      actorId: session.userId,
+      actorEmailMask: session.emailMask,
+      actorRole: session.role,
+      ipHash: session.ipHash,
+      action: 'TRAFFIC_IP_TEMP_BLOCKED',
+      tier: 'TIER_1',
+      targetType: 'ip_block',
+      targetId: blocked.ipHash.slice(0, 16),
+      diffSummary: {
+        ipMasked: blocked.ipMasked,
+        country: blocked.country,
+        durationMinutes: blocked.durationMinutes,
+        reason: blocked.reason,
+        expiresAt: blocked.expiresAt,
+      },
+    });
+
+    const activeBans = await ipBlockService.listActiveBans();
+    res.status(201).json({ blocked, activeBans });
+  } catch (err) {
+    forwardRouteError(err, res, next);
+  }
+});
+
+router.delete('/traffic/block-ip/:ipHash', requireAdminPermission('iam:manage_user'), async (req: AdminRequest, res: Response, next: NextFunction) => {
+  try {
+    const session = req.adminSession!;
+    const ipHash = String(req.params.ipHash ?? '').trim();
+    const result = await ipBlockService.unblockIp(ipHash);
+
+    await adminLedgerService.appendLog({
+      actorId: session.userId,
+      actorEmailMask: session.emailMask,
+      actorRole: session.role,
+      ipHash: session.ipHash,
+      action: 'TRAFFIC_IP_UNBLOCKED',
+      tier: 'TIER_1',
+      targetType: 'ip_block',
+      targetId: ipHash.slice(0, 16),
+      diffSummary: {
+        removed: result.removed,
+        ipMasked: result.record?.ipMasked ?? null,
+        country: result.record?.country ?? null,
+      },
+    });
+
+    const activeBans = await ipBlockService.listActiveBans();
+    res.json({ removed: result.removed, activeBans });
+  } catch (err) {
+    forwardRouteError(err, res, next);
+  }
+});
+
+router.get('/traffic/user-journey/:userId', requireAdminPermission('iam:read'), async (req: AdminRequest, res: Response, next: NextFunction) => {
+  try {
+    const userId = String(req.params.userId ?? '').trim();
+    if (!userId) {
+      res.status(400).json({ code: 'INVALID_USER_ID', error: 'Thiếu mã người dùng.' });
+      return;
+    }
+    const daysRaw = Number(req.query.days ?? 14);
+    const journey = await trafficRadarService.getUserJourney(userId, Number.isFinite(daysRaw) ? daysRaw : 14);
+    if (!journey) {
+      res.status(404).json({ code: 'USER_NOT_FOUND', error: 'Không tìm thấy người dùng.' });
+      return;
+    }
+    res.json(journey);
+  } catch (err) {
+    next(err);
   }
 });
 

@@ -36,6 +36,7 @@ model User {
   checkedApprovals    AdminApprovalRequest[] @relation("AdminApprovalChecker")
   adminAuditLogs      AdminAuditLog[]
   aiUsageLedgers      AiUsageLedger[]
+  activityEvents      UserActivityEvent[]
 
   @@index([role, status], map: "idx_users_role_status")
   @@index([createdAt(sort: Desc), id(sort: Desc)], map: "idx_users_created_keyset")
@@ -1196,4 +1197,33 @@ model AiUsageLedger {
   @@index([userId, createdAt(sort: Desc)], map: "idx_ai_usage_user_created")
   @@index([model, createdAt(sort: Desc)], map: "idx_ai_usage_model_created")
   @@map("ai_usage_ledger")
+}
+
+model AnalyticsDailyRollup {
+  dayIct     String   @map("day_ict") @db.VarChar(10)
+  metricType String   @map("metric_type") @db.VarChar(32)
+  metricKey  String   @map("metric_key") @db.VarChar(120)
+  hitCount   Int      @default(0) @map("hit_count")
+  updatedAt  DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@id([dayIct, metricType, metricKey])
+  @@index([metricType, dayIct(sort: Desc)], map: "idx_analytics_rollup_type_day")
+  @@map("analytics_daily_rollups")
+}
+
+model UserActivityEvent {
+  id        BigInt   @id @default(autoincrement())
+  userId    String   @map("user_id")
+  eventType String   @map("event_type") @db.VarChar(32)
+  route     String?  @db.VarChar(120)
+  ticker    String?  @db.VarChar(16)
+  label     String   @db.VarChar(160)
+  country   String?  @db.VarChar(8)
+  device    String?  @db.VarChar(24)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt(sort: Desc)], map: "idx_user_activity_user_created")
+  @@index([createdAt], map: "idx_user_activity_created_ttl")
+  @@map("user_activity_events")
 }

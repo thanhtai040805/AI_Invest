@@ -38,6 +38,8 @@ import communityRoutes from './modules/community/community.routes';
 import workspaceRoutes from './modules/workspace/workspace.routes';
 import adminRoutes from './modules/admin/admin.routes';
 import { adminTelemetryCollector } from './modules/admin/adminTelemetry.collector';
+import { trafficRadarService } from './modules/admin/trafficRadar.service';
+import { ipBlockService } from './modules/admin/ipBlock.service';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -89,6 +91,8 @@ app.use(
 app.use(express.json({ limit: '10mb' }));
 app.use(morgan(isProduction ? 'combined' : 'dev'));
 app.use(adminTelemetryCollector.middleware);
+app.use(trafficRadarService.middleware);
+app.use(ipBlockService.middleware);
 
 // ── Health Check ──────────────────────────────────────
 app.get('/api/health', (_req, res) => {
@@ -164,6 +168,7 @@ async function bootstrap(): Promise<void> {
   }
 
   server.listen(config.port, () => {
+    trafficRadarService.startBackgroundWorkers();
     console.log(`
   ╔══════════════════════════════════════════════╗
   ║   AIInvest Backend v1.0                      ║
@@ -186,6 +191,7 @@ bootstrap().catch((err) => {
 async function shutdown(): Promise<void> {
   console.log('Shutting down...');
   shutdownScheduler();
+  await trafficRadarService.shutdown();
   await dnseRelayService.stop();
   socketService.shutdown();
   await redisService.disconnect();
