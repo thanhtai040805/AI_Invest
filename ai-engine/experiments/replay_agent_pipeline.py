@@ -69,6 +69,17 @@ class ReplayAudit:
         return True, len(self.events), None
 
 
+DNSE_HISTORICAL_QUOTE_START = date(2026, 8, 12)
+
+
+def default_replay_end_date(now_vn: datetime | None = None) -> date:
+    """Return today's VN date after the 15:00 market close, otherwise yesterday."""
+    current = now_vn or datetime.now(ZoneInfo("Asia/Ho_Chi_Minh"))
+    if current.tzinfo is not None:
+        current = current.astimezone(ZoneInfo("Asia/Ho_Chi_Minh"))
+    return current.date() if current.time() >= day_time(15, 0) else (current.date() - timedelta(days=1))
+
+
 def market_dates(end: date, count: int) -> list[date]:
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
@@ -78,6 +89,41 @@ def market_dates(end: date, count: int) -> list[date]:
         )
         days = [row[0] for row in cur.fetchall()]
     return sorted(days)
+
+
+def market_dates_between(start: date, end: date) -> list[date]:
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """SELECT DISTINCT date FROM market_data_daily_calculation
+               WHERE date >= %s AND date <= %s ORDER BY date ASC""",
+            (start, end),
+        )
+        return [row[0] for row in cur.fetchall()]
+
+
+def resolve_replay_days(
+    *,
+    end_date: date,
+    start_str: str | None = None,
+    days_count: int | None = None,
+) -> list[date]:
+    """Resolve replay sessions: explicit `--start`, explicit `--days`, or full window from 2026-08-12."""
+    if start_str:
+        start_date = date.fromisoformat(start_str)
+        if start_date > end_date:
+            raise ValueError(f"--start ({start_date}) must not be after --end ({end_date}).")
+        days = market_dates_between(start_date, end_date)
+    elif days_count is not None:
+        days = market_dates(end_date, int(days_count))
+    else:
+        days = market_dates_between(DNSE_HISTORICAL_QUOTE_START, end_date)
+
+    if days and days[0] < DNSE_HISTORICAL_QUOTE_START:
+        raise ValueError(
+            f"DNSE historical bid/ask archive starts on {DNSE_HISTORICAL_QUOTE_START.isoformat()}; "
+            f"earliest requested session is {days[0].isoformat()}."
+        )
+    return days
 
 
 def previous_market_date(current: date) -> date:
@@ -792,12 +838,14 @@ async def run(args: argparse.Namespace) -> None:
     if end_date > now_vn.date() or (end_date == now_vn.date() and now_vn.time() < day_time(15, 0)):
         raise ValueError("Replay can include today's session only after the 15:00 market close.")
 
-    days = market_dates(end_date, args.days)
+    days = resolve_replay_days(
+        end_date=end_date,
+        start_str=getattr(args, "start", None),
+        days_count=getattr(args, "days", None),
+    )
     if not days:
         print(f"Không có dữ liệu ngày giao dịch trước ngày {end_date}.")
         return
-    if len(days) > 52:
-        raise ValueError(f"DNSE historical bid/ask is available for at most 52 sessions; requested {len(days)}.")
 
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute("""
@@ -1262,8 +1310,18 @@ async def run(args: argparse.Namespace) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Chạy Historical Paper Trading trực tiếp trên PostgreSQL (Zero SQLite)")
-    parser.add_argument("--end", default=(datetime.now(ZoneInfo("Asia/Ho_Chi_Minh")).date() - timedelta(days=1)).isoformat())
-    parser.add_argument("--days", type=int, default=30)
+    parser.add_argument(
+        "--start",
+        default=None,
+        help="Ngày bắt đầu YYYY-MM-DD (mặc định tự động từ 2026-08-12 nếu không truyền --days)",
+    )
+    parser.add_argument("--end", default=default_replay_end_date().isoformat())
+    parser.add_argument(
+        "--days",
+        type=int,
+        default=None,
+        help="Số phiên lùi từ --end (tùy chọn; nếu bỏ trống sẽ chạy trọn từ 2026-08-12 đến --end)",
+    )
     parser.add_argument("--symbols", nargs="+", default=None, help="Optional explicit ticker filter; default scans the production HOSE stock master")
     parser.add_argument("--max-candidates", type=int, default=3)
     parser.add_argument("--capital", type=float, default=1_000_000_000)
