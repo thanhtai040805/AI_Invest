@@ -52,7 +52,8 @@ class PortfolioOptimizer:
             is_correlated = False
             for existing in selected_tickers:
                 if existing in corr_matrix.index and ticker in corr_matrix.columns:
-                    if corr_matrix.loc[existing, ticker] > self.correlation_limit:
+                    raw_corr = corr_matrix.loc[existing, ticker]
+                    if pd.notna(raw_corr) and float(raw_corr) > self.correlation_limit:
                         is_correlated = True
                         break
 
@@ -227,10 +228,12 @@ class PortfolioOptimizer:
                 if corr_matrix is not None and not corr_matrix.empty and ticker in corr_matrix.columns:
                     for peer in list(held_tickers) + selected_tickers:
                         if peer != ticker and peer in corr_matrix.index:
-                            rho = float(corr_matrix.loc[peer, ticker])
-                            if rho > correlation_limit:
-                                high_corr_peer = (peer, rho)
-                                break
+                            raw_rho = corr_matrix.loc[peer, ticker]
+                            if pd.notna(raw_rho):
+                                rho = float(raw_rho)
+                                if rho > correlation_limit:
+                                    high_corr_peer = (peer, rho)
+                                    break
 
                 slot_increment = 0.04 if is_pyramid else min_slot_weight
                 if high_corr_peer is not None:

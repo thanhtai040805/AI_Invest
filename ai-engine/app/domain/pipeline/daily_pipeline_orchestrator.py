@@ -173,7 +173,10 @@ class DailyInvestmentPipeline:
         }
 
     async def _monitor_open_positions(
-        self, portfolio_state: Dict[str, Any], is_bear_defense: bool = False
+        self,
+        portfolio_state: Dict[str, Any],
+        is_bear_defense: bool = False,
+        current_time: Optional[Union[datetime, str]] = None,
     ) -> List[Dict[str, Any]]:
         """Keep exits/risk monitoring alive when new analysis is unavailable."""
         positions = []
@@ -194,11 +197,19 @@ class DailyInvestmentPipeline:
         if not positions:
             return []
 
+        if isinstance(current_time, datetime):
+            eval_time_iso = current_time.isoformat()
+        elif isinstance(current_time, str) and current_time.strip():
+            eval_time_iso = current_time.strip()
+        else:
+            eval_time_iso = datetime.now(ZoneInfo("Asia/Ho_Chi_Minh")).isoformat()
+
         try:
             result = await AgentRegistry.dispatch("position_monitoring", {
                 "positions": positions,
                 "nav": float(portfolio_state.get("total_nav", 0.0)),
                 "is_bear_defense": is_bear_defense,
+                "current_time": eval_time_iso,
             })
             if result.get("status") == "SUCCESS":
                 data = result.get("result", {}).get("data", {})
@@ -355,7 +366,7 @@ class DailyInvestmentPipeline:
             if not replay_at:
                 try:
                     emergency_instructions = await self._monitor_open_positions(
-                        portfolio_state, is_bear_defense=True
+                        portfolio_state, is_bear_defense=True, current_time=now_vn
                     )
                 except Exception as e_pos:
                     logger.error(f"[DailyPipeline] Lỗi quét bảo vệ vị thế khi Crisis: {e_pos}")
@@ -434,7 +445,7 @@ class DailyInvestmentPipeline:
         }
 
         if eligible_count == 0 or not discovery_list:
-            hold_instructions = [] if replay_at else await self._monitor_open_positions(portfolio_state)
+            hold_instructions = [] if replay_at else await self._monitor_open_positions(portfolio_state, current_time=now_vn)
             logger.warning("[Daily Investment Pipeline] Không có mã nào vượt qua bộ lọc Universe / Lớp 0 Beneish.")
             return {
                 "date": run_date_str,
@@ -1231,6 +1242,7 @@ class DailyInvestmentPipeline:
                         "quantity": exec_data["shares"],
                     },
                     "nav": current_nav,
+                    "current_time": (replay_at or now_vn).isoformat(),
                     **replay_context,
                 })
                 mon_data = res_mon.get("result", {}).get("data", {}) if res_mon.get("status") == "SUCCESS" else {}

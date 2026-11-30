@@ -173,7 +173,15 @@ class PortfolioRiskAgent(BaseAgent):
                 if portfolio_input and isinstance(portfolio_input, dict):
                     nav = float(portfolio_input.get("total_nav", 1000000000.0))
                     peak_nav = float(portfolio_input.get("peak_nav", nav))
-                    positions = dict(portfolio_input.get("positions", {}))
+                    positions_raw_fb = portfolio_input.get("positions", {})
+                    if isinstance(positions_raw_fb, list):
+                        for p in positions_raw_fb:
+                            if isinstance(p, dict):
+                                sym = str(p.get("ticker", p.get("symbol", ""))).upper().strip()
+                                if sym:
+                                    positions[sym] = dict(p)
+                    elif isinstance(positions_raw_fb, dict):
+                        positions = dict(positions_raw_fb)
                     sector_exposure = dict(portfolio_input.get("sector_exposure", {}))
                     locked_t25_value = float(portfolio_input.get("locked_t25_value", 0.0))
                     returns_series = list(portfolio_input.get("returns_series", []))

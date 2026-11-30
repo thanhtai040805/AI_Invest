@@ -483,6 +483,38 @@ class PortfolioRepository:
             )
             return set()
 
+    def get_same_day_sold_tickers(
+        self,
+        user_id: Optional[str],
+        trading_day: date,
+    ) -> set[str]:
+        """Return tickers that already recorded an executed/filled SELL on `trading_day` (VN time).
+
+        Prevents 60-second `PositionMonitoringDaemon` ticks from firing a second `REDUCE_50_PCT`
+        (`CONFIRMED_DISTRIBUTION` or `TIME_STOP`) on the remaining shares within the same session.
+        """
+        if not user_id:
+            return set()
+        try:
+            rows = self.storage.fetch_all(
+                """
+                SELECT DISTINCT UPPER(TRIM(symbol))
+                FROM orders
+                WHERE user_id = %s
+                  AND UPPER(side) = 'SELL'
+                  AND UPPER(status) IN ('FILLED', 'PARTIALLY_FILLED', 'EXECUTED', 'FILLED_REPLAY')
+                  AND ((created_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date = %s
+                """,
+                (str(user_id), trading_day),
+            )
+            return {str(r[0]).upper().strip() for r in (rows or []) if r and r[0]}
+        except Exception as exc:
+            logger.warning(
+                "[PortfolioRepository] Could not query same-day sold tickers for user=%s day=%s: %s",
+                user_id, trading_day, exc,
+            )
+            return set()
+
     def record_replay_execution(
         self,
         ticker: str,

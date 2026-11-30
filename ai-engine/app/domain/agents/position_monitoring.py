@@ -22,7 +22,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from datetime import date, datetime, time as dt_time
+from datetime import date, datetime, time as dt_time, timedelta
 from typing import Any, Dict, List, Optional
 
 from app.core.base_agent import BaseAgent
@@ -215,6 +215,7 @@ class PositionMonitoringAgent(BaseAgent):
         monitored_positions = []
         stop_loss_orders = []
         invalidation_alerts = []
+        same_day_sold_by_user: Dict[str, set[str]] = {}
 
         for pos in positions_raw:
             ticker = pos.get("ticker")
@@ -249,7 +250,11 @@ class PositionMonitoringAgent(BaseAgent):
                         holding_days = max(0, (eval_dt.date() - opened_vn.date()).days)
                 except (TypeError, ValueError):
                     logger.debug("Could not derive holding days from opened_at for %s", ticker)
-            expected_timeline = int(pos.get("expected_timeline_days", 90))
+            expected_timeline = int(
+                pos.get("expected_timeline_days")
+                or event_data.get("expected_timeline_days")
+                or 30
+            )
             last_order_unfilled = bool(pos.get("last_order_unfilled", False))
 
             # 1. TỰ ĐỘNG KẾT NỐI DATA REALTIME:
@@ -330,26 +335,52 @@ class PositionMonitoringAgent(BaseAgent):
                 pos.get("technical_structure")
                 or (tick_info.get("technical_structure") if isinstance(tick_info, dict) else None)
             )
+            structure_end_date = market_data_date_obj or (eval_dt.date() - timedelta(days=1))
+            structure_date_str = str(structure_end_date)
             if tech_structure is None and is_near_close and self.market_data_repo:
-                cache_key = (ticker, str(market_data_date_obj or eval_dt.date()))
+                stale_keys = [k for k in self._structure_cache if k[1] != structure_date_str]
+                for sk in stale_keys:
+                    self._structure_cache.pop(sk, None)
+                cache_key = (ticker, structure_date_str)
                 if cache_key in self._structure_cache:
                     tech_structure = self._structure_cache[cache_key]
                 else:
-                    try:
-                        hist_bars = self.market_data_repo.get_ohlcv(
-                            ticker, end_date=market_data_date_obj, limit=120
-                        )
-                        if hist_bars and len(hist_bars) >= 10:
-                            tech_structure = TechnicalStructureAnalyzer.analyze_ohlcv_bars(hist_bars)
-                        self._structure_cache[cache_key] = tech_structure
-                    except Exception as e_ts:
-                        logger.debug("Could not hydrate technical structure for %s: %s", ticker, e_ts)
-                        self._structure_cache[cache_key] = None
+                    get_ohlcv_fn = getattr(self.market_data_repo, "get_ohlcv", None)
+                    if callable(get_ohlcv_fn):
+                        try:
+                            hist_bars = get_ohlcv_fn(
+                                ticker, end_date=structure_end_date, limit=220
+                            )
+                            if hist_bars and len(hist_bars) >= 10:
+                                tech_structure = TechnicalStructureAnalyzer.analyze_ohlcv_bars(hist_bars)
+                            self._structure_cache[cache_key] = tech_structure
+                        except Exception as e_ts:
+                            logger.debug("Could not hydrate technical structure for %s: %s", ticker, e_ts)
+                            self._structure_cache[cache_key] = None
 
             session_candle = (
                 (tick_info.get("session_candle") if isinstance(tick_info, dict) else None)
                 or current_candle
             )
+            if session_candle is None and is_near_close and self.market_data_repo:
+                get_sc_fn = getattr(self.market_data_repo, "get_intraday_session_candle", None)
+                if callable(get_sc_fn):
+                    try:
+                        hydrated_sc = get_sc_fn(ticker, eval_dt.date(), eval_dt)
+                        if isinstance(hydrated_sc, dict) and float(hydrated_sc.get("close") or 0.0) > 0:
+                            sc_high = max(float(hydrated_sc.get("high") or current_price), current_price)
+                            sc_low_raw = float(hydrated_sc.get("low") or 0.0)
+                            sc_low = min(sc_low_raw, current_price) if sc_low_raw > 0 else current_price
+                            session_candle = {
+                                **hydrated_sc,
+                                "high": sc_high,
+                                "low": sc_low,
+                                "close": current_price,
+                            }
+                            peak_price = max(peak_price, sc_high)
+                    except Exception as e_sc:
+                        logger.debug("Could not hydrate intraday session candle for %s: %s", ticker, e_sc)
+
             daily_ma20_vol = float(
                 (tick_info.get("daily_ma20_volume") if isinstance(tick_info, dict) else 0.0)
                 or (tech_structure.ma20_volume if isinstance(tech_structure, TechnicalStructureSnapshot) else 0.0)
@@ -386,6 +417,29 @@ class PositionMonitoringAgent(BaseAgent):
                 market_data=market_data,
                 available_shares=available_shares,
             )
+
+            if (
+                stop_order is not None
+                and stop_order.rule_level in ("CONFIRMED_DISTRIBUTION", "TIME_STOP")
+                and is_near_close
+                and peak_user_id
+            ):
+                uid_key = str(peak_user_id)
+                if uid_key not in same_day_sold_by_user:
+                    get_sold_fn = getattr(self.repository, "get_same_day_sold_tickers", None)
+                    same_day_sold_by_user[uid_key] = (
+                        set(get_sold_fn(uid_key, eval_dt.date()))
+                        if callable(get_sold_fn)
+                        else set()
+                    )
+                if ticker in same_day_sold_by_user[uid_key]:
+                    logger.info(
+                        "[PositionMonitoringAgent] Suppressing duplicate same-day partial exit (%s) for %s on %s",
+                        stop_order.rule_level,
+                        ticker,
+                        eval_dt.date(),
+                    )
+                    stop_order = None
 
             pnl_vnd = (current_price - entry_price) * total_quantity
             pnl_pct = (current_price - entry_price) / entry_price * 100.0 if entry_price > 0 else 0.0
@@ -571,11 +625,11 @@ class PositionMonitoringAgent(BaseAgent):
                 "holding_days": holding_days,
             })
 
-        # 6. TỰ ĐỘNG DISPATCH LỆNH CẮT LỖ KHẨN CẤP SANG AGENT-08 (TRADE EXECUTION AGENT)
+        # 6. TỰ ĐỘNG DISPATCH LỆNH CẮT LỖ / CƠ CẤU CUỐI PHIÊN SANG AGENT-08 (TRADE EXECUTION AGENT)
         dispatch_results = []
         if auto_dispatch and stop_loss_orders:
             for order in stop_loss_orders:
-                if order.get("urgency") in ("EMERGENCY", "HIGH") and order.get("quantity", 0) > 0:
+                if order.get("urgency") in ("EMERGENCY", "HIGH", "MEDIUM") and order.get("quantity", 0) > 0:
                     try:
                         from app.core.registry import AgentRegistry
                         exec_res = await AgentRegistry.dispatch("trade_execution", {
