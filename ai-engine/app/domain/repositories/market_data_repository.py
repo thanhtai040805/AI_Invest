@@ -311,6 +311,102 @@ class MarketDataRepository:
         bar = self.get_intraday_1m_bar(symbol, bar_time, fallback_prev_close=False)
         return bar["open"] if bar else None
 
+    def get_intraday_session_candle(
+        self,
+        symbol: str,
+        trading_day: date,
+        up_to_time: Optional[datetime] = None,
+    ) -> Optional[Dict[str, float]]:
+        """Aggregate 1m bars from 09:00 ICT up to `up_to_time` into today's session candle (VND units).
+
+        Used by live `PositionMonitoringAgent` (>= 14:15 ICT) so `StopLossEngine` evaluates the
+        confirmed full-session daily candle identically to the 44-session replay harness.
+        """
+        symbol = symbol.upper().strip()
+        vn_tz = ZoneInfo("Asia/Ho_Chi_Minh")
+        session_start = datetime(trading_day.year, trading_day.month, trading_day.day, 9, 0, 0, tzinfo=vn_tz)
+        if up_to_time is not None:
+            end_vn = up_to_time.astimezone(vn_tz) if up_to_time.tzinfo is not None else up_to_time.replace(tzinfo=vn_tz)
+        else:
+            end_vn = datetime(trading_day.year, trading_day.month, trading_day.day, 15, 0, 0, tzinfo=vn_tz)
+
+        def _to_vnd(val: float) -> float:
+            return val * 1000.0 if 0.0 < val < 1000.0 else val
+
+        try:
+            rows = self.storage.fetch_all(
+                """
+                SELECT time, open, high, low, close, volume, data_source
+                FROM ohlcv_intraday_1m
+                WHERE symbol = %s
+                  AND time >= %s
+                  AND time <= %s
+                  AND COALESCE(data_source, '') NOT IN ('FORWARD_FILL', 'LOCF_INTRADAY')
+                ORDER BY time ASC
+                """,
+                (symbol, session_start, end_vn),
+            )
+            if rows:
+                open_p: Optional[float] = None
+                high_p = 0.0
+                low_p = 0.0
+                close_p = 0.0
+                vol_sum = 0.0
+                for r in rows:
+                    if not r or len(r) < 6:
+                        continue
+                    c = _to_vnd(float(r[4] or 0.0))
+                    h = _to_vnd(float(r[2] or 0.0))
+                    l = _to_vnd(float(r[3] or 0.0))
+                    o = _to_vnd(float(r[1] or c))
+                    v = float(r[5] or 0.0)
+                    if c <= 0 or h <= 0 or l <= 0:
+                        continue
+                    if open_p is None:
+                        open_p = o if o > 0 else c
+                        high_p = h
+                        low_p = l
+                    else:
+                        high_p = max(high_p, h)
+                        low_p = min(low_p, l)
+                    close_p = c
+                    vol_sum += max(0.0, v)
+                if open_p is not None and close_p > 0:
+                    return {
+                        "open": round(open_p, 2),
+                        "high": round(high_p, 2),
+                        "low": round(low_p, 2),
+                        "close": round(close_p, 2),
+                        "volume": round(vol_sum, 2),
+                    }
+        except Exception as exc:
+            logger.debug("Could not aggregate intraday session candle for %s on %s: %s", symbol, trading_day, exc)
+
+        # EOD fallback (>= 14:45 ICT) when intraday 1m bars were not persisted for the symbol
+        if end_vn.hour > 14 or (end_vn.hour == 14 and end_vn.minute >= 45):
+            try:
+                daily = self.get_market_data_daily(symbol, start_date=trading_day, end_date=trading_day, limit=1)
+                if daily:
+                    d0 = daily[0]
+                    c_raw = float(d0.get("close_unadj") or d0.get("close") or 0.0)
+                    c = _to_vnd(c_raw)
+                    if c > 0:
+                        o = _to_vnd(float(d0.get("open") or d0.get("open_adj") or c_raw))
+                        h = _to_vnd(float(d0.get("high") or d0.get("high_adj") or max(o, c)))
+                        l = _to_vnd(float(d0.get("low") or d0.get("low_adj") or min(o, c)))
+                        v = float(d0.get("volume_total") or d0.get("volume_continuous") or 0.0)
+                        return {
+                            "open": round(o, 2),
+                            "high": round(max(h, o, c), 2),
+                            "low": round(min(l, o, c), 2),
+                            "close": round(c, 2),
+                            "volume": round(v, 2),
+                        }
+            except Exception as exc_d:
+                logger.debug("EOD daily session candle fallback failed for %s on %s: %s", symbol, trading_day, exc_d)
+
+        return None
+
     def get_replay_market_price(self, symbol: str, replay_at: datetime) -> Optional[Dict[str, Any]]:
         """Lấy giá thị trường tại thời điểm Replay (09:45) theo chuẩn 3 lớp LOCF:
         1. Nến đúng phút replay_at hoặc nến lùi lại trong cùng phiên (LOCF).

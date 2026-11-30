@@ -22,6 +22,10 @@ from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.base_agent import BaseAgent
+from app.domain.rules.portfolio.allocation_policy import (
+    SetupArchetype,
+    coerce_setup_archetype,
+)
 from app.core.registry import AgentRegistry
 from app.core.time_utils import coerce_vn_date, now_vn, today_vn
 from app.eval.audit_trail import AuditTrailEngine
@@ -307,6 +311,24 @@ class StrategyCIOAgent(BaseAgent):
 
         return payload
 
+    @staticmethod
+    def _compute_continuous_cio_multiplier(cts_score: float) -> float:
+        """Continuous CTS-to-sizing multiplier replacing rigid binary step drops.
+
+        - CTS <= 35: 1.00x (clean risk)
+        - 35 < CTS <= 50: linear 1.00x -> 0.82x
+        - 50 < CTS < 60: linear 0.82x -> 0.60x
+        - CTS >= 60: 0.00x (BLOCK)
+        """
+        cts = float(cts_score)
+        if cts >= 60.0:
+            return 0.0
+        if cts <= 35.0:
+            return 1.0
+        if cts <= 50.0:
+            return round(1.0 - 0.012 * (cts - 35.0), 4)
+        return round(0.82 - 0.022 * (cts - 50.0), 4)
+
     # =========================================================================
     # 2. CONFLICT RESOLUTION: PHĂ‚N TĂCH MINH Báº CH 3 Táº¦NG Rá»¦I RO (PHáº¢N BIá»†N 5)
     # =========================================================================
@@ -327,6 +349,21 @@ class StrategyCIOAgent(BaseAgent):
         hard_law_breach = conflict_data.get("hard_law_breach_detected", False)
         block_reasons = conflict_data.get("block_reasons", [])
         violated_rule = str(conflict_data.get("violated_rule", "")).upper().strip()
+
+        policy_obj = conflict_data.get("policy")
+        policy_max_cap = conflict_data.get("max_single_stock_cap")
+        raw_archetype = conflict_data.get("setup_archetype")
+        story_policy_mode = (
+            policy_obj is not None
+            or raw_archetype is not None
+            or policy_max_cap is not None
+        )
+        effective_archetype_val: Optional[str] = None
+        requested_archetype_val: Optional[str] = (
+            coerce_setup_archetype(raw_archetype).value if raw_archetype is not None else None
+        )
+        archetype_downgraded = False
+        cio_multiplier = 0.0
 
         # Kiá»ƒm tra sá»± hiá»‡n diá»‡n cá»§a vi pháº¡m Hard Law
         has_hard_law_violation = (
@@ -355,11 +392,18 @@ class StrategyCIOAgent(BaseAgent):
         # ---------------------------------------------------------------------
         # Táº¦NG 2: CRITICAL TAIL RISK (Rá»§i ro Kháº©n cáº¥p Cáº­n biĂªn Tháº£m há»a)
         # ---------------------------------------------------------------------
-        elif cts_score >= 80.0 or counter_verdict == "BLOCK" or "CRITICAL" in counter_verdict:
+        elif (
+            cts_score >= 80.0
+            or counter_verdict == "BLOCK"
+            or "CRITICAL" in counter_verdict
+            or (story_policy_mode and cts_score >= 60.0)
+        ):
             final_res = "DISCRETIONARY_BLOCK"
             block_causes = []
             if cts_score >= 80.0:
                 block_causes.append(f"CTS {cts_score:.1f} exceeds the block threshold of 80")
+            elif story_policy_mode and cts_score >= 60.0:
+                block_causes.append(f"CTS {cts_score:.1f} reaches the continuous block threshold of 60")
             if counter_verdict == "BLOCK":
                 block_causes.extend(block_reasons or ["Counter-Thesis returned BLOCK"])
             elif "CRITICAL" in counter_verdict:
@@ -376,23 +420,72 @@ class StrategyCIOAgent(BaseAgent):
         else:
             final_res = "PROCEED_WITH_PENALTY"
             # Äiá»u tiáº¿t tá»· trá»ng linh hoáº¡t theo thang Ä‘iá»ƒm CTS
-            if cts_score >= 50.0 or "CONDITIONAL" in counter_verdict or "WARNING" in counter_verdict:
-                weight_cap = 0.08
-                penalty_factor = 0.50
-                rationale = (
-                    f"CIO phán quyết [TẦNG 3 - NORMAL RISK]: Chấp thuận giải ngân thận trọng cho mã {ticker}. "
-                    f"Ghi nhận các cảnh báo thị trường/định giá từ Counter-Thesis (CTS={cts_score:.1f}). "
-                    f"Áp trần tỷ trọng an toàn {weight_cap*100:.1f}% NAV và áp dụng hệ số phạt Kelly lambda={penalty_factor:.2f}."
+            if story_policy_mode:
+                requested_arch = coerce_setup_archetype(raw_archetype)
+                requested_archetype_val = requested_arch.value
+
+                # CTS Auto-Downgrade: protect capital when Counter-Thesis spots elevated risk
+                if cts_score >= 52.0:
+                    effective_arch = SetupArchetype.TACTICAL_TEST
+                elif cts_score >= 45.0 and requested_arch == SetupArchetype.HIGH_CONVICTION_CORE:
+                    effective_arch = SetupArchetype.STANDARD_SWING
+                else:
+                    effective_arch = requested_arch
+
+                effective_archetype_val = effective_arch.value
+                archetype_downgraded = effective_arch != requested_arch
+
+                conviction_hint = str(conflict_data.get("conviction") or "A").upper().strip()
+                if policy_obj is not None and hasattr(policy_obj, "single_stock_cap_for_archetype"):
+                    base_cap = float(policy_obj.single_stock_cap_for_archetype(effective_arch, conviction=conviction_hint))
+                    policy_min_floor = float(
+                        conflict_data.get("min_entry_weight", getattr(policy_obj, "min_entry_weight", 0.0)) or 0.0
+                    )
+                else:
+                    base_cap = float(policy_max_cap) if policy_max_cap is not None else 0.15
+                    policy_min_floor = float(conflict_data.get("min_entry_weight", 0.0) or 0.0)
+
+                cio_multiplier = self._compute_continuous_cio_multiplier(cts_score)
+                weight_cap = round(min(base_cap, max(policy_min_floor, base_cap * cio_multiplier)), 4)
+                penalty_factor = cio_multiplier
+
+                downgrade_note = (
+                    f" Hạ bậc archetype {requested_arch.value}->{effective_arch.value} do CTS={cts_score:.1f}."
+                    if archetype_downgraded
+                    else f" Giữ nguyên archetype {effective_arch.value}."
                 )
-                conditions = ["APPLY_RISK_PENALTY_0_5", "MAX_POSITION_WEIGHT_CAP_8PCT", "TIGHT_TRAILING_STOP_LOSS"]
+                rationale = (
+                    f"CIO phán quyết [TẦNG 3 - CONTINUOUS SIZING]: Phê duyệt giải ngân {ticker} "
+                    f"(CTS={cts_score:.1f}, mult={cio_multiplier:.3f}x).{downgrade_note} "
+                    f"Trần tỷ trọng mục tiêu: {weight_cap*100:.2f}% NAV (trần bậc {base_cap*100:.1f}%)."
+                )
+                conditions = [
+                    f"ARCHETYPE_{effective_arch.value}",
+                    f"CIO_CONTINUOUS_MULT_{int(round(cio_multiplier * 100))}PCT",
+                    f"MAX_POSITION_WEIGHT_CAP_{int(round(weight_cap * 100))}PCT",
+                ]
+                if archetype_downgraded:
+                    conditions.append("CTS_ARCHETYPE_DOWNGRADED")
             else:
-                weight_cap = 0.15
-                penalty_factor = 1.0
-                rationale = (
-                    f"CIO phán quyết [TẦNG 3 - NORMAL RISK]: Phê duyệt toàn diện luận điểm đầu tư cho {ticker}. "
-                    f"Tỷ lệ Risk/Reward vượt trội, rủi ro thương mại ở mức thấp (CTS={cts_score:.1f})."
-                )
-                conditions = ["STANDARD_QUARTER_KELLY_SIZING", "ROUTINE_MONITORING"]
+                if cts_score >= 50.0 or "CONDITIONAL" in counter_verdict or "WARNING" in counter_verdict:
+                    weight_cap = 0.08
+                    penalty_factor = 0.50
+                    cio_multiplier = 0.50
+                    rationale = (
+                        f"CIO phán quyết [TẦNG 3 - NORMAL RISK]: Chấp thuận giải ngân thận trọng cho mã {ticker}. "
+                        f"Ghi nhận các cảnh báo thị trường/định giá từ Counter-Thesis (CTS={cts_score:.1f}). "
+                        f"Áp trần tỷ trọng an toàn {weight_cap*100:.1f}% NAV và áp dụng hệ số phạt Kelly lambda={penalty_factor:.2f}."
+                    )
+                    conditions = ["APPLY_RISK_PENALTY_0_5", f"MAX_POSITION_WEIGHT_CAP_{int(round(weight_cap*100))}PCT", "TIGHT_TRAILING_STOP_LOSS"]
+                else:
+                    weight_cap = 0.15
+                    penalty_factor = 1.0
+                    cio_multiplier = 1.0
+                    rationale = (
+                        f"CIO phán quyết [TẦNG 3 - NORMAL RISK]: Phê duyệt toàn diện luận điểm đầu tư cho {ticker}. "
+                        f"Tỷ lệ Risk/Reward vượt trội, rủi ro thương mại ở mức thấp (CTS={cts_score:.1f})."
+                    )
+                    conditions = ["STANDARD_QUARTER_KELLY_SIZING", "ROUTINE_MONITORING"]
             severity_tier = "TIER_3_NORMAL_BUSINESS_RISK"
 
         resolution_payload = {
@@ -406,6 +499,10 @@ class StrategyCIOAgent(BaseAgent):
             "weight_cap": weight_cap,
             "allocated_weight_cap": weight_cap,
             "penalty_factor": penalty_factor,
+            "cio_multiplier": cio_multiplier,
+            "requested_archetype": requested_archetype_val,
+            "effective_archetype": effective_archetype_val,
+            "archetype_downgraded": archetype_downgraded,
             "executive_rationale": rationale,
             "rationale": rationale,
             "conditions": conditions,

@@ -327,6 +327,49 @@ class FinancialRepository:
                         "peers_pb": int(industry_pb_count),
                         "median_pb": float(industry_pb),
                     }
+        if not inputs and eps > 0 and int(sector_peer_universe_count or 0) < 5:
+            # Structurally small HOSE sectors (e.g. OIL_GAS with 3 listed stocks) can never reach
+            # 5 sector peers; fall back to the issuer's own strictly point-in-time 5Y median PE
+            # (>= 8 valid quarterly observations published on/before as_of).
+            own_hist = self.storage.fetch_all("""
+                SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY pe)
+                           FILTER (WHERE pe BETWEEN 2 AND 50),
+                       count(*) FILTER (WHERE pe BETWEEN 2 AND 50)
+                FROM financial_ratios
+                WHERE symbol = %s
+                  AND frequency = 'quarterly'
+                  AND (
+                    CASE
+                        WHEN published_date IS NOT NULL
+                             AND (published_date - ratio_date) BETWEEN 10 AND 120
+                             AND published_date < '2026-09-01'
+                        THEN published_date
+                        ELSE ratio_date + (
+                            CASE EXTRACT(QUARTER FROM ratio_date)
+                                WHEN 1 THEN 45
+                                WHEN 2 THEN 55
+                                WHEN 3 THEN 45
+                                ELSE 35
+                            END
+                        )::integer
+                    END
+                  ) <= %s
+                  AND ratio_date <= %s
+                  AND ratio_date >= %s
+            """, (symbol, as_of, as_of, as_of - timedelta(days=1825)))
+            own_pe, own_pe_count = own_hist[0] if own_hist else (None, 0)
+            if own_pe is not None and int(own_pe_count or 0) >= 8:
+                inputs["pe_price"] = round(eps * float(own_pe), 2)
+                inputs["source"] = {
+                    "method": "OWN_HISTORICAL_PE_MEDIAN_SMALL_SECTOR",
+                    "as_of": as_of.isoformat(),
+                    "period_end": statement["period_end"],
+                    "published_date": statement["published_date"],
+                    "sector": sector,
+                    "sector_peer_universe_count": int(sector_peer_universe_count or 0),
+                    "own_quarters_pe": int(own_pe_count),
+                    "own_median_pe": float(own_pe),
+                }
         if inputs:
             if "source" not in inputs:
                 inputs["source"] = {
