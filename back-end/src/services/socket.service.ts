@@ -9,8 +9,17 @@ import { redisService } from './redis.service';
 import { bestOrderBookLevel } from '../modules/market/market.utils';
 import { hasMarketPrice, marketQuoteSnapshot, mergeMarketQuote } from './marketQuote.service';
 import { cached } from '../utils/cache';
+import {
+  evaluateGcra,
+  getGlobalRateLimitMode,
+  normalizeIpAddress,
+} from '../middleware/gcraEngine';
+import { adminTelemetryCollector } from '../modules/admin/adminTelemetry.collector';
 
 const MAX_SUBSCRIPTIONS_PER_SOCKET = 400;
+const MAX_SOCKETS_PER_IP = 15;
+const SOCKET_SUBSCRIBE_RATE_PER_MIN = 120;
+const SOCKET_SUBSCRIBE_BURST = 60;
 const STREAM_CHANGE_BATCH_MS = 50;
 const HOSE_INDEXES = new Set(['VNINDEX', 'VN30', 'VN100']);
 
@@ -98,6 +107,7 @@ function orderBookSnapshot(book: Record<string, unknown>) {
 }
 
 interface SocketMetadata {
+  clientIp: string;
   subscribedSymbols: Set<string>;
   subscribedOhlc: Set<string>;
   pendingSymbols: Set<string>;
@@ -106,9 +116,23 @@ interface SocketMetadata {
   connectedAt: Date;
 }
 
+function resolveSocketIp(socket: Socket): string {
+  const realIp = socket.handshake.headers['x-real-ip'];
+  if (typeof realIp === 'string' && realIp.trim()) {
+    return normalizeIpAddress(realIp);
+  }
+  const xff = socket.handshake.headers['x-forwarded-for'];
+  if (typeof xff === 'string' && xff.trim()) {
+    const parts = xff.split(',').map((s) => s.trim()).filter(Boolean);
+    if (parts.length > 0) return normalizeIpAddress(parts[parts.length - 1]);
+  }
+  return normalizeIpAddress(socket.handshake.address);
+}
+
 class SocketService {
   private io!: Server;
   private socketMeta = new Map<string, SocketMetadata>();
+  private connectionsByIp = new Map<string, number>();
   private tickerInterval: NodeJS.Timeout | null = null;
   private streamChangeTimer: NodeJS.Timeout | null = null;
   private pendingStreamChanges = new Map<string, boolean>();
@@ -180,8 +204,57 @@ class SocketService {
       transports: ['websocket', 'polling'],
     });
 
+    this.io.use((socket, next) => {
+      const clientIp = resolveSocketIp(socket);
+      const current = this.connectionsByIp.get(clientIp) ?? 0;
+      if (current >= MAX_SOCKETS_PER_IP) {
+        const mode = getGlobalRateLimitMode();
+        adminTelemetryCollector.recordRateLimitEvent({
+          policy: 'socket_conn_ip',
+          keyPreview: `ip:${clientIp}`,
+          shadowOnly: mode === 'shadow',
+          backend: 'local',
+          reason: 'SOCKET',
+        });
+        if (mode === 'enforce') {
+          next(new Error('SOCKET_CONNECTION_LIMIT_EXCEEDED'));
+          return;
+        }
+      }
+      next();
+    });
+
+    const allowSubscribeEvent = async (socket: Socket, clientIp: string): Promise<boolean> => {
+      const decision = await evaluateGcra({
+        policyName: 'socket_subscribe',
+        identityKey: `sock:${socket.id}`,
+        rate: SOCKET_SUBSCRIBE_RATE_PER_MIN,
+        windowMs: 60 * 1000,
+        burst: SOCKET_SUBSCRIBE_BURST,
+      });
+      if (decision.allowed) return true;
+      const mode = getGlobalRateLimitMode();
+      adminTelemetryCollector.recordRateLimitEvent({
+        policy: 'socket_subscribe',
+        keyPreview: `ip:${clientIp}`,
+        shadowOnly: mode === 'shadow',
+        backend: decision.backend,
+        reason: 'SOCKET',
+      });
+      if (mode === 'shadow') return true;
+      socket.emit('error:rate_limit', {
+        code: 'SOCKET_RATE_LIMITED',
+        retryAfterSeconds: Math.max(1, Math.ceil(decision.retryAfterMs / 1000)),
+        message: 'Tần suất đăng ký dữ liệu quá nhanh. Vui lòng chờ giây lát.',
+      });
+      return false;
+    };
+
     this.io.on('connection', (socket: Socket) => {
+      const clientIp = resolveSocketIp(socket);
+      this.connectionsByIp.set(clientIp, (this.connectionsByIp.get(clientIp) ?? 0) + 1);
       const meta: SocketMetadata = {
+        clientIp,
         subscribedSymbols: new Set(),
         subscribedOhlc: new Set(),
         pendingSymbols: new Set(),
@@ -224,6 +297,7 @@ class SocketService {
         const currentMeta = this.socketMeta.get(socket.id);
         if (!currentMeta) return;
         if (currentMeta.subscribedSymbols.has(sym) || currentMeta.pendingSymbols.has(sym)) return;
+        if (!(await allowSubscribeEvent(socket, currentMeta.clientIp))) return;
 
         if (currentMeta.subscribedSymbols.size >= MAX_SUBSCRIPTIONS_PER_SOCKET) {
           socket.emit('error:limit', {
@@ -286,6 +360,7 @@ class SocketService {
         if (!currentMeta) return;
         const key = `${resolution}:${sym}`;
         if (currentMeta.subscribedOhlc.has(key) || currentMeta.pendingOhlc.has(key)) return;
+        if (!(await allowSubscribeEvent(socket, currentMeta.clientIp))) return;
         currentMeta.pendingOhlc.add(key);
         const stock = HOSE_INDEXES.has(sym) ? null : await prisma.stock.findUnique({ where: { symbol: sym }, select: { exchange: true } }).catch(() => null);
         if (!socket.connected || !this.socketMeta.has(socket.id) || !currentMeta.pendingOhlc.delete(key)) return;
@@ -364,6 +439,9 @@ class SocketService {
         const meta = this.socketMeta.get(socket.id);
         this.socketMeta.delete(socket.id);
         if (meta) {
+          const prevCount = this.connectionsByIp.get(meta.clientIp) ?? 1;
+          if (prevCount <= 1) this.connectionsByIp.delete(meta.clientIp);
+          else this.connectionsByIp.set(meta.clientIp, prevCount - 1);
           for (const sym of meta.subscribedSymbols) {
             socket.leave(`stock:${sym}`);
             const remaining = await subscriptionService.removeSymbol(sym);
@@ -538,6 +616,7 @@ class SocketService {
     this.pendingMarketOrderBooks.clear();
     this.io?.close();
     this.socketMeta.clear();
+    this.connectionsByIp.clear();
   }
 }
 

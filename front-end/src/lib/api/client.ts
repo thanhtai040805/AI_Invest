@@ -1,7 +1,7 @@
 import axios, { AxiosError, InternalAxiosRequestConfig } from "axios"
 export const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api/v1"
 const TOKEN_KEY = "aiinvest_access_token"
-export interface ApiProblem { code: string; message: string; details?: unknown; status: number }
+export interface ApiProblem { code: string; message: string; details?: unknown; status: number; retryAfterSeconds?: number }
 export const tokenStore = { get: () => typeof window === "undefined" ? null : localStorage.getItem(TOKEN_KEY), set: (token: string) => localStorage.setItem(TOKEN_KEY, token), clear: () => localStorage.removeItem(TOKEN_KEY) }
 export const apiClient = axios.create({ baseURL: API_BASE, timeout: 30_000, withCredentials: true })
 const refreshClient = axios.create({ baseURL: API_BASE, timeout: 15_000, withCredentials: true })
@@ -16,5 +16,13 @@ apiClient.interceptors.response.use(response => response, async (error: AxiosErr
     try { request.headers.Authorization = `Bearer ${await refreshing}`; return apiClient(request) } catch { tokenStore.clear() }
   }
   const body = error.response?.data as Record<string, unknown> | undefined
-  return Promise.reject({ code: String(body?.code || `HTTP_${error.response?.status || 0}`), message: String(body?.message || body?.error || "Không thể kết nối dịch vụ."), details: body?.details, status: error.response?.status || 0 } satisfies ApiProblem)
+  const retryHeader = error.response?.headers?.["retry-after"]
+  const retryAfterSeconds = Number(body?.retryAfterSeconds ?? retryHeader)
+  return Promise.reject({
+    code: String(body?.code || `HTTP_${error.response?.status || 0}`),
+    message: String(body?.message || body?.error || "Không thể kết nối dịch vụ."),
+    details: body?.details,
+    status: error.response?.status || 0,
+    ...(Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0 ? { retryAfterSeconds } : {}),
+  } satisfies ApiProblem)
 })

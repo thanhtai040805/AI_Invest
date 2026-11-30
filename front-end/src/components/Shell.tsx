@@ -26,6 +26,7 @@ import { useAuth } from "../lib/auth"
 import { marketApi } from "../lib/api"
 import { useResource } from "../lib/api/use-resource"
 import { useRealtimeMarket } from "../lib/use-realtime"
+import { trackUserActivity } from "../lib/analytics-beacon"
 import { StockDetailModal } from "./StockDetailView"
 import { PercentChange } from "./ui"
 
@@ -139,7 +140,7 @@ function BrandMark() {
 }
 
 function UserMenu() {
-  const { name, logout } = useAuth()
+  const { name, user, logout } = useAuth()
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   const initials =
@@ -176,6 +177,16 @@ function UserMenu() {
             <div className="text-[11px] text-secondary">Không gian làm việc HOSE</div>
           </div>
           <div className="pt-1">
+            {user?.role && user.role !== "USER" && (
+              <Link
+                to="/admin"
+                onClick={() => setOpen(false)}
+                className="flex items-center justify-between w-full px-3 h-8 text-[13px] font-medium text-[#1E56D9] hover:bg-[#EFF4FF] transition-colors duration-[120ms]"
+              >
+                <span>Sovereign Admin</span>
+                <span className="font-mono text-[10.5px]">{user.role}</span>
+              </Link>
+            )}
             <button
               type="button"
               onClick={logout}
@@ -848,7 +859,21 @@ export function Shell({ children }: { children: ReactNode }) {
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setModalState((prev) => (prev.symbol ? { symbol: null, symbols: [] } : prev))
+    if (path && !path.startsWith("/admin")) {
+      trackUserActivity({ eventType: "PAGE_VIEW", route: path })
+    }
   }, [path])
+
+  useEffect(() => {
+    if (modalState.symbol) {
+      trackUserActivity({
+        eventType: "TICKER_VIEW",
+        route: path || "/trade",
+        ticker: modalState.symbol,
+        label: `Mở chi tiết cổ phiếu ${modalState.symbol}`,
+      })
+    }
+  }, [modalState.symbol, path])
 
   const overlayOpen = cmd || Boolean(modalState.symbol)
   useEffect(() => {
