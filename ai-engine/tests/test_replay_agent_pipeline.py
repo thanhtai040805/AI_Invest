@@ -48,3 +48,30 @@ def test_replay_audit_logs_event():
     assert valid is True
     assert count == 1
     assert err is None
+
+
+def test_replay_window_defaults_from_2026_08_12_to_latest_completed_session(monkeypatch):
+    import pytest
+
+    vn = ZoneInfo("Asia/Ho_Chi_Minh")
+    # Before 15:00 close -> yesterday; at/after 15:00 close -> today
+    assert replay.default_replay_end_date(datetime(2026, 11, 30, 14, 30, tzinfo=vn)) == date(2026, 11, 29)
+    assert replay.default_replay_end_date(datetime(2026, 11, 30, 21, 15, tzinfo=vn)) == date(2026, 11, 30)
+
+    sample_75 = [date(2026, 8, 12)] + [date(2026, 9, 1) for _ in range(73)] + [date(2026, 11, 30)]
+    monkeypatch.setattr(replay, "market_dates_between", lambda s, e: sample_75 if s == date(2026, 8, 12) else [s, e])
+    monkeypatch.setattr(replay, "market_dates", lambda e, n: sample_75[-n:])
+
+    # Default (no --start, no --days): runs full 75-session window from 2026-08-12 to end_date
+    days_default = replay.resolve_replay_days(end_date=date(2026, 11, 30))
+    assert len(days_default) == 75
+    assert days_default[0] == date(2026, 8, 12)
+    assert days_default[-1] == date(2026, 11, 30)
+
+    # Explicit --days still works
+    assert len(replay.resolve_replay_days(end_date=date(2026, 11, 30), days_count=44)) == 44
+
+    # Dates strictly before 2026-08-12 fail closed
+    with pytest.raises(ValueError, match="2026-08-12"):
+        replay.resolve_replay_days(end_date=date(2026, 11, 30), start_str="2026-08-11")
+
