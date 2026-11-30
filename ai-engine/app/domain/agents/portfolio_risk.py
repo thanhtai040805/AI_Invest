@@ -205,7 +205,13 @@ class PortfolioRiskAgent(BaseAgent):
 
         # 0.3 Nạp chuỗi returns lịch sử nếu chưa có (phục vụ Tail Risk EGARCH-t & ES 97.5%)
         vnindex_bars = []
-        if not returns_series or event_data.get("market_context", {}).get("distribution_days") is None:
+        hydrated_vni_change: Optional[float] = None
+        market_ctx_raw = event_data.get("market_context", {}) or {}
+        if (
+            not returns_series
+            or market_ctx_raw.get("distribution_days") is None
+            or market_ctx_raw.get("vnindex_change_pct") is None
+        ):
             try:
                 from app.domain.repositories.market_data_repository import MarketDataRepository
                 market_repo = MarketDataRepository()
@@ -213,18 +219,21 @@ class PortfolioRiskAgent(BaseAgent):
                 if isinstance(target_date, str):
                     target_date = date.fromisoformat(target_date[:10])
                 vnindex_bars = market_repo.get_ohlcv("VNINDEX", end_date=target_date, limit=60)
-                if vnindex_bars and len(vnindex_bars) > 1 and not returns_series:
+                if vnindex_bars and len(vnindex_bars) > 1:
                     # Chuẩn hóa về chuỗi thời gian tăng dần (chronological ASC) trước khi tính lợi suất
                     bars_asc = list(reversed(vnindex_bars)) if (
                         "time" in vnindex_bars[0] and "time" in vnindex_bars[-1]
                         and str(vnindex_bars[0].get("time")) > str(vnindex_bars[-1].get("time"))
                     ) else list(vnindex_bars)
                     closes = [float(b.get("close", 0.0)) for b in bars_asc]
-                    returns_series = [
-                        (closes[i] - closes[i - 1]) / closes[i - 1]
-                        for i in range(1, len(closes))
-                        if closes[i - 1] > 0
-                    ]
+                    if len(closes) >= 2 and closes[-2] > 0:
+                        hydrated_vni_change = (closes[-1] - closes[-2]) / closes[-2]
+                    if not returns_series:
+                        returns_series = [
+                            (closes[i] - closes[i - 1]) / closes[i - 1]
+                            for i in range(1, len(closes))
+                            if closes[i - 1] > 0
+                        ]
             except Exception as e_ret:
                 logger.debug(f"[PortfolioRiskAgent] Không thể nạp returns_series từ VNINDEX: {e_ret}")
 
@@ -244,7 +253,12 @@ class PortfolioRiskAgent(BaseAgent):
         breadth_inputs_missing = bool(missing_breadth_inputs)
         distribution_days = int(distribution_value or 0)
         breadth_ma20_pct = float(breadth_value) if breadth_value is not None else 50.0
-        vnindex_change_pct = float(market_ctx.get("vnindex_change_pct", 0.0))
+        raw_vni_chg = market_ctx.get("vnindex_change_pct")
+        vnindex_change_pct = (
+            float(raw_vni_chg)
+            if raw_vni_chg is not None
+            else (float(hydrated_vni_change) if hydrated_vni_change is not None else 0.0)
+        )
         market_beta = float(market_ctx.get("market_beta", 1.10))
 
         # 0.5 Giám sát Model Risk & CDC
@@ -661,8 +675,10 @@ class PortfolioRiskAgent(BaseAgent):
             "market_breadth": {
                 "distribution_days": distribution_value,
                 "breadth_ma20_pct": breadth_value,
+                "vnindex_change_pct": round(vnindex_change_pct, 6),
                 "data_status": "INSUFFICIENT_DATA" if breadth_inputs_missing else "AS_OF",
                 "health_tier": "UNKNOWN" if breadth_inputs_missing else breadth_eval.health_tier.value,
+                "action_recommended": "BLOCK_BUY" if breadth_inputs_missing else breadth_eval.action_recommended,
                 "is_divergence": breadth_eval.is_divergence_green_index_red_breadth,
             },
             "drawdown": {

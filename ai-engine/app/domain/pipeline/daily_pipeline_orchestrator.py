@@ -322,6 +322,7 @@ class DailyInvestmentPipeline:
         distribution_days = surv_data.get("distribution_days")
         breadth_ma20_pct = surv_data.get("breadth_above_ma20_pct")
         breadth_ma50_pct = surv_data.get("breadth_above_ma50_pct")
+        vnindex_change_pct = surv_data.get("vnindex_change_pct", surv_data.get("vni_return"))
         csad_score = surv_data.get("csad_score")
         adv_decl_ratio = surv_data.get("adv_decl_ratio")
 
@@ -983,6 +984,7 @@ class DailyInvestmentPipeline:
                     "distribution_days": distribution_days,
                     "breadth_ma20_pct": breadth_ma20_pct,
                     "regime": regime,
+                    **({"vnindex_change_pct": vnindex_change_pct} if vnindex_change_pct is not None else {}),
                 },
                 "portfolio": working_portfolio_state,
                 **replay_context,

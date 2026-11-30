@@ -66,6 +66,25 @@ class TechnicalStructureSnapshot:
             if entry_price > 0 and support < entry_price * 0.99:
                 support = max(support, entry_price * 0.99)
             return round(support, 2), "DYNAMIC_TREND_SUPPORT_MA20_HL"
+
+        # Early/base stage (peak < +10%): prevent Layer Inversion where a deep V-bottom `swing_low_20d`
+        # (< entry_price * 0.91, i.e., deeper than -9%) falls below Tầng 1 Capital Stop (-10.0%).
+        # Healthy tight bases (`swing_low_20d >= entry_price * 0.91`) remain untouched at `swing_low_20d`.
+        if entry_price > 0 and base < entry_price * 0.91:
+            floor_min = entry_price * 0.91
+            ceiling_max = entry_price * 0.965
+            anchors: List[float] = []
+            if self.recent_higher_low and floor_min <= self.recent_higher_low <= ceiling_max:
+                anchors.append(float(self.recent_higher_low))
+            ma_positive = [m for m in (self.ma20, self.ma50) if m > 0]
+            if ma_positive:
+                ma_cluster = min(ma_positive) * 0.99
+                if floor_min <= ma_cluster <= ceiling_max:
+                    anchors.append(ma_cluster)
+            if anchors:
+                return round(max(anchors), 2), "BASE_STRUCTURAL_SUPPORT_HL_MA"
+            return round(entry_price * 0.915, 2), "BASE_CAPPED_STRUCTURAL_SUPPORT"
+
         return round(base, 2), "BASE_SWING_LOW_SUPPORT"
 
     def to_dict(self) -> Dict[str, Any]:

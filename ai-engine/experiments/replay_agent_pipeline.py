@@ -743,14 +743,14 @@ async def evaluate_near_close_exits(
 
         struct_key = (symbol, mark_as_of)
         if struct_key not in structure_cache:
-            history = market_repository.get_ohlcv(symbol, end_date=mark_as_of, limit=120)
+            history = market_repository.get_ohlcv(symbol, end_date=mark_as_of, limit=220)
             structure_cache[struct_key] = (
                 TechnicalStructureAnalyzer.analyze_ohlcv_bars(history)
                 if history and len(history) >= 10
                 else None
             )
         structure = structure_cache[struct_key]
-        swing_low = structure.swing_low_20d if structure else None
+        swing_low = None
         daily_ma20_vol = structure.ma20_volume if structure else 0.0
 
         result = await AgentRegistry.dispatch("position_monitoring", {
