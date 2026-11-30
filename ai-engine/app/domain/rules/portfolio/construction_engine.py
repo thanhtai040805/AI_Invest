@@ -41,10 +41,14 @@ class PortfolioConstructionEngine:
         sector_limit_pct: float = 0.35,
         correlation_limit: float = 0.50,
         max_single_stock_pct: float = 0.15,
+        correlation_full_penalty_at: float = 0.80,
+        max_correlation_penalty: float = 0.25,
     ):
         self.sector_limit_pct = sector_limit_pct
         self.correlation_limit = correlation_limit
         self.max_single_stock_pct = max_single_stock_pct
+        self.correlation_full_penalty_at = max(correlation_limit + 0.05, correlation_full_penalty_at)
+        self.max_correlation_penalty = max(0.0, min(0.50, max_correlation_penalty))
         self.optimizer = PortfolioOptimizer()
 
     def construct(
@@ -104,26 +108,36 @@ class PortfolioConstructionEngine:
             )
             target = max_allowed_for_sector
 
-        # 3. Phân tích tương quan cặp (Correlation Filter)
+        # 3. Phân tích tương quan cặp (Continuous Linear Correlation Ramp)
         high_corr_tickers = []
+        high_corr_vals = []
         avg_corr = 0.35  # Mặc định an toàn
         if corr_matrix is not None and not corr_matrix.empty and ticker in corr_matrix.columns:
             corrs = []
             for p in existing_positions:
                 existing_ticker = p.get("ticker", p.get("symbol"))
                 if existing_ticker and existing_ticker != ticker and existing_ticker in corr_matrix.index:
-                    c_val = float(corr_matrix.loc[existing_ticker, ticker])
+                    raw_c = corr_matrix.loc[existing_ticker, ticker]
+                    if pd.isna(raw_c):
+                        continue
+                    c_val = float(raw_c)
                     corrs.append(c_val)
                     if c_val > self.correlation_limit:
                         high_corr_tickers.append(f"{existing_ticker} (rho={c_val:.2f})")
+                        high_corr_vals.append(c_val)
             if corrs:
                 avg_corr = sum(corrs) / len(corrs)
 
-        if high_corr_tickers:
-            # Phạt tỷ trọng 25% nếu tương quan cao với danh mục hiện hữu
-            penalty_factor = 0.75
+        if high_corr_vals:
+            # Phạt tỷ trọng tuyến tính mượt từ correlation_limit (0%) đến correlation_full_penalty_at (max 25%)
+            max_corr = max(high_corr_vals)
+            span = max(1e-6, self.correlation_full_penalty_at - self.correlation_limit)
+            ramp = min(1.0, max(0.0, (max_corr - self.correlation_limit) / span))
+            penalty_pct = self.max_correlation_penalty * ramp
+            penalty_factor = 1.0 - penalty_pct
             reasons.append(
-                f"Tương quan cao (> 0.5) với {', '.join(high_corr_tickers)}: Giảm tỷ trọng 25%."
+                f"Tương quan cao (> {self.correlation_limit:.2f}) với {', '.join(high_corr_tickers)}: "
+                f"Giảm tỷ trọng tuyến tính {penalty_pct*100:.1f}%."
             )
             target *= penalty_factor
             stress_status = "WARNING_HIGH_CORRELATION"

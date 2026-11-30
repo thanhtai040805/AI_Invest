@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional
 from app.core.base_agent import BaseAgent
 from app.core.time_utils import today_vn
 from app.domain.repositories.financial_repository import FinancialRepository
+from app.domain.rules.portfolio.allocation_policy import resolve_portfolio_policy
 from app.domain.rules.thesis_engine import ThesisEngine
 from app.domain.rules.catalyst_validator import CatalystValidator
 
@@ -217,6 +218,26 @@ class InvestmentThesisAgent(BaseAgent):
         # 3.1. Làm giàu luận điểm bằng Financial Quality & Đánh giá Story Sizing Archetype.
         narrative: Optional[Dict[str, Any]] = None
         leadership_metrics = research_report.get("leadership_metrics") or market_context.get("leadership_metrics") or {}
+        archetype_bands = event_data.get("archetype_bands") or market_context.get("archetype_bands")
+        max_equity_exposure = event_data.get("max_equity_exposure")
+        if max_equity_exposure is None:
+            max_equity_exposure = market_context.get("max_equity_exposure")
+        if not isinstance(archetype_bands, dict) or not archetype_bands:
+            regime_for_policy = str(market_context.get("current_regime") or event_data.get("regime") or "RANGE_BOUND")
+            sess_for_policy = str(market_context.get("session_context") or "Normal")
+            nav_for_policy = float(event_data.get("total_nav") or market_context.get("total_nav") or 1_000_000_000.0)
+            resolved_pol = resolve_portfolio_policy(
+                regime_for_policy, total_nav=nav_for_policy, session_context=sess_for_policy
+            )
+            archetype_bands = {
+                arch_k: {"min_weight": band_v.min_weight, "max_weight": band_v.max_weight}
+                for arch_k, band_v in resolved_pol.archetype_bands.items()
+            }
+            if max_equity_exposure is None:
+                max_equity_exposure = resolved_pol.max_equity_exposure
+            if not playbook:
+                playbook = resolved_pol.playbook.value
+
         if self.thesis_synthesizer:
             try:
                 business_quality_data = {
@@ -237,9 +258,11 @@ class InvestmentThesisAgent(BaseAgent):
                     "pb": research_report.get("pb") or event_data.get("pb"),
                     "roe": research_report.get("roe") or event_data.get("roe"),
                     "roic": research_report.get("roic") or event_data.get("roic"),
+                    "de": research_report.get("de") or event_data.get("de"),
                     "gpm": research_report.get("gpm") or research_report.get("gross_profit_margin"),
                     "earnings_growth": research_report.get("earnings_growth"),
                     "f4_score": research_report.get("f4_earnings"),
+                    "css": research_report.get("css"),
                 }
 
                 narrative = await self.thesis_synthesizer.synthesize_thesis_narrative(
@@ -253,6 +276,9 @@ class InvestmentThesisAgent(BaseAgent):
                     independent_signals=independent_signals,
                     financial_metrics=financial_metrics,
                     leadership_metrics=leadership_metrics,
+                    archetype_bands=archetype_bands,
+                    playbook=playbook,
+                    max_equity_exposure=max_equity_exposure,
                 )
                 if narrative:
                     structured_payload["thesis_body"]["why_now"] = narrative["why_now"]
@@ -277,6 +303,7 @@ class InvestmentThesisAgent(BaseAgent):
             llm_story_score=narrative.get("story_conviction_score") if isinstance(narrative, dict) else None,
             llm_sizing_rationale=narrative.get("sizing_rationale") if isinstance(narrative, dict) else None,
             leadership_metrics=leadership_metrics,
+            archetype_bands=archetype_bands,
         )
         structured_payload["setup_archetype"] = sizing_assessment["setup_archetype"]
         structured_payload["story_conviction_score"] = sizing_assessment["story_conviction_score"]

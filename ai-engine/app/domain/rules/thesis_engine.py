@@ -12,6 +12,7 @@ Quy tắc nghiệp vụ cốt lõi:
 from __future__ import annotations
 
 import logging
+import re
 from datetime import date, datetime, timezone
 from uuid import uuid4
 from typing import Any, Dict, List, Optional, Tuple
@@ -431,6 +432,31 @@ class ThesisEngine:
 
         return True, structured_payload, "SUCCESS"
 
+    @staticmethod
+    def _extract_stated_allocation_upper_nav_weight(rationale_text: str) -> Optional[float]:
+        """Extract explicit target allocation upper % NAV stated in sizing_rationale (if any).
+
+        Ignores stop-loss / drawdown / risk % NAV mentions (e.g. 'cắt lỗ tối đa 2.2% NAV').
+        """
+        if not rationale_text:
+            return None
+        risk_keywords = ("cắt lỗ", "mức lỗ", "chịu lỗ", "thua lỗ", "lỗ ", "rủi ro", "stop", "drawdown", "sụt giảm")
+        alloc_keywords = ("giải ngân", "phân bổ", "tỷ trọng", "quy mô", "vị thế", "vào vốn", "tham gia", "tầm", "khoảng")
+        text_lower = rationale_text.lower()
+        for m in re.finditer(r"(\d+(?:[.,]\d+)?)\s*(?:[-–~]\s*(\d+(?:[.,]\d+)?)\s*)?%\s*nav", text_lower):
+            prefix = text_lower[max(0, m.start() - 40) : m.start()]
+            if any(rk in prefix for rk in risk_keywords):
+                continue
+            if any(ak in prefix for ak in alloc_keywords):
+                raw_num = m.group(2) or m.group(1)
+                try:
+                    pct_val = float(raw_num.replace(",", "."))
+                    if 0.5 <= pct_val <= 50.0:
+                        return pct_val / 100.0
+                except ValueError:
+                    continue
+        return None
+
     def classify_setup_archetype(
         self,
         research_report: Dict[str, Any],
@@ -440,6 +466,7 @@ class ThesisEngine:
         llm_story_score: Optional[float] = None,
         llm_sizing_rationale: Optional[str] = None,
         leadership_metrics: Optional[Dict[str, Any]] = None,
+        archetype_bands: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Zero-Hallucination Quantitative Gate + Asymmetric LLM Story Sizing Classifier.
 
@@ -552,8 +579,40 @@ class ThesisEngine:
             f"Upside={upside_pct*100:.1f}%, RS20d={rs_20d*100:+.1f}%, Struct={price_structure}/{money_flow_state}."
         )
         llm_rat = str(llm_sizing_rationale or "").strip()
+        rationale_pct_aligned = False
+        prev_arch_before_pct_align = final_arch
+        if llm_rat and isinstance(archetype_bands, dict) and archetype_bands:
+            stated_upper_w = self._extract_stated_allocation_upper_nav_weight(llm_rat)
+            cur_band = archetype_bands.get(final_arch.value)
+            cur_min_w = (
+                float(cur_band["min_weight"] if isinstance(cur_band, dict) else getattr(cur_band, "min_weight", 0.0))
+                if cur_band is not None
+                else 0.0
+            )
+            if stated_upper_w is not None and cur_min_w > 0.0 and stated_upper_w < cur_min_w - 1e-4:
+                # Step down to the highest archetype whose min_weight fits the stated allocation % NAV
+                matched_arch = SetupArchetype.TACTICAL_TEST
+                for cand_arch in (SetupArchetype.STANDARD_SWING, SetupArchetype.TACTICAL_TEST):
+                    if ARCHETYPE_PRIORITY[cand_arch] >= ARCHETYPE_PRIORITY[final_arch]:
+                        continue
+                    cand_band = archetype_bands.get(cand_arch.value)
+                    if cand_band is None:
+                        continue
+                    cand_min_w = float(
+                        cand_band["min_weight"] if isinstance(cand_band, dict) else getattr(cand_band, "min_weight", 0.0)
+                    )
+                    if stated_upper_w >= cand_min_w - 1e-4:
+                        matched_arch = cand_arch
+                        break
+                if ARCHETYPE_PRIORITY[matched_arch] < ARCHETYPE_PRIORITY[final_arch]:
+                    final_arch = matched_arch
+                    llm_downgraded = True
+                    rationale_pct_aligned = True
+
         if llm_rat:
-            if llm_upgrade_capped:
+            if rationale_pct_aligned:
+                sizing_rationale = f"{llm_rat} [Rationale-pct-aligned {prev_arch_before_pct_align.value}->{final_arch.value}]"
+            elif llm_upgrade_capped:
                 sizing_rationale = f"{llm_rat} [Quant-capped {llm_arch_val}->{quant_ceiling.value}]"
             elif llm_downgraded:
                 sizing_rationale = f"{llm_rat} [LLM-downgraded {quant_ceiling.value}->{final_arch.value}]"

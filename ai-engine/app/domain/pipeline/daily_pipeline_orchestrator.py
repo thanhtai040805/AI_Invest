@@ -685,14 +685,22 @@ class DailyInvestmentPipeline:
                 )
 
                 # ── PHA 5: AGENT-04 (INVESTMENT THESIS & STORY ARCHETYPE) ──
+                archetype_bands_payload = {
+                    arch_k: {"min_weight": band_v.min_weight, "max_weight": band_v.max_weight}
+                    for arch_k, band_v in policy.archetype_bands.items()
+                }
                 res_thesis = await AgentRegistry.dispatch("investment_thesis", {
                     "research_report": research_report,
                     "playbook": playbook.value,
                     "timeline_months": policy.timeline_months,
+                    "archetype_bands": archetype_bands_payload,
+                    "max_equity_exposure": policy.max_equity_exposure,
                     "market_context": {
                         "current_regime": regime,
                         "session_context": session_context,
                         "playbook": playbook.value,
+                        "max_equity_exposure": policy.max_equity_exposure,
+                        "archetype_bands": archetype_bands_payload,
                         "leadership_metrics": lead_metrics,
                     },
                     **replay_context,

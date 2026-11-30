@@ -29,6 +29,7 @@ THESIS_SYNTHESIZER_SYSTEM_PROMPT = (
     "   - HIGH_CONVICTION_CORE: Câu chuyện doanh nghiệp chất lượng cao, động lực lợi nhuận/catalyst rõ nét trong 1-2 quý tới, biên an toàn tốt, cấu trúc giá/dòng tiền lành mạnh.\n"
     "   - STANDARD_SWING: Doanh nghiệp cơ bản ổn định, có điểm xoay dòng tiền nhưng ngòi nổ tăng trưởng ở mức vừa phải.\n"
     "   - TACTICAL_TEST: Giao dịch lướt sóng/bắt đáy kỹ thuật, câu chuyện cơ bản còn sớm hoặc mang tính chu kỳ cao -> chỉ giải ngân tỷ trọng thăm dò thấp.\n"
+    "   LƯU Ý QUAN TRỌNG VỀ PHÂN VAI: Trong trường sizing_rationale, TUYỆT ĐỐI KHÔNG tự ghi con số % NAV cụ thể (vì tỷ trọng % NAV chính xác do bộ máy Phân bổ Danh mục tính toán theo quy mô vốn AUM và chế độ thị trường); chỉ nêu lý do định tính/định lượng tại sao xếp vào bậc CORE, STANDARD hay TEST.\n"
     "5. Trả về đúng định dạng JSON Schema yêu cầu, không kèm văn bản ngoài JSON."
 )
 
@@ -98,11 +99,14 @@ class ThesisSynthesizer:
         independent_signals: Optional[Dict[str, str]] = None,
         financial_metrics: Optional[Dict[str, Any]] = None,
         leadership_metrics: Optional[Dict[str, Any]] = None,
+        archetype_bands: Optional[Dict[str, Any]] = None,
+        playbook: Optional[str] = None,
+        max_equity_exposure: Optional[float] = None,
     ) -> List[Dict[str, str]]:
         clean_ticker = str(ticker).upper().strip()
         quality_score = business_quality_data.get("business_quality_score", business_quality_data.get("f2_quality", "Chưa có"))
         quality_status = business_quality_data.get("business_quality_status", "FINANCIAL_QUALITY")
-        evidence_quote = (
+        raw_quote = (
             business_quality_data.get("evidence_quote")
             or business_quality_data.get("evidence_summary", {}).get("evidence_quote")
             or "Chưa có trích dẫn cụ thể"
@@ -128,12 +132,16 @@ class ThesisSynthesizer:
             fin_lines.append(f"- ROE: {float(fin['roe']):.1f}%")
         if fin.get("roic"):
             fin_lines.append(f"- ROIC: {float(fin['roic']):.1f}%")
+        if fin.get("de") is not None:
+            fin_lines.append(f"- Đòn bẩy Nợ/Vốn chủ (D/E): {float(fin['de']):.2f}x")
         if fin.get("gpm"):
             fin_lines.append(f"- Biên lãi gộp (GPM): {float(fin['gpm']):.1f}%")
         if fin.get("earnings_growth") is not None:
             fin_lines.append(f"- Tăng trưởng lợi nhuận báo cáo: {float(fin['earnings_growth']):.1f}%")
         if fin.get("f4_score") is not None:
             fin_lines.append(f"- Điểm factor F4 earnings: {float(fin['f4_score']):.1f}/100")
+        if fin.get("css") is not None:
+            fin_lines.append(f"- Điểm tổng hợp CSS: {float(fin['css']):.1f}/100")
 
         lead = leadership_metrics or {}
         tech_lines = []
@@ -167,7 +175,7 @@ BỨC TRANH KỸ THUẬT & DÒNG TIỀN LỚN:
 DỮ LIỆU FINANCIAL QUALITY TỪ HỆ THỐNG:
 - Điểm Financial Quality: {quality_score}/100
 - Trạng thái: {quality_status}
-- Evidence được cung cấp: "{evidence_quote}"
+- Evidence được cung cấp: "{raw_quote}"
 - Các chiều đánh giá:
 {pillars_block}
 
@@ -180,7 +188,7 @@ Hãy tổng hợp luận điểm đầu tư chuyên sâu và đề xuất mức 
     "investment_style": "CYCLICAL_GROWTH | DEEP_VALUE | SPECIAL_SITUATION_TURNAROUND | QUALITY_COMPOUNDER",
     "proposed_archetype": "HIGH_CONVICTION_CORE | STANDARD_SWING | TACTICAL_TEST",
     "story_conviction_score": 78,
-    "sizing_rationale": "1 câu ngắn lý giải tại sao doanh nghiệp này xứng đáng tỷ trọng cốt lõi cao, chuẩn hay chỉ thăm dò lướt sóng.",
+    "sizing_rationale": "1 câu ngắn lý giải tại sao doanh nghiệp này xứng đáng bậc cốt lõi, vị thế chuẩn hay chỉ thăm dò (KHÔNG tự ghi con số % NAV cụ thể).",
     "why_now": "Bước ngoặt điểm rơi lợi nhuận (Inflection Point) trong 1-2 quý tới là gì? Tại sao dòng tiền lớn gom hàng lúc này?",
     "why_this_stock": "Điểm đáng chú ý của doanh nghiệp dựa trên Financial Quality và evidence được cung cấp.",
     "catalyst_description": "Mô tả chi tiết ngòi nổ cốt lõi (tên dự án, công suất, mốc thời gian thương mại hóa, câu chuyện mở room/tái cấu trúc)",
@@ -213,6 +221,9 @@ Hãy tổng hợp luận điểm đầu tư chuyên sâu và đề xuất mức 
         independent_signals: Optional[Dict[str, str]] = None,
         financial_metrics: Optional[Dict[str, Any]] = None,
         leadership_metrics: Optional[Dict[str, Any]] = None,
+        archetype_bands: Optional[Dict[str, Any]] = None,
+        playbook: Optional[str] = None,
+        max_equity_exposure: Optional[float] = None,
     ) -> Optional[Dict[str, Any]]:
         """Gọi LLM để làm giàu luận điểm đầu tư định tính và chấm điểm câu chuyện doanh nghiệp."""
         if not self.llm_client:
@@ -230,6 +241,9 @@ Hãy tổng hợp luận điểm đầu tư chuyên sâu và đề xuất mức 
             independent_signals=independent_signals,
             financial_metrics=financial_metrics,
             leadership_metrics=leadership_metrics,
+            archetype_bands=archetype_bands,
+            playbook=playbook,
+            max_equity_exposure=max_equity_exposure,
         )
 
         try:
