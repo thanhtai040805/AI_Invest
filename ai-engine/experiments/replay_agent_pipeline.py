@@ -332,12 +332,21 @@ def fill_pending(
             fill_qty = round_to_lot(min(left, executable_shares(book, side, limit_price)))
             if fill_qty <= 0:
                 continue
+            prior_gross = float(order.get("filled_gross_vnd", 0.0))
+            prior_fee = float(order.get("filled_fee_vnd", 0.0))
             try:
                 fill_price = shadow_fill(book, side, fill_qty, limit_price, now=snapshot["time"])
+                exec_kwargs: dict = {
+                    "user_id": account_id,
+                    "executed_at": snapshot["time"],
+                    "mark_as_of": mark_as_of,
+                    "decision_context": order.get("decision_context"),
+                }
+                if prior_gross > 0.0 or prior_fee > 0.0:
+                    exec_kwargs["prior_order_gross"] = prior_gross
+                    exec_kwargs["prior_order_fee"] = prior_fee
                 result = repository.record_replay_execution(
-                    symbol, side, fill_qty, fill_price, user_id=account_id,
-                    executed_at=snapshot["time"], mark_as_of=mark_as_of,
-                    decision_context=order.get("decision_context"),
+                    symbol, side, fill_qty, fill_price, **exec_kwargs,
                 )
             except ValueError as exc:
                 reason = str(exc)
@@ -347,15 +356,14 @@ def fill_pending(
                     account = repository.get_account_state(user_id=account_id, as_of=mark_as_of)
                     while fill_qty > 0:
                         gross = fill_price * fill_qty
-                        if gross + max(gross * 0.001, 10_000.0) <= float(account.get("cash_balance", 0)):
+                        inc_fee = max(0.0, max((prior_gross + gross) * 0.001, 10_000.0) - prior_fee)
+                        if gross + inc_fee <= float(account.get("cash_balance", 0)):
                             break
                         fill_qty -= 100
                     if not fill_qty:
                         break
                     result = repository.record_replay_execution(
-                        symbol, side, fill_qty, fill_price, user_id=account_id,
-                        executed_at=snapshot["time"], mark_as_of=mark_as_of,
-                        decision_context=order.get("decision_context"),
+                        symbol, side, fill_qty, fill_price, **exec_kwargs,
                     )
                 else:
                     logger.warning(f"Replay fill rejected {symbol} {side}: {exc}")
@@ -367,12 +375,21 @@ def fill_pending(
             filled = int(result["shares"])
             left -= filled
             gross = float(result["executed_price"]) * filled
+            inc_fee = float(
+                result.get(
+                    "brokerage_fee",
+                    max(0.0, max((prior_gross + gross) * 0.001, 10_000.0) - prior_fee),
+                )
+            )
+            inc_tax = float(result.get("transfer_tax", gross * 0.001 if side == "SELL" else 0.0))
+            order["filled_gross_vnd"] = prior_gross + gross
+            order["filled_fee_vnd"] = prior_fee + inc_fee
             if fills_log is not None:
                 fills_log.append({
                     "day": day.isoformat(), "time": snapshot["time"].isoformat(),
                     "symbol": symbol, "side": side, "quantity": filled,
                     "price": result["executed_price"],
-                    "cost": max(gross * 0.001, 10_000.0) + (gross * 0.001 if side == "SELL" else 0.0),
+                    "cost": inc_fee + inc_tax,
                     "source": "DNSE_HISTORICAL_ORDER_BOOK",
                     "reason": order.get("reason"),
                     "decision_context": order.get("decision_context"),
@@ -452,11 +469,20 @@ def fill_closing_auction(
             logger.warning("Replay ATC order expired without fill: %s %s (ATC_NO_EXECUTABLE_LOT)", symbol, side)
             continue
 
+        prior_gross = float(order.get("filled_gross_vnd", 0.0))
+        prior_fee = float(order.get("filled_fee_vnd", 0.0))
+        atc_exec_kwargs: dict = {
+            "user_id": account_id,
+            "executed_at": executed_at,
+            "mark_as_of": mark_as_of,
+            "decision_context": order.get("decision_context"),
+        }
+        if prior_gross > 0.0 or prior_fee > 0.0:
+            atc_exec_kwargs["prior_order_gross"] = prior_gross
+            atc_exec_kwargs["prior_order_fee"] = prior_fee
         try:
             result = repository.record_replay_execution(
-                symbol, side, quantity, close_price, user_id=account_id,
-                executed_at=executed_at, mark_as_of=mark_as_of,
-                decision_context=order.get("decision_context"),
+                symbol, side, quantity, close_price, **atc_exec_kwargs,
             )
         except ValueError as exc:
             if "Insufficient" not in str(exc) or side != "BUY":
@@ -465,7 +491,8 @@ def fill_closing_auction(
             account = repository.get_account_state(user_id=account_id, as_of=mark_as_of)
             while quantity > 0:
                 gross = close_price * quantity
-                if gross + max(gross * 0.001, 10_000.0) <= float(account.get("cash_balance", 0)):
+                inc_fee = max(0.0, max((prior_gross + gross) * 0.001, 10_000.0) - prior_fee)
+                if gross + inc_fee <= float(account.get("cash_balance", 0)):
                     break
                 quantity -= 100
             if quantity <= 0:
@@ -473,9 +500,7 @@ def fill_closing_auction(
                 continue
             try:
                 result = repository.record_replay_execution(
-                    symbol, side, quantity, close_price, user_id=account_id,
-                    executed_at=executed_at, mark_as_of=mark_as_of,
-                    decision_context=order.get("decision_context"),
+                    symbol, side, quantity, close_price, **atc_exec_kwargs,
                 )
             except Exception as retry_exc:
                 logger.warning("Replay ATC fill failed %s %s: %s", symbol, side, retry_exc)
@@ -486,11 +511,20 @@ def fill_closing_auction(
 
         filled = int(result["shares"])
         gross = float(result["executed_price"]) * filled
+        inc_fee = float(
+            result.get(
+                "brokerage_fee",
+                max(0.0, max((prior_gross + gross) * 0.001, 10_000.0) - prior_fee),
+            )
+        )
+        inc_tax = float(result.get("transfer_tax", gross * 0.001 if side == "SELL" else 0.0))
+        order["filled_gross_vnd"] = prior_gross + gross
+        order["filled_fee_vnd"] = prior_fee + inc_fee
         fills_log.append({
             "day": day.isoformat(), "time": executed_at.isoformat(),
             "symbol": symbol, "side": side, "quantity": filled,
             "price": result["executed_price"],
-            "cost": max(gross * 0.001, 10_000.0) + (gross * 0.001 if side == "SELL" else 0.0),
+            "cost": inc_fee + inc_tax,
             "source": "DNSE_HISTORICAL_ATC_AUCTION",
             "reason": order.get("reason"),
             "decision_context": order.get("decision_context"),

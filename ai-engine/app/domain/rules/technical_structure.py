@@ -199,8 +199,10 @@ class TechnicalStructureAnalyzer:
 
         foreign_net_10d = float(np.sum(foreign_nets[-min(10, len(foreign_nets)):])) if foreign_nets is not None and len(foreign_nets) else 0.0
 
-        # Money flow state classification
-        if (cmf_20d >= 0.05 and up_down_ratio >= 1.15) or (up_down_ratio >= 1.35 and stock_dist_days == 0):
+        # Money flow state classification (require CMF20 >= -0.05 on Up/Down fallback so 1-2 green bounces never mask 20d outflow)
+        if (cmf_20d >= 0.05 and up_down_ratio >= 1.15) or (
+            up_down_ratio >= 1.35 and stock_dist_days == 0 and cmf_20d >= -0.05
+        ):
             mf_state = "ACCUMULATING"
         elif (cmf_20d <= -0.05 and up_down_ratio <= 0.90) or stock_dist_days >= 3 or (up_down_ratio <= 0.75 and obv_slope_10d < -0.1):
             mf_state = "DISTRIBUTING"

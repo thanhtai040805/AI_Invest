@@ -30,10 +30,27 @@ from app.core.time_utils import (
 logger = logging.getLogger(__name__)
 
 
-def execution_amounts(shares: int, price: float, action: str) -> Tuple[float, float, float, float]:
-    """Keep cash receipts independent of the rounded displayed average fill price."""
+def execution_amounts(
+    shares: int,
+    price: float,
+    action: str,
+    *,
+    prior_order_gross: float = 0.0,
+    prior_order_fee: float = 0.0,
+) -> Tuple[float, float, float, float]:
+    """Keep cash receipts independent of the rounded displayed average fill price.
+
+    When partial fills belong to the same parent order (`prior_order_gross > 0` or
+    `prior_order_fee > 0`), charges only the incremental brokerage fee so the
+    10,000 VND minimum fee applies once per parent order rather than per micro-fill.
+    """
     gross = (Decimal(str(price)) * shares).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    fee = max(gross * Decimal("0.001"), Decimal("10000"))
+    if prior_order_gross > 0.0 or prior_order_fee > 0.0:
+        cum_gross = Decimal(str(prior_order_gross)) + gross
+        cum_fee_target = max(cum_gross * Decimal("0.001"), Decimal("10000"))
+        fee = max(Decimal("0"), cum_fee_target - Decimal(str(prior_order_fee)))
+    else:
+        fee = max(gross * Decimal("0.001"), Decimal("10000"))
     tax = gross * Decimal("0.001") if action in ("SELL", "SELL_MP") else Decimal("0")
     delta = -gross - fee if action == "BUY" else max(Decimal("0"), gross - fee - tax)
     delta = delta.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
@@ -431,6 +448,41 @@ class PortfolioRepository:
             logger.debug(f"Lỗi update campaign status ({e})")
 
 
+    def get_recent_sell_cooldown_tickers(
+        self,
+        user_id: Optional[str],
+        as_of_date: date,
+        cooldown_calendar_days: int = 14,
+    ) -> set[str]:
+        """Return tickers exited via a filled SELL strictly before `as_of_date` within the cooldown window.
+
+        Works identically in LIVE and REPLAY using canonical UTC->Asia/Ho_Chi_Minh date conversion.
+        Prevents whipsaw re-entry immediately after TIME_STOP or STRUCTURAL_BREAKDOWN exits.
+        """
+        if not user_id or cooldown_calendar_days <= 0:
+            return set()
+        cutoff = as_of_date - timedelta(days=int(cooldown_calendar_days))
+        try:
+            rows = self.storage.fetch_all(
+                """
+                SELECT DISTINCT UPPER(TRIM(symbol))
+                FROM orders
+                WHERE user_id = %s
+                  AND UPPER(side) = 'SELL'
+                  AND UPPER(status) IN ('FILLED', 'EXECUTED', 'FILLED_REPLAY')
+                  AND ((created_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= %s
+                  AND ((created_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date < %s
+                """,
+                (str(user_id), cutoff, as_of_date),
+            )
+            return {str(r[0]).upper().strip() for r in (rows or []) if r and r[0]}
+        except Exception as exc:
+            logger.warning(
+                "[PortfolioRepository] Could not query post-exit cooldown tickers for user=%s as_of=%s: %s",
+                user_id, as_of_date, exc,
+            )
+            return set()
+
     def record_replay_execution(
         self,
         ticker: str,
@@ -443,6 +495,8 @@ class PortfolioRepository:
         mark_as_of: date,
         pending_order_id: Optional[str] = None,
         decision_context: Optional[Dict[str, Any]] = None,
+        prior_order_gross: float = 0.0,
+        prior_order_fee: float = 0.0,
     ) -> Dict[str, Any]:
         """Atomically persist a simulated fill to the explicitly allowlisted replay DB."""
         ticker = ticker.upper().strip()
@@ -458,7 +512,13 @@ class PortfolioRepository:
         if mark_as_of >= execution_local.date():
             raise ValueError("Daily replay mark must be strictly before the fill date")
 
-        trade_value, brokerage_fee, tax, cash_delta = execution_amounts(shares, executed_price, action)
+        trade_value, brokerage_fee, tax, cash_delta = execution_amounts(
+            shares,
+            executed_price,
+            action,
+            prior_order_gross=prior_order_gross,
+            prior_order_fee=prior_order_fee,
+        )
         order_id = str(pending_order_id or uuid.uuid4())
         position_id = str(uuid.uuid4())
         account_before = deepcopy(self._in_memory_account)
@@ -564,6 +624,8 @@ class PortfolioRepository:
                 "action": action,
                 "shares": shares,
                 "executed_price": executed_price,
+                "brokerage_fee": brokerage_fee,
+                "transfer_tax": tax,
                 "cash_balance": account["cash_balance"],
                 "total_nav": account["total_nav"],
                 "status": "FILLED_REPLAY",
@@ -703,6 +765,8 @@ class PortfolioRepository:
         status: str = "FILLED",
         pending_order_id: Optional[str] = None,
         decision_context: Optional[Dict[str, Any]] = None,
+        prior_order_gross: float = 0.0,
+        prior_order_fee: float = 0.0,
     ) -> Dict[str, Any]:
         """
         Thực hiện giao dịch nguyên tử (Atomic Execution):
@@ -718,7 +782,13 @@ class PortfolioRepository:
         if not target_uid:
             raise RuntimeError("Portfolio user_id is required")
 
-        trade_value, brokerage_fee, tax, cash_delta = execution_amounts(shares, executed_price, action)
+        trade_value, brokerage_fee, tax, cash_delta = execution_amounts(
+            shares,
+            executed_price,
+            action,
+            prior_order_gross=prior_order_gross,
+            prior_order_fee=prior_order_fee,
+        )
         order_id = str(pending_order_id or uuid.uuid4())
         pos_id = str(uuid.uuid4())
         now_vn_dt = now_vn()

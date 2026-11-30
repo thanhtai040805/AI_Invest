@@ -608,12 +608,39 @@ class DailyInvestmentPipeline:
             and current_drawdown_tier != "RED"
         )
 
-        # Lọc các mã chưa nắm giữ và cắt Shortlist Top-M (mã mạnh nhất sàn) cho Vòng 2
+        # Lọc các mã vừa bán cắt lỗ / Time Stop trong 14 ngày lịch (~10 phiên) để chống whipsaw tái mua
+        cooldown_tickers: set[str] = set()
+        cooldown_fn = getattr(self.portfolio_repo, "get_recent_sell_cooldown_tickers", None)
+        if callable(cooldown_fn) and multi_agent_account_id:
+            cooldown_tickers = set(
+                cooldown_fn(
+                    user_id=multi_agent_account_id,
+                    as_of_date=target_date_obj,
+                    cooldown_calendar_days=14,
+                )
+                or set()
+            )
+        cooldown_blocked = sorted(
+            {
+                str(item["ticker"]).upper()
+                for item in stage1_passed
+                if str(item["ticker"]).upper() in cooldown_tickers
+                and str(item["ticker"]).upper() not in held_tickers_now
+            }
+        )
+        if cooldown_blocked:
+            logger.info(
+                "[Vòng 1 Cooldown] Chặn tái mua sớm (<= 10 phiên sau khi thoát vị thế): %s",
+                cooldown_blocked,
+            )
+
+        # Lọc các mã chưa nắm giữ (và ngoài thời gian Cooldown) và cắt Shortlist Top-M cho Vòng 2
         shortlist_limit = min(policy.shortlist_size, max(6, available_slots_start * 4)) if available_slots_start > 0 else 0
         shortlist_new = [
             {**item, "is_pyramid": False}
             for item in stage1_passed
             if str(item["ticker"]).upper() not in held_tickers_now
+            and str(item["ticker"]).upper() not in cooldown_tickers
         ][:shortlist_limit] if budget_allows_new_entry else []
 
         # Đánh giá vị thế đang có lãi & hội tụ bức tranh lớn cho Pyramiding (Strict Anti-Averaging-Down)
@@ -806,6 +833,7 @@ class DailyInvestmentPipeline:
             "available_slots_start": available_slots_start,
             "remaining_equity_budget_start": round(remaining_equity_budget, 4),
             "budget_allows_new_entry": budget_allows_new_entry,
+            "cooldown_blocked_tickers": cooldown_blocked,
             "scale_up_candidate_count": len(scale_up_candidates),
             "stage1_passed_count": len(stage1_passed),
             "stage1_shortlist": [

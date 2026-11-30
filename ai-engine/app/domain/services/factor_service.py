@@ -221,7 +221,7 @@ class FactorService:
         self,
         tickers: List[str],
         as_of_date: Optional[date] = None,
-        lookback_calendar_days: int = 120,
+        lookback_calendar_days: int = 320,
     ) -> Tuple[Dict[str, Dict[str, Any]], pd.DataFrame]:
         """Batch-compute point-in-time RS vs VNINDEX, Sector Leadership, Trend Template,
         VSA Swing/Bottom-Fishing signals, and Pairwise Return Correlation matrix from PostgreSQL."""
@@ -302,6 +302,8 @@ class FactorService:
                     "stock_dist_days_10d": 0,
                     "close_above_ma20": False,
                     "close_above_ma50": False,
+                    "close_above_ma200": False,
+                    "ma50_headroom_pct": 0.0,
                     "has_spring": False,
                     "has_no_supply": False,
                     "has_pocket_pivot": False,
@@ -470,6 +472,9 @@ class FactorService:
 
             vsa_swing_score = round(max(10.0, min(95.0, vsa_pts)), 2)
 
+            ma50_headroom_pct = round(max(0.0, (ma50 - p0) / p0 * 100.0), 2) if (p0 > 0 and ma50 > p0) else 0.0
+            close_above_ma200 = bool(ts_snap.ma200 > 0 and p0 > ts_snap.ma200)
+
             raw_metrics[sym] = {
                 "sector": sector_by_ticker.get(sym, "General"),
                 "ret_20d": round(ret_20d, 4),
@@ -490,8 +495,12 @@ class FactorService:
                 "stock_dist_days_10d": ts_snap.stock_dist_days_10d,
                 "distance_to_resistance_pct": ts_snap.distance_to_resistance_pct,
                 "extension_vs_ma20_pct": ts_snap.extension_vs_ma20_pct,
+                "ma50_headroom_pct": ma50_headroom_pct,
+                "ma50": round(ma50, 2),
+                "ma200": round(ts_snap.ma200, 2),
                 "close_above_ma20": close_above_ma20,
                 "close_above_ma50": close_above_ma50,
+                "close_above_ma200": close_above_ma200,
                 "dist_from_high_60d": round(dist_from_high, 4),
                 "has_spring": has_spring,
                 "has_no_supply": has_no_supply,

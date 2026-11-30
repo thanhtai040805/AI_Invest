@@ -464,16 +464,18 @@ class ThesisEngine:
         money_flow_state = str(lead.get("money_flow_state") or "NEUTRAL").upper().strip()
         has_bearish_upthrust = bool(lead.get("has_bearish_upthrust", False))
         extension_vs_ma20_pct = float(lead.get("extension_vs_ma20_pct", 0.0) or 0.0)
+        close_above_ma50 = lead.get("close_above_ma50")
         big_picture_score = float(
             lead.get("big_picture_score", research_report.get("playbook_score", 55.0)) or 55.0
         )
 
-        # 1. Deterministic Quantitative Ceiling
+        # 1. Deterministic Quantitative Ceiling (stocks below MA50 are strictly capped at TACTICAL_TEST)
         core_fund_ok = (f2_quality >= 68.0 and f4_earnings >= 75.0) or (css >= 74.0 and f2_quality >= 65.0)
         core_upside_ok = upside_pct >= 0.20
         core_rs_ok = rs_20d > 0.0
         core_structure_ok = (
-            price_structure not in {"DOWNTREND_BREAKDOWN", "DISTRIBUTION_TOP", "EXTENDED_CLIMAX"}
+            close_above_ma50 is not False
+            and price_structure not in {"DOWNTREND_BREAKDOWN", "DISTRIBUTION_TOP", "EXTENDED_CLIMAX"}
             and money_flow_state != "DISTRIBUTING"
             and not has_bearish_upthrust
             and extension_vs_ma20_pct < 10.0
@@ -481,9 +483,15 @@ class ThesisEngine:
 
         std_fund_ok = f2_quality >= 55.0
         std_upside_ok = upside_pct >= 0.15
-        std_structure_ok = (money_flow_state != "DISTRIBUTING") and (not has_bearish_upthrust)
+        std_structure_ok = (
+            close_above_ma50 is not False
+            and money_flow_state != "DISTRIBUTING"
+            and not has_bearish_upthrust
+        )
 
-        if core_fund_ok and core_upside_ok and core_rs_ok and core_structure_ok:
+        if close_above_ma50 is False:
+            quant_ceiling = SetupArchetype.TACTICAL_TEST
+        elif core_fund_ok and core_upside_ok and core_rs_ok and core_structure_ok:
             quant_ceiling = SetupArchetype.HIGH_CONVICTION_CORE
         elif std_fund_ok and std_upside_ok and std_structure_ok:
             quant_ceiling = SetupArchetype.STANDARD_SWING

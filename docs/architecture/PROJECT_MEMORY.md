@@ -568,6 +568,24 @@ AIInvest is an autonomous investment and financial forensics organization engine
   - Fixed Python 3.11 nested-quote f-string `SyntaxError` in `daily_pipeline_orchestrator.py` and verified 0 `ruff --target-version py311` errors + `103` passing tests.
   - 44-session comparative DNSE BID/ASK replay on `1B VND` (vs `VNINDEX -4.23%`) doubled net realized return from `+0.46%` (`1,004.64M`) to **`+0.92%` (`1,009.22M`, Alpha `+5.15%`)**, `MaxDD -1.25%`, `100% cash` at close, `0` agent errors, `0` dust/zombie orders (`OCB`/`HVN` auto-downgraded to `TACTICAL_TEST` `4.8%–5.2%`; `PVT` entered 6 sessions earlier at `20,150` with `8.08% NAV` and exited `2026-10-15 14:15 @ 24,100` for `+19.60%` gross; `DHC` captured a second winning swing `+3.61%`).
 
+## 2026-11-30 — BUY-Side Weakest-Link Quality Gates, Small-Sector Valuation, Cooldown & Cumulative Fees (IOS v5.4)
+
+- **Big-Picture Technical Structure & True `MA200` Window (`technical_structure.py`, `factor_service.py`)**:
+  - Raised `FactorService.compute_universe_leadership_metrics()` OHLCV lookback from `120` calendar days (~80 bars, which previously aliased `MA200` to `MA80`) to `320` calendar days (~210 trading bars) and exported `ma50`, `ma200`, `close_above_ma200`, and `ma50_headroom_pct` (`(ma50 - close) / close * 100`).
+  - Tightened `TechnicalStructureAnalyzer` `ACCUMULATING` classification so the `up_down_ratio >= 1.35 and stock_dist_days == 0` branch requires `cmf_20d >= -0.05`, preventing 1–2 short-covering green sessions from masking heavy 20-day institutional outflow.
+- **Weakest-Link BUY-Side Veto Gates & Below-`MA50` Cap (`scoring.py`, `thesis_engine.py`)**:
+  - Converted Stage-1 `TACTICAL_SWING` and `MARKET_LEADER` scoring from purely linear compensation (where strong `F1`/`Liquidity`/`VSA` masked negative `CMF20`, resistance ceilings, and below-`MA50` downtrends) into Weakest-Link Veto Gates with `10%` `sector_leadership_score` weight in `TACTICAL_SWING` and minimum playbook score floors (`66.0` Swing / `65.0` Leader).
+  - Hard-disqualified BUY entries when `money_flow_state == "DISTRIBUTING"`, `price_structure` is `DISTRIBUTION_TOP` / `DOWNTREND_BREAKDOWN`, `big_picture_score < 55.0`, below-`MA50` rebounds lack ALL FOUR of (`cmf_20d >= 0.0`, `distance_to_resistance_pct >= 4.0%`, `ma50_headroom_pct >= 4.0%`, `rs_20d > 0.0`), or above-`MA50` setups sit within `< 2.5%` of resistance without confirmed `ACCUMULATING` flow and positive `RS20d` (`MARKET_LEADER` also disqualifies `close < MA50`).
+  - Capped `ThesisEngine.classify_setup_archetype()` quantitative ceiling at `SetupArchetype.TACTICAL_TEST` whenever `close_above_ma50 is False`.
+- **Small-Sector Point-in-Time Own-History P/E Valuation (`financial_repository.py`)**:
+  - In `FinancialRepository.get_peer_valuation_inputs()`, added strictly point-in-time `OWN_HISTORICAL_PE_MEDIAN_SMALL_SECTOR` fallback **only** when `sector_peer_universe_count < 5` (structurally sparse HOSE sectors such as `OIL_GAS` with 3 listed stocks: `BSR`, `GAS`, `PVD`), requiring `>= 8` trailing 5-year quarterly P/E observations published on/before `as_of`. Large sectors (`>= 5` peers) with missing peer inputs continue to fail closed (`None`).
+- **Post-Exit Re-Entry Cooldown & Cumulative Parent-Order Brokerage Fee (`portfolio_repository.py`, `daily_pipeline_orchestrator.py`, `experiments/replay_agent_pipeline.py`)**:
+  - Added `PortfolioRepository.get_recent_sell_cooldown_tickers(user_id, as_of_date, cooldown_calendar_days=14)` (~10 trading sessions, canonical UTC→`Asia/Ho_Chi_Minh` date conversion) wired into `DailyInvestmentPipeline` Stage-2 shortlist filtering to prevent churn re-entry immediately after `TIME_STOP` / breakdown exits.
+  - Added incremental cumulative parent-order brokerage fee accounting (`prior_order_gross`, `prior_order_fee`) in `execution_amounts()`, `record_replay_execution()`, `execute_order_transaction()`, and `replay_agent_pipeline.py` so the `10,000 VND` HOSE minimum brokerage fee applies **once per parent order** rather than per micro-fill, while preserving single-fill backward compatibility.
+- **44-Session Comparative DNSE BID/ASK Validation (`2026-08-12` → `2026-10-15`, `1B VND`, `tests/test_buy_side_quality_gates_v54.py`)**:
+  - Net realized return rose to **`+1.99%` (`1,019,879,365 VND`, `4.3×` Baseline `+0.46%`, `2.16×` v5.3 `+0.92%`)**, Peak NAV **`1,035,841,409 VND` (`+3.58%`)** on `2026-10-08`, Alpha **`+7.28%`** vs `VNINDEX -5.29%` (`08-12`→`10-15`) / **`+6.22%`** vs `08-11` (`-4.23%`), Win-Rate jumped **`25.0% -> 28.6% -> 66.7%` (`4/6` closed trades: `PVT +17.23%`, `PVP +18.98%`, `DHC +3.32%`, `BSR +0.36%`; losers capped cleanly at `VRE -2.12%`, `DCM -1.91%`)**, `MaxDD -1.54%` (peak-to-close profit pullback; early trough `-0.31%`), two-way fees cut to `1,248,135 VND`, `counter_thesis` LLM calls reduced `65%` (`48 -> 17`), `0` agent errors, `100%` cash at close before the `10-15` market breakdown.
+
+
 
 
 
