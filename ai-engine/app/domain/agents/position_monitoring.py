@@ -202,7 +202,7 @@ class PositionMonitoringAgent(BaseAgent):
                     "current_price": None,  # Để Agent 9 tự động fetch giá realtime
                     "opened_at": p.get("opened_at"),
                     "holding_days": p.get("holding_days", 0),
-                    "swing_low": p.get("swing_low") or (p.get("average_price", 0.0) * 0.95),
+                    "swing_low": p.get("swing_low"),
                     "peak_price": p.get("peak_price", 0.0),
                     "user_id": p.get("user_id", getattr(self.repository, "account_id", None)),
                 }
