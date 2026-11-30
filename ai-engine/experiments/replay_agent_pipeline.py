@@ -982,10 +982,21 @@ async def run(args: argparse.Namespace) -> None:
                 )
         leaderboard = p75.get("finalist_leaderboard") or []
         if leaderboard:
-            lb_str = ", ".join(
-                f"#{row.get('rank')}:{row.get('ticker')}({row.get('final_rank_score', 0):.1f}/CTS={row.get('cts_score', 0):.0f}/{'SEL' if row.get('selected') else row.get('selection_reason')})"
-                for row in leaderboard[:6]
-            )
+            arch_short_map = {
+                "HIGH_CONVICTION_CORE": "CORE",
+                "STANDARD_SWING": "STD",
+                "TACTICAL_TEST": "TEST",
+            }
+            lb_parts = []
+            for row in leaderboard[:6]:
+                arch_tag = arch_short_map.get(str(row.get("setup_archetype") or ""), "")
+                pyr_tag = "+PYR" if row.get("is_pyramid") else ""
+                sel_tag = "SEL" if row.get("selected") else str(row.get("selection_reason") or "")
+                arch_prefix = f"{arch_tag}{pyr_tag}/" if arch_tag or pyr_tag else ""
+                lb_parts.append(
+                    f"#{row.get('rank')}:{row.get('ticker')}({arch_prefix}{row.get('final_rank_score', 0):.1f}/CTS={row.get('cts_score', 0):.0f}/{sel_tag})"
+                )
+            lb_str = ", ".join(lb_parts)
             print(f"[{day}] Finalists: {lb_str}", flush=True)
         day_orders = result.get("multi_agent_instructions", [])
         queued_summary = []
@@ -1004,6 +1015,9 @@ async def run(args: argparse.Namespace) -> None:
                     "ticker": symbol,
                     "shares": approved_shares,
                     "ref_price": ref_price,
+                    "setup_archetype": order.get("setup_archetype"),
+                    "story_conviction_score": order.get("story_conviction_score"),
+                    "is_pyramid": bool(order.get("is_pyramid", False)),
                     "target_weight_pct": order.get("target_weight_pct"),
                     "approved_weight_pct": order.get("approved_weight_pct"),
                     "rationale": order.get("rationale"),

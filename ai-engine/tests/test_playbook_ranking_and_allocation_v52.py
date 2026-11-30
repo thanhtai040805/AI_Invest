@@ -18,12 +18,14 @@ from app.domain.rules.portfolio import (
     KellySizingEngine,
     PortfolioConstructionEngine,
     RebalancingEngine,
+    SetupArchetype,
     resolve_aum_tier,
     resolve_portfolio_policy,
 )
 from app.domain.rules.scoring import CSSScoringEngine
 from app.domain.rules.thesis_engine import ThesisEngine
 from app.domain.agents.portfolio_risk import PortfolioRiskAgent
+from app.domain.agents.strategy_cio import StrategyCIOAgent
 
 
 def test_allocation_policy_regimes_and_aum_tiers():
@@ -34,18 +36,26 @@ def test_allocation_policy_regimes_and_aum_tiers():
     assert crisis.min_cash_target == 1.0
     assert crisis.max_positions == 0
 
-    # 2. Unstable / sideways / mild Bear -> Tactical Swing 10-20% NAV, 1-3 stocks, 6% floor
+    # 2. Unstable / sideways / mild Bear -> Flexible Tactical Swing 0-25% NAV, 0-4 soft cap, 5% floor, 3 Archetype Bands
     for reg in ("RANGE_BOUND", "CHOPPY", "BEAR_MARKET"):
         p = resolve_portfolio_policy(reg, total_nav=1_000_000_000.0, session_context="Normal")
         assert p.playbook == InvestmentPlaybook.TACTICAL_SWING
         assert p.aum_tier == AUMTier.NAV_LE_1B
-        assert p.max_equity_exposure == 0.20
-        assert p.min_cash_target == 0.80
-        assert p.max_positions == 3
-        assert p.min_entry_weight == 0.06
-        assert p.max_single_stock_weight == 0.10
-        assert p.max_a_plus_stock_weight == 0.12
+        assert p.max_equity_exposure == 0.25
+        assert p.min_cash_target == 0.75
+        assert p.min_positions == 0
+        assert p.max_positions == 4
+        assert p.min_entry_weight == 0.05
+        assert p.max_single_stock_weight == 0.15
+        assert p.max_a_plus_stock_weight == 0.15
+        assert p.max_sector_weight == 0.15
         assert p.timeline_months == 1
+        assert p.band_for_archetype(SetupArchetype.HIGH_CONVICTION_CORE).min_weight == 0.10
+        assert p.band_for_archetype(SetupArchetype.HIGH_CONVICTION_CORE).max_weight == 0.15
+        assert p.band_for_archetype(SetupArchetype.STANDARD_SWING).min_weight == 0.07
+        assert p.band_for_archetype(SetupArchetype.STANDARD_SWING).max_weight == 0.10
+        assert p.band_for_archetype(SetupArchetype.TACTICAL_TEST).min_weight == 0.05
+        assert p.band_for_archetype(SetupArchetype.TACTICAL_TEST).max_weight == 0.07
 
     # 3. Bull Market AUM Tiers
     bull_1b = resolve_portfolio_policy("BULL_MARKET", total_nav=1_000_000_000.0)
@@ -53,22 +63,22 @@ def test_allocation_policy_regimes_and_aum_tiers():
     assert bull_1b.aum_tier == AUMTier.NAV_LE_1B
     assert bull_1b.max_equity_exposure == 1.00
     assert bull_1b.min_cash_target == 0.00
-    assert bull_1b.min_positions == 3
-    assert bull_1b.max_positions == 5
-    assert bull_1b.min_entry_weight == 0.10
+    assert bull_1b.min_positions == 0
+    assert bull_1b.max_positions == 6
+    assert bull_1b.min_entry_weight == 0.08
     assert bull_1b.max_single_stock_weight == 0.25
     assert bull_1b.max_a_plus_stock_weight == 0.30
     assert bull_1b.allow_zero_cash_when_healthy is True
 
     bull_3b = resolve_portfolio_policy("BULL_MARKET", total_nav=3_000_000_000.0)
     assert bull_3b.aum_tier == AUMTier.NAV_1B_TO_5B
-    assert bull_3b.max_positions == 7
+    assert bull_3b.max_positions == 8
     assert bull_3b.max_single_stock_weight == 0.20
 
     bull_10b = resolve_portfolio_policy("BULL_MARKET", total_nav=10_000_000_000.0)
     assert bull_10b.aum_tier == AUMTier.NAV_GT_5B
     assert bull_10b.max_positions == 12
-    assert bull_10b.max_single_stock_weight == 0.15
+    assert bull_10b.max_single_stock_weight == 0.16
 
 
 def test_gap3_f6_technical_not_overwritten_by_volatility_score():
@@ -205,43 +215,48 @@ def test_phase2_corridor_sizing_floor_and_max_positions():
     policy_swing = resolve_portfolio_policy("RANGE_BOUND", total_nav=1_000_000_000.0)
     kelly = KellySizingEngine()
     # Even with conservative Range Bound Tier B prior (p=0.47, b=1.45), no 1.3% dust sizing!
-    k_res = kelly.calculate_sizing(0.47, 1.45, "RANGE_BOUND", 1_000_000_000.0, policy=policy_swing, conviction="B", signal_strength=68.0)
-    assert 0.06 <= k_res.preliminary_target <= 0.10
+    k_res = kelly.calculate_sizing(
+        0.47, 1.45, "RANGE_BOUND", 1_000_000_000.0,
+        policy=policy_swing, conviction="B", signal_strength=68.0,
+        setup_archetype=SetupArchetype.STANDARD_SWING.value,
+    )
+    assert 0.07 <= k_res.preliminary_target <= 0.10
 
-    # DynamicAllocationEngine caps total equity at 20% and rejects < 6% residual dust
+    # DynamicAllocationEngine caps total equity at 25% and rejects < 5% residual dust
     dyn = DynamicAllocationEngine()
-    # Already 17% invested across 2 stocks -> only 3% remaining < 6% floor -> 0%
+    # Already 22% invested across 2 stocks -> only 3% remaining < 5% floor -> 0%
     d_dust = dyn.evaluate_allocation(
         portfolio_target=0.09,
         ticker="CCC",
         regime_str="RANGE_BOUND",
         total_nav=1_000_000_000.0,
-        cash_balance=830_000_000.0,
+        cash_balance=780_000_000.0,
         existing_positions=[
-            {"ticker": "AAA", "shares": 1000, "market_value": 90_000_000.0},
-            {"ticker": "BBB", "shares": 1000, "market_value": 80_000_000.0},
+            {"ticker": "AAA", "shares": 1000, "market_value": 130_000_000.0},
+            {"ticker": "BBB", "shares": 1000, "market_value": 90_000_000.0},
         ],
         policy=policy_swing,
     )
     assert d_dust.adjusted_target == 0.0
 
-    # Already 3 stocks (even if small total weight) -> max_positions=3 blocks 4th stock!
+    # Already 4 stocks (soft anti-dilution cap max_positions=4) -> blocks 5th stock!
     d_full_slots = dyn.evaluate_allocation(
-        portfolio_target=0.08,
-        ticker="DDD",
+        portfolio_target=0.06,
+        ticker="EEE",
         regime_str="RANGE_BOUND",
         total_nav=1_000_000_000.0,
-        cash_balance=880_000_000.0,
+        cash_balance=800_000_000.0,
         existing_positions=[
-            {"ticker": "AAA", "shares": 1000, "market_value": 40_000_000.0},
-            {"ticker": "BBB", "shares": 1000, "market_value": 40_000_000.0},
-            {"ticker": "CCC", "shares": 1000, "market_value": 40_000_000.0},
+            {"ticker": "AAA", "shares": 1000, "market_value": 50_000_000.0},
+            {"ticker": "BBB", "shares": 1000, "market_value": 50_000_000.0},
+            {"ticker": "CCC", "shares": 1000, "market_value": 50_000_000.0},
+            {"ticker": "DDD", "shares": 1000, "market_value": 50_000_000.0},
         ],
         policy=policy_swing,
     )
     assert d_full_slots.adjusted_target == 0.0
 
-    # RebalancingEngine rejects liquidity-crushed 2.5% new entry (< 6% floor)
+    # RebalancingEngine rejects liquidity-crushed 2.5% new entry (< 5% floor)
     reb = RebalancingEngine()
     r_dust = reb.evaluate_rebalance(
         ticker="VIX",
@@ -256,7 +271,7 @@ def test_phase2_corridor_sizing_floor_and_max_positions():
         incremental_shares=1000,
         price=25_000.0,
         total_nav=1_000_000_000.0,
-        min_entry_weight_pct=0.06,
+        min_entry_weight_pct=0.05,
     )
     assert r_dust.action == "HOLD"
     assert r_dust.sub_action == "HOLD_BELOW_MIN_ENTRY_FLOOR"
@@ -302,7 +317,7 @@ def test_phase2_risk_agent_blocks_subfloor_reduction_and_allows_bull_25pct():
         assert res_bull["data"]["decision"]["approved_shares"] == 2500
         assert res_bull["data"]["decision"]["min_cash_target_pct"] == 0.0
 
-        # 2. Tactical Swing: 6.5% proposed order reduced by 0.70x warning tape -> 4.5% < 6% floor -> BLOCK (0 shares!)
+        # 2. Tactical Swing: 5.5% proposed order reduced by 0.75x breadth -> 4.1% < 5% floor -> BLOCK (0 shares!)
         swing_policy = resolve_portfolio_policy("RANGE_BOUND", total_nav=1_000_000_000.0)
         res_subfloor = await risk_agent.process({
             "is_replay": True,
@@ -320,8 +335,8 @@ def test_phase2_risk_agent_blocks_subfloor_reduction_and_allows_bull_25pct():
             "proposed_order": {
                 "ticker": "HPG",
                 "side": "BUY",
-                "quantity": 2500,
-                "price": 26_000.0,  # 65M = 6.5% NAV
+                "quantity": 2100,
+                "price": 26_000.0,  # 54.6M = 5.46% NAV
                 "stop_loss_price": 24_200.0,
                 "sector": "Materials",
                 "conviction": "B",
@@ -329,11 +344,10 @@ def test_phase2_risk_agent_blocks_subfloor_reduction_and_allows_bull_25pct():
                 "candle": {"open": 25_800.0, "high": 26_300.0, "low": 25_600.0, "close": 26_000.0, "volume": 15_000_000.0},
                 "ma20_volume": 15_000_000.0,
             },
-            # Drawdown ORANGE (0.50x) cuts 6.5% -> 3.25% < 6% floor -> BLOCK!
             "market_context": {"distribution_days": 4, "breadth_ma20_pct": 30.0, "vnindex_change_pct": -0.005},
             "observation_days_below_threshold": 2,
         })
-        # 6.5% * 0.75 = 4.875% (< 6% - 1 lot = 5.74%) -> BLOCKED cleanly!
+        # 5.46% * 0.75 = 4.095% (< 5% - 1 lot = 4.74%) -> BLOCKED cleanly!
         assert res_subfloor["data"]["risk_status"] == "BLOCK"
         assert res_subfloor["data"]["decision"]["approved_shares"] == 0
 
@@ -604,11 +618,11 @@ def test_big_picture_option_a_exit_engine_and_auto_sweep():
 
 
 def test_aum_hysteresis_and_tactical_sector_cap_and_breadth_rationale():
-    """Verify 1.05B AUM hysteresis, 14% TACTICAL_SWING sector cap, and explicit Breadth BLOCK rationale."""
+    """Verify 1.05B AUM hysteresis, 15% TACTICAL_SWING sector cap, and explicit Breadth BLOCK rationale."""
     assert resolve_aum_tier(1_020_000_000.0) == AUMTier.NAV_LE_1B
     assert resolve_aum_tier(1_100_000_000.0) == AUMTier.NAV_1B_TO_5B
     pol_swing = resolve_portfolio_policy("RANGE_BOUND", total_nav=1_000_000_000.0)
-    assert pol_swing.max_sector_weight == 0.14
+    assert pol_swing.max_sector_weight == 0.15
 
     async def _run():
         risk_agent = PortfolioRiskAgent()
@@ -629,3 +643,271 @@ def test_aum_hysteresis_and_tactical_sector_cap_and_breadth_rationale():
         assert "MARKET BREADTH BLOCK" in res["data"]["decision"]["rationale"]
 
     asyncio.run(_run())
+
+
+def test_story_archetype_zero_hallucination_gate():
+    """LLM can downgrade weak stories, but CANNOT upgrade weak numbers above quantitative ceiling."""
+    te = ThesisEngine()
+
+    # 1. Strong leader (PVT-like): F2=74, F4=82, CSS=76, upside +28%, RS +6%, clean breakout -> CORE
+    strong_report = {
+        "f2_quality": 74.0, "f4_earnings": 82.0, "css": 76.0, "playbook_score": 81.0,
+        "leadership_metrics": {
+            "rs_20d": 0.06, "price_structure": "BREAKOUT_UPTREND",
+            "money_flow_state": "ACCUMULATING", "has_bearish_upthrust": False,
+            "extension_vs_ma20_pct": 4.2, "big_picture_score": 82.0,
+        },
+    }
+    res_core = te.classify_setup_archetype(
+        research_report=strong_report,
+        price_target_info={"base_case": 26_400.0},
+        current_price=20_600.0,
+        llm_proposed_archetype="HIGH_CONVICTION_CORE",
+        llm_story_score=86.0,
+        llm_sizing_rationale="Đội tàu trẻ hóa + giá cước vận tải biển tăng bền vững.",
+    )
+    assert res_core["setup_archetype"] == SetupArchetype.HIGH_CONVICTION_CORE.value
+    assert res_core["quant_ceiling"] == SetupArchetype.HIGH_CONVICTION_CORE.value
+    assert res_core["llm_upgrade_capped"] is False
+    assert res_core["llm_downgraded"] is False
+    assert res_core["story_conviction_score"] >= 75.0
+
+    # 2. LLM downgrades strong numbers when business story is weak -> TACTICAL_TEST allowed!
+    res_downgraded = te.classify_setup_archetype(
+        research_report=strong_report,
+        price_target_info={"base_case": 26_400.0},
+        current_price=20_600.0,
+        llm_proposed_archetype="TACTICAL_TEST",
+        llm_story_score=55.0,
+        llm_sizing_rationale="Lợi nhuận quý chỉ đến từ thanh lý tài sản một lần.",
+    )
+    assert res_downgraded["quant_ceiling"] == SetupArchetype.HIGH_CONVICTION_CORE.value
+    assert res_downgraded["setup_archetype"] == SetupArchetype.TACTICAL_TEST.value
+    assert res_downgraded["llm_downgraded"] is True
+    assert res_downgraded["llm_upgrade_capped"] is False
+
+    # 3. Zero-Hallucination Cap: LLM tries to hype weak bottom-fishing setup into CORE -> CAPPED to TACTICAL_TEST!
+    weak_report = {
+        "f2_quality": 52.0, "f4_earnings": 54.0, "css": 61.0, "playbook_score": 65.0,
+        "leadership_metrics": {
+            "rs_20d": -0.04, "price_structure": "PULLBACK_TO_SUPPORT",
+            "money_flow_state": "NEUTRAL", "has_bearish_upthrust": False,
+            "extension_vs_ma20_pct": -3.5, "big_picture_score": 55.0,
+        },
+    }
+    res_capped = te.classify_setup_archetype(
+        research_report=weak_report,
+        price_target_info={"base_case": 11_700.0},
+        current_price=10_000.0,
+        llm_proposed_archetype="HIGH_CONVICTION_CORE",
+        llm_story_score=95.0,
+        llm_sizing_rationale="Siêu cổ phiếu bật đáy.",
+    )
+    assert res_capped["quant_ceiling"] == SetupArchetype.TACTICAL_TEST.value
+    assert res_capped["setup_archetype"] == SetupArchetype.TACTICAL_TEST.value
+    assert res_capped["llm_upgrade_capped"] is True
+    assert "Quant-capped" in res_capped["sizing_rationale"]
+
+    # 4. Extended climax (>10% above MA20) cannot enter as HIGH_CONVICTION_CORE
+    extended_report = {
+        **strong_report,
+        "leadership_metrics": {**strong_report["leadership_metrics"], "extension_vs_ma20_pct": 12.5},
+    }
+    res_ext = te.classify_setup_archetype(
+        research_report=extended_report,
+        price_target_info={"base_case": 26_400.0},
+        current_price=20_600.0,
+        llm_proposed_archetype="HIGH_CONVICTION_CORE",
+    )
+    assert res_ext["setup_archetype"] == SetupArchetype.STANDARD_SWING.value
+    assert res_ext["llm_upgrade_capped"] is True
+
+
+def test_continuous_cio_multiplier_and_cts_archetype_downgrade():
+    """Verify continuous CTS curve and CTS archetype auto-downgrade in StrategyCIOAgent."""
+    cio = StrategyCIOAgent()
+    pol_swing = resolve_portfolio_policy("RANGE_BOUND", total_nav=1_000_000_000.0)
+
+    async def _run():
+        # CTS=32 -> 1.00x full Core cap 15%
+        r_clean = await cio.resolve_conflict({
+            "ticker": "PVT", "conviction": "A", "counter_view": "PROCEED", "cts_score": 32.0,
+            "setup_archetype": "HIGH_CONVICTION_CORE", "policy": pol_swing,
+        })
+        assert r_clean["final_resolution"] == "PROCEED_WITH_PENALTY"
+        assert r_clean["effective_archetype"] == "HIGH_CONVICTION_CORE"
+        assert r_clean["cio_multiplier"] == 1.0
+        assert r_clean["weight_cap"] == 0.15
+
+        # CTS=38.7 (CONDITIONAL) -> smooth ~0.9556x -> ~14.33% Core (NO cliff drop to 7%!)
+        r_mild = await cio.resolve_conflict({
+            "ticker": "PVT", "conviction": "A", "counter_view": "CONDITIONAL", "cts_score": 38.7,
+            "setup_archetype": "HIGH_CONVICTION_CORE", "policy": pol_swing,
+        })
+        assert r_mild["effective_archetype"] == "HIGH_CONVICTION_CORE"
+        assert r_mild["archetype_downgraded"] is False
+        assert 0.95 <= r_mild["cio_multiplier"] <= 0.96
+        assert 0.14 <= r_mild["weight_cap"] <= 0.15
+
+        # CTS=48 -> auto-downgrade HIGH_CONVICTION_CORE -> STANDARD_SWING (10% * 0.844 = 8.44%)
+        r_mid = await cio.resolve_conflict({
+            "ticker": "DCM", "conviction": "A", "counter_view": "CONDITIONAL", "cts_score": 48.0,
+            "setup_archetype": "HIGH_CONVICTION_CORE", "policy": pol_swing,
+        })
+        assert r_mid["effective_archetype"] == "STANDARD_SWING"
+        assert r_mid["archetype_downgraded"] is True
+        assert 0.08 <= r_mid["weight_cap"] <= 0.09
+
+        # CTS=55 -> auto-downgrade STANDARD_SWING -> TACTICAL_TEST (clamped >= 5% floor)
+        r_high = await cio.resolve_conflict({
+            "ticker": "OCB", "conviction": "B", "counter_view": "CONDITIONAL", "cts_score": 55.0,
+            "setup_archetype": "STANDARD_SWING", "policy": pol_swing,
+        })
+        assert r_high["effective_archetype"] == "TACTICAL_TEST"
+        assert r_high["archetype_downgraded"] is True
+        assert 0.05 <= r_high["weight_cap"] <= 0.07
+
+        # CTS=60 in policy mode -> DISCRETIONARY_BLOCK (0%)
+        r_block = await cio.resolve_conflict({
+            "ticker": "BAD", "conviction": "B", "counter_view": "CONDITIONAL", "cts_score": 60.0,
+            "setup_archetype": "TACTICAL_TEST", "policy": pol_swing,
+        })
+        assert r_block["final_resolution"] == "DISCRETIONARY_BLOCK"
+        assert r_block["weight_cap"] == 0.0
+
+    asyncio.run(_run())
+
+
+def test_asymmetric_story_sizing_t25_core_approval_and_priority():
+    """High-conviction Core gets 10%-15% & passes Điều 1 T+2.5; Test gets 5%-7%; Core claims budget first."""
+    pol_swing = resolve_portfolio_policy("RANGE_BOUND", total_nav=1_000_000_000.0)
+    kelly = KellySizingEngine()
+
+    k_core = kelly.calculate_sizing(
+        0.58, 2.2, "RANGE_BOUND", 1_000_000_000.0,
+        policy=pol_swing, conviction="A", signal_strength=80.0,
+        setup_archetype="HIGH_CONVICTION_CORE", story_conviction_score=84.0,
+    )
+    k_test = kelly.calculate_sizing(
+        0.50, 1.5, "RANGE_BOUND", 1_000_000_000.0,
+        policy=pol_swing, conviction="B", signal_strength=65.0,
+        setup_archetype="TACTICAL_TEST", story_conviction_score=60.0,
+    )
+    assert 0.10 <= k_core.preliminary_target <= 0.15
+    assert 0.05 <= k_test.preliminary_target <= 0.07
+    assert k_core.preliminary_target >= k_test.preliminary_target * 1.8
+
+    # PortfolioRiskAgent approves 15% Core in TACTICAL_SWING (hard_stop_loss_pct=2.2% clears 15%*13.51%=2.027%!)
+    async def _run():
+        risk_agent = PortfolioRiskAgent()
+        res_core = await risk_agent.process({
+            "is_replay": True,
+            "policy": pol_swing,
+            "setup_archetype": "HIGH_CONVICTION_CORE",
+            "min_entry_weight": pol_swing.min_entry_weight,
+            "portfolio": {
+                "total_nav": 1_000_000_000.0, "peak_nav": 1_000_000_000.0, "cash_vnd": 1_000_000_000.0,
+                "positions": {}, "sector_exposure": {}, "locked_t25_value": 0.0,
+                "returns_series": [0.004, -0.002, 0.003, 0.002] * 6,
+            },
+            "proposed_order": {
+                "ticker": "PVT", "side": "BUY", "quantity": 7200, "price": 20_600.0,  # 148.32M = 14.83% NAV
+                "stop_loss_price": 19_150.0, "sector": "Transportation", "conviction": "A",
+                "setup_archetype": "HIGH_CONVICTION_CORE", "adtv20_shares": 3_000_000.0,
+                "candle": {"open": 20_400.0, "high": 20_750.0, "low": 20_300.0, "close": 20_600.0, "volume": 2_500_000.0},
+                "ma20_volume": 2_200_000.0,
+            },
+            "market_context": {"distribution_days": 1, "breadth_ma20_pct": 55.0, "vnindex_change_pct": 0.005},
+        })
+        assert res_core["data"]["risk_status"] == "PASS"
+        assert res_core["data"]["decision"]["approved_shares"] == 7200
+
+    asyncio.run(_run())
+
+    # Optimizer prioritizes HIGH_CONVICTION_CORE ahead of TACTICAL_TEST even if Test has slightly higher playbook_score
+    opt = PortfolioOptimizer(min_positions=0, max_positions=4)
+    selected, _ = opt.rank_and_select_finalists(
+        finalists=[
+            {
+                "ticker": "TEST_STOCK", "sector": "Banks", "conviction": "B", "css": 66.0,
+                "playbook_score": 82.0, "cts_score": 25.0, "current_price": 15_000, "base_case_target_price": 18_500,
+                "sector_leadership_score": 70.0, "counter_verdict": "PROCEED",
+                "setup_archetype": "TACTICAL_TEST", "story_conviction_score": 60.0,
+            },
+            {
+                "ticker": "CORE_STOCK", "sector": "Transportation", "conviction": "A", "css": 76.0,
+                "playbook_score": 78.0, "cts_score": 28.0, "current_price": 20_600, "base_case_target_price": 27_000,
+                "sector_leadership_score": 80.0, "counter_verdict": "PROCEED",
+                "setup_archetype": "HIGH_CONVICTION_CORE", "story_conviction_score": 85.0,
+            },
+        ],
+        existing_positions=[],
+        total_nav=1_000_000_000.0,
+        max_positions=4,
+        max_sector_weight=0.15,
+        min_slot_weight=0.05,
+    )
+    assert [s["ticker"] for s in selected] == ["CORE_STOCK", "TEST_STOCK"]
+
+
+def test_conditional_pyramiding_strict_anti_averaging_down():
+    """Verify strict 5-condition pyramiding: zero averaging down, zero locked T+2.5, zero distributing flow."""
+    pol_swing = resolve_portfolio_policy("RANGE_BOUND", total_nav=1_000_000_000.0)
+    stage1_items = [
+        {"ticker": t, "playbook_score": 80.0, "css": 75.0, "conviction": "A", "current_price": 22_000.0, "sector": "Energy", "portfolio_sector": "Energy", "research_report": {"ticker": t, "css": 75.0}, "rs_score": 80.0, "sector_leadership_score": 80.0, "leadership_metrics": {}}
+        for t in ("LOSER", "LOCKED", "DIST", "BIG_ALREADY", "WINNER_OK")
+    ]
+    leadership = {
+        "LOSER": {"close_above_ma20": True, "money_flow_state": "ACCUMULATING", "stock_dist_days_10d": 0, "has_bearish_upthrust": False},
+        "LOCKED": {"close_above_ma20": True, "money_flow_state": "ACCUMULATING", "stock_dist_days_10d": 0, "has_bearish_upthrust": False},
+        "DIST": {"close_above_ma20": True, "money_flow_state": "DISTRIBUTING", "stock_dist_days_10d": 2, "has_bearish_upthrust": False},
+        "BIG_ALREADY": {"close_above_ma20": True, "money_flow_state": "ACCUMULATING", "stock_dist_days_10d": 0, "has_bearish_upthrust": False},
+        "WINNER_OK": {"close_above_ma20": True, "money_flow_state": "ACCUMULATING", "stock_dist_days_10d": 0, "has_bearish_upthrust": False},
+    }
+    working_positions = [
+        # Losing -4% -> MUST NEVER average down!
+        {"ticker": "LOSER", "shares": 3000, "available_shares": 3000, "locked_t25_shares": 0, "average_price": 20_000.0, "current_price": 19_200.0, "sector": "Energy"},
+        # Winning +6% but T+2.5 locked -> REJECTED!
+        {"ticker": "LOCKED", "shares": 3000, "available_shares": 0, "locked_t25_shares": 3000, "average_price": 20_000.0, "current_price": 21_200.0, "sector": "Tech"},
+        # Winning +6% settled but DISTRIBUTING -> REJECTED!
+        {"ticker": "DIST", "shares": 3000, "available_shares": 3000, "locked_t25_shares": 0, "average_price": 20_000.0, "current_price": 21_200.0, "sector": "Banks"},
+        # Already 12% NAV -> REJECTED (no double pyramiding)!
+        {"ticker": "BIG_ALREADY", "shares": 5500, "available_shares": 5500, "locked_t25_shares": 0, "average_price": 20_000.0, "current_price": 22_000.0, "sector": "Retail"},
+        # Winning +7%, 6.4% starter weight, settled, above MA20, ACCUMULATING, 0 dist days -> ADMITTED!
+        {"ticker": "WINNER_OK", "shares": 3000, "available_shares": 3000, "locked_t25_shares": 0, "average_price": 20_000.0, "current_price": 21_400.0, "sector": "Transportation"},
+    ]
+
+    cands = DailyInvestmentPipeline._find_scale_up_candidates(
+        working_positions=working_positions,
+        stage1_passed=stage1_items,
+        leadership_by_ticker=leadership,
+        current_nav=1_000_000_000.0,
+        policy=pol_swing,
+        remaining_equity_budget=0.12,
+        current_drawdown_tier="GREEN",
+    )
+    assert [c["ticker"] for c in cands] == ["WINNER_OK"]
+    assert cands[0]["is_pyramid"] is True
+
+    # Optimizer admits is_pyramid=True held ticker even when portfolio slots are full (4/4)
+    opt = PortfolioOptimizer(min_positions=0, max_positions=4)
+    selected, board = opt.rank_and_select_finalists(
+        finalists=[{
+            "ticker": "WINNER_OK", "sector": "Transportation", "conviction": "A", "css": 78.0,
+            "playbook_score": 82.0, "cts_score": 25.0, "current_price": 21_400, "base_case_target_price": 27_500,
+            "sector_leadership_score": 85.0, "counter_verdict": "PROCEED",
+            "setup_archetype": "HIGH_CONVICTION_CORE", "story_conviction_score": 84.0, "is_pyramid": True,
+        }],
+        existing_positions=[
+            {"ticker": "WINNER_OK", "shares": 3000, "current_price": 21_400.0, "market_value": 64_200_000.0, "sector": "Transportation"},
+            {"ticker": "P2", "shares": 1000, "current_price": 50_000.0, "market_value": 50_000_000.0, "sector": "Banks"},
+            {"ticker": "P3", "shares": 1000, "current_price": 40_000.0, "market_value": 40_000_000.0, "sector": "Retail"},
+            {"ticker": "P4", "shares": 1000, "current_price": 30_000.0, "market_value": 30_000_000.0, "sector": "Tech"},
+        ],
+        total_nav=1_000_000_000.0,
+        max_positions=4,
+        max_sector_weight=0.15,
+        min_slot_weight=0.05,
+    )
+    assert [s["ticker"] for s in selected] == ["WINNER_OK"]
+    assert board[0]["selection_reason"] == "SELECTED_PYRAMID"

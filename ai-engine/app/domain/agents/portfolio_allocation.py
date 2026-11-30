@@ -290,8 +290,25 @@ class PortfolioAllocationAgent(BaseAgent):
         )
 
         # =========================================================================
-        # 3. ENGINE 3: POSITION SIZING ENGINE (PLAYBOOK ELASTIC CORRIDOR KELLY)
+        # 3. ENGINE 3: POSITION SIZING ENGINE (PLAYBOOK & STORY-ARCHETYPE CORRIDOR KELLY)
         # =========================================================================
+        setup_archetype = (
+            event_data.get("setup_archetype")
+            or candidate.get("setup_archetype")
+            or (thesis_data.get("setup_archetype") if isinstance(thesis_data, dict) else None)
+        )
+        raw_story_score = (
+            event_data.get("story_conviction_score")
+            if event_data.get("story_conviction_score") is not None
+            else (
+                candidate.get("story_conviction_score")
+                if candidate.get("story_conviction_score") is not None
+                else (thesis_data.get("story_conviction_score") if isinstance(thesis_data, dict) else None)
+            )
+        )
+        story_conviction_score = float(raw_story_score) if raw_story_score is not None else None
+        is_pyramid = bool(event_data.get("is_pyramid") or candidate.get("is_pyramid", False))
+
         signal_strength = (
             event_data.get("final_rank_score")
             or (research_data.get("playbook_score") if isinstance(research_data, dict) else None)
@@ -305,13 +322,19 @@ class PortfolioAllocationAgent(BaseAgent):
             policy=policy,
             conviction=conviction,
             signal_strength=float(signal_strength) if signal_strength is not None else None,
+            setup_archetype=setup_archetype,
+            story_conviction_score=story_conviction_score,
         )
 
         # =========================================================================
         # 4. ENGINE 4: PORTFOLIO CONSTRUCTION ENGINE
         # =========================================================================
         corr_matrix = event_data.get("corr_matrix")
-        policy_single_cap = policy.single_stock_cap_for_conviction(conviction)
+        policy_single_cap = (
+            policy.single_stock_cap_for_archetype(setup_archetype, conviction=conviction)
+            if setup_archetype is not None and hasattr(policy, "single_stock_cap_for_archetype")
+            else policy.single_stock_cap_for_conviction(conviction)
+        )
         if explicit_weight_cap is None:
             weight_cap = policy_single_cap
         construction_res = self.construction_engine.construct(
@@ -359,6 +382,7 @@ class PortfolioAllocationAgent(BaseAgent):
             cio_cash_target_override=cio_cash_override,
             drawdown_tier=drawdown_tier,
             policy=policy,
+            is_pyramid=is_pyramid,
         )
 
         # =========================================================================
@@ -392,6 +416,7 @@ class PortfolioAllocationAgent(BaseAgent):
             total_nav=nav,
             active_campaign=active_campaign,
             min_entry_weight_pct=policy.min_entry_weight,
+            min_pyramid_add_weight_pct=0.04 if is_pyramid else 0.0,
         )
 
         # Cập nhật chiến dịch đa phiên vào CSDL (chỉ khi không phải replay)
@@ -417,6 +442,9 @@ class PortfolioAllocationAgent(BaseAgent):
         )
 
         # Tự động lưu quyết định phân bổ vốn vào CSDL PostgreSQL (bảng portfolio_decisions)
+        output["data"]["setup_archetype"] = setup_archetype
+        output["data"]["story_conviction_score"] = story_conviction_score
+        output["data"]["is_pyramid"] = is_pyramid
         output["data"]["target_date"] = event_data.get("target_date") or event_data.get("date")
         output["data"]["is_replay"] = event_data.get("is_replay", False)
         self.repository.save_decision(output["data"])

@@ -214,7 +214,9 @@ class InvestmentThesisAgent(BaseAgent):
                 }
             }
 
-        # 3.1. Làm giàu luận điểm bằng Financial Quality.
+        # 3.1. Làm giàu luận điểm bằng Financial Quality & Đánh giá Story Sizing Archetype.
+        narrative: Optional[Dict[str, Any]] = None
+        leadership_metrics = research_report.get("leadership_metrics") or market_context.get("leadership_metrics") or {}
         if self.thesis_synthesizer:
             try:
                 business_quality_data = {
@@ -250,6 +252,7 @@ class InvestmentThesisAgent(BaseAgent):
                     timeline_months=timeline_months,
                     independent_signals=independent_signals,
                     financial_metrics=financial_metrics,
+                    leadership_metrics=leadership_metrics,
                 )
                 if narrative:
                     structured_payload["thesis_body"]["why_now"] = narrative["why_now"]
@@ -264,6 +267,24 @@ class InvestmentThesisAgent(BaseAgent):
                         structured_payload["thesis_body"]["exit_conditions"]["invalidation_triggers"] = narrative["invalidation_triggers"]
             except Exception as e_syn_proc:
                 logger.warning(f"[InvestmentThesisAgent] Lỗi làm giàu luận điểm qua LLM: {e_syn_proc}")
+
+        # 3.1b. Zero-Hallucination Quantitative Gate + Story-Driven SetupArchetype Classification
+        sizing_assessment = self.thesis_engine.classify_setup_archetype(
+            research_report=research_report,
+            price_target_info=structured_payload["thesis_body"]["price_target"],
+            current_price=current_price,
+            llm_proposed_archetype=narrative.get("proposed_archetype") if isinstance(narrative, dict) else None,
+            llm_story_score=narrative.get("story_conviction_score") if isinstance(narrative, dict) else None,
+            llm_sizing_rationale=narrative.get("sizing_rationale") if isinstance(narrative, dict) else None,
+            leadership_metrics=leadership_metrics,
+        )
+        structured_payload["setup_archetype"] = sizing_assessment["setup_archetype"]
+        structured_payload["story_conviction_score"] = sizing_assessment["story_conviction_score"]
+        structured_payload["sizing_rationale"] = sizing_assessment["sizing_rationale"]
+        structured_payload["sizing_assessment"] = sizing_assessment
+        structured_payload["thesis_body"]["setup_archetype"] = sizing_assessment["setup_archetype"]
+        structured_payload["thesis_body"]["story_conviction_score"] = sizing_assessment["story_conviction_score"]
+        structured_payload["thesis_body"]["sizing_rationale"] = sizing_assessment["sizing_rationale"]
 
         # 3.2. Kiểm tra rò rỉ tin tức PEAI & Bẫy phá vỡ giả qua CatalystValidator
         if "volume_data_3w" in event_data and "price_data_3w" in event_data:
@@ -329,6 +350,8 @@ class InvestmentThesisAgent(BaseAgent):
             "thesis_engine": self.thesis_engine.__class__.__name__,
             "catalyst_validator": self.catalyst_validator.__class__.__name__,
             "thesis_id": structured_payload["thesis_id"],
+            "setup_archetype": structured_payload.get("setup_archetype"),
+            "story_conviction_score": structured_payload.get("story_conviction_score"),
             "peai_status": peai_status,
             "status": "TRANSFER_TO_COUNTER_THESIS",
         }

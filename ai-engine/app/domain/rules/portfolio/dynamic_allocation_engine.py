@@ -48,6 +48,8 @@ class DynamicAllocationEngine:
         cio_cash_target_override: float = 0.0,
         drawdown_tier: str = "GREEN",
         policy: Optional[Any] = None,
+        is_pyramid: bool = False,
+        min_pyramid_add_weight: float = 0.04,
     ) -> DynamicAllocationResult:
         reasons = []
         regime_upper = str(regime_str).upper()
@@ -165,6 +167,15 @@ class DynamicAllocationEngine:
                 f"Tỷ trọng giải ngân mới ({adjusted_target*100:.2f}% NAV) dưới ngưỡng sàn tác động tối thiểu ({min_entry_weight*100:.1f}% NAV): Hủy giải ngân về 0% thay vì mua nhỏ giọt."
             )
             adjusted_target = 0.0
+
+        # 3.4 Luật chống mua gia tăng vụn khi Pyramiding (incremental add >= 4% NAV)
+        if is_pyramid and current_weight > 0.0 and adjusted_target > current_weight:
+            add_weight = adjusted_target - current_weight
+            if add_weight < min_pyramid_add_weight - 1e-4:
+                reasons.append(
+                    f"Phần gia tăng pyramiding ({add_weight*100:.2f}% NAV) dưới ngưỡng tối thiểu ({min_pyramid_add_weight*100:.1f}% NAV): Giữ nguyên vị thế hiện tại."
+                )
+                adjusted_target = current_weight
 
         adjusted_target = round(max(0.0, adjusted_target), 4)
         net_change_vnd = (adjusted_target - current_weight) * total_nav

@@ -44,6 +44,8 @@ class KellySizingEngine:
         policy: Optional[Any] = None,
         conviction: Optional[str] = None,
         signal_strength: Optional[float] = None,
+        setup_archetype: Optional[str] = None,
+        story_conviction_score: Optional[float] = None,
     ) -> KellySizingResult:
         if payoff_ratio <= 0 or prob_win <= 0:
             return KellySizingResult(
@@ -68,9 +70,9 @@ class KellySizingEngine:
 
         quarter_kelly = full_kelly * self.fraction
 
-        # Playbook Elastic Corridor Mode: avoid double-discounting regime on per-stock Kelly.
+        # Playbook & Story-Archetype Elastic Corridor Mode:
         # Portfolio-level risk is governed by policy.max_equity_exposure & policy.max_positions;
-        # per-stock weight scales smoothly within [min_entry_weight, single_stock_cap].
+        # per-stock weight scales smoothly within the resolved archetype band [min_weight, max_weight].
         if policy is not None:
             if float(getattr(policy, "max_equity_exposure", 0.0)) <= 0.0:
                 return KellySizingResult(
@@ -82,17 +84,40 @@ class KellySizingEngine:
                     preliminary_value_vnd=0.0,
                 )
 
-            low_w = float(getattr(policy, "min_entry_weight", 0.06))
-            high_w = (
-                float(policy.single_stock_cap_for_conviction(conviction or "A"))
-                if hasattr(policy, "single_stock_cap_for_conviction")
-                else float(getattr(policy, "max_single_stock_weight", self.max_single_stock_pct))
-            )
+            if setup_archetype is not None and hasattr(policy, "band_for_archetype"):
+                band = policy.band_for_archetype(setup_archetype)
+                low_w = float(band.min_weight)
+                high_w = (
+                    float(policy.single_stock_cap_for_archetype(setup_archetype, conviction=conviction or "A"))
+                    if hasattr(policy, "single_stock_cap_for_archetype")
+                    else float(band.max_weight)
+                )
+            else:
+                low_w = float(getattr(policy, "min_entry_weight", 0.05))
+                high_w = (
+                    float(policy.single_stock_cap_for_conviction(conviction or "A"))
+                    if hasattr(policy, "single_stock_cap_for_conviction")
+                    else float(getattr(policy, "max_single_stock_weight", self.max_single_stock_pct))
+                )
             high_w = max(low_w, high_w)
 
             kelly_norm = max(0.0, min(1.0, full_kelly / 0.50))
-            if signal_strength is not None:
-                sig_norm = max(0.0, min(1.0, (float(signal_strength) - 55.0) / 35.0))
+            story_norm = (
+                max(0.0, min(1.0, (float(story_conviction_score) - 55.0) / 35.0))
+                if story_conviction_score is not None
+                else None
+            )
+            sig_norm = (
+                max(0.0, min(1.0, (float(signal_strength) - 55.0) / 35.0))
+                if signal_strength is not None
+                else None
+            )
+
+            if story_norm is not None and sig_norm is not None:
+                alpha = 0.40 * kelly_norm + 0.35 * story_norm + 0.25 * sig_norm
+            elif story_norm is not None:
+                alpha = 0.55 * kelly_norm + 0.45 * story_norm
+            elif sig_norm is not None:
                 alpha = 0.55 * kelly_norm + 0.45 * sig_norm
             else:
                 alpha = kelly_norm

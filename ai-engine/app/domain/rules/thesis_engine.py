@@ -17,6 +17,11 @@ from uuid import uuid4
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.time_utils import today_vn
+from app.domain.rules.portfolio.allocation_policy import (
+    ARCHETYPE_PRIORITY,
+    SetupArchetype,
+    coerce_setup_archetype,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -425,6 +430,153 @@ class ThesisEngine:
         }
 
         return True, structured_payload, "SUCCESS"
+
+    def classify_setup_archetype(
+        self,
+        research_report: Dict[str, Any],
+        price_target_info: Dict[str, Any],
+        current_price: float,
+        llm_proposed_archetype: Optional[str] = None,
+        llm_story_score: Optional[float] = None,
+        llm_sizing_rationale: Optional[str] = None,
+        leadership_metrics: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Zero-Hallucination Quantitative Gate + Asymmetric LLM Story Sizing Classifier.
+
+        The LLM may DOWNGRADE a candidate when the qualitative business story or catalyst
+        is weak, cyclical, or speculative, but it CANNOT UPGRADE a candidate above the
+        deterministic quantitative ceiling derived from fundamentals, valuation, and
+        Big-Picture price/money-flow structure.
+        """
+        f2_quality = float(research_report.get("f2_quality", research_report.get("business_quality_score", 50.0)) or 50.0)
+        f4_earnings = float(research_report.get("f4_earnings", 50.0) or 50.0)
+        css = float(research_report.get("css", 60.0) or 60.0)
+        base_case = float(price_target_info.get("base_case", 0.0) or 0.0)
+        upside_pct = ((base_case / current_price) - 1.0) if (current_price > 0 and base_case > 0) else 0.0
+
+        lead = (
+            leadership_metrics
+            if isinstance(leadership_metrics, dict) and leadership_metrics
+            else (research_report.get("leadership_metrics") or {})
+        )
+        rs_20d = float(lead.get("rs_20d", research_report.get("rs_20d", 0.0)) or 0.0)
+        price_structure = str(lead.get("price_structure") or "NEUTRAL_RANGE").upper().strip()
+        money_flow_state = str(lead.get("money_flow_state") or "NEUTRAL").upper().strip()
+        has_bearish_upthrust = bool(lead.get("has_bearish_upthrust", False))
+        extension_vs_ma20_pct = float(lead.get("extension_vs_ma20_pct", 0.0) or 0.0)
+        big_picture_score = float(
+            lead.get("big_picture_score", research_report.get("playbook_score", 55.0)) or 55.0
+        )
+
+        # 1. Deterministic Quantitative Ceiling
+        core_fund_ok = (f2_quality >= 68.0 and f4_earnings >= 75.0) or (css >= 74.0 and f2_quality >= 65.0)
+        core_upside_ok = upside_pct >= 0.20
+        core_rs_ok = rs_20d > 0.0
+        core_structure_ok = (
+            price_structure not in {"DOWNTREND_BREAKDOWN", "DISTRIBUTION_TOP", "EXTENDED_CLIMAX"}
+            and money_flow_state != "DISTRIBUTING"
+            and not has_bearish_upthrust
+            and extension_vs_ma20_pct < 10.0
+        )
+
+        std_fund_ok = f2_quality >= 55.0
+        std_upside_ok = upside_pct >= 0.15
+        std_structure_ok = (money_flow_state != "DISTRIBUTING") and (not has_bearish_upthrust)
+
+        if core_fund_ok and core_upside_ok and core_rs_ok and core_structure_ok:
+            quant_ceiling = SetupArchetype.HIGH_CONVICTION_CORE
+        elif std_fund_ok and std_upside_ok and std_structure_ok:
+            quant_ceiling = SetupArchetype.STANDARD_SWING
+        else:
+            quant_ceiling = SetupArchetype.TACTICAL_TEST
+
+        # 2. Quantitative Story Conviction Score (0-100)
+        upside_norm = max(0.0, min(100.0, 50.0 + ((upside_pct - 0.15) / 0.30) * 50.0))
+        rs_norm = max(0.0, min(100.0, 50.0 + rs_20d * 400.0))
+        tech_norm = 0.55 * max(0.0, min(100.0, big_picture_score)) + 0.45 * rs_norm
+        quant_story_score = round(
+            max(
+                0.0,
+                min(
+                    100.0,
+                    0.30 * f2_quality
+                    + 0.25 * f4_earnings
+                    + 0.20 * css
+                    + 0.15 * upside_norm
+                    + 0.10 * tech_norm,
+                ),
+            ),
+            2,
+        )
+
+        # 3. Asymmetric LLM Fusion (LLM can downgrade, never upgrade above quant ceiling)
+        llm_arch_val: Optional[str] = None
+        llm_downgraded = False
+        llm_upgrade_capped = False
+        final_arch = quant_ceiling
+        raw_llm_arch = str(llm_proposed_archetype or "").upper().strip()
+        if raw_llm_arch in {m.value for m in SetupArchetype}:
+            llm_arch = coerce_setup_archetype(raw_llm_arch)
+            llm_arch_val = llm_arch.value
+            if ARCHETYPE_PRIORITY[llm_arch] > ARCHETYPE_PRIORITY[quant_ceiling]:
+                final_arch = quant_ceiling
+                llm_upgrade_capped = True
+            elif ARCHETYPE_PRIORITY[llm_arch] < ARCHETYPE_PRIORITY[quant_ceiling]:
+                final_arch = llm_arch
+                llm_downgraded = True
+            else:
+                final_arch = quant_ceiling
+
+        # 4. Blended Story Conviction Score (cap LLM optimism at quant + 15 pts)
+        clean_llm_score: Optional[float] = None
+        if llm_story_score is not None:
+            try:
+                clean_llm_score = round(max(0.0, min(100.0, float(llm_story_score))), 2)
+                capped_llm_score = min(clean_llm_score, quant_story_score + 15.0)
+                story_conviction_score = round(0.55 * quant_story_score + 0.45 * capped_llm_score, 2)
+            except (TypeError, ValueError):
+                story_conviction_score = quant_story_score
+        else:
+            story_conviction_score = quant_story_score
+
+        base_rationale = (
+            f"{final_arch.value}: F2={f2_quality:.1f}, F4={f4_earnings:.1f}, CSS={css:.1f}, "
+            f"Upside={upside_pct*100:.1f}%, RS20d={rs_20d*100:+.1f}%, Struct={price_structure}/{money_flow_state}."
+        )
+        llm_rat = str(llm_sizing_rationale or "").strip()
+        if llm_rat:
+            if llm_upgrade_capped:
+                sizing_rationale = f"{llm_rat} [Quant-capped {llm_arch_val}->{quant_ceiling.value}]"
+            elif llm_downgraded:
+                sizing_rationale = f"{llm_rat} [LLM-downgraded {quant_ceiling.value}->{final_arch.value}]"
+            else:
+                sizing_rationale = llm_rat
+        else:
+            sizing_rationale = base_rationale
+
+        return {
+            "setup_archetype": final_arch.value,
+            "quant_ceiling": quant_ceiling.value,
+            "llm_proposed_archetype": llm_arch_val,
+            "llm_downgraded": llm_downgraded,
+            "llm_upgrade_capped": llm_upgrade_capped,
+            "story_conviction_score": story_conviction_score,
+            "quant_story_score": quant_story_score,
+            "llm_story_score": clean_llm_score,
+            "sizing_rationale": sizing_rationale,
+            "gate_checks": {
+                "core_fund_ok": core_fund_ok,
+                "core_upside_ok": core_upside_ok,
+                "core_rs_ok": core_rs_ok,
+                "core_structure_ok": core_structure_ok,
+                "std_fund_ok": std_fund_ok,
+                "std_upside_ok": std_upside_ok,
+                "std_structure_ok": std_structure_ok,
+                "upside_pct": round(upside_pct * 100.0, 2),
+                "rs_20d_pct": round(rs_20d * 100.0, 2),
+                "extension_vs_ma20_pct": round(extension_vs_ma20_pct, 2),
+            },
+        }
 
 
 thesis_engine = ThesisEngine()

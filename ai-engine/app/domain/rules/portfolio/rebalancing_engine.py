@@ -62,6 +62,7 @@ class RebalancingEngine:
         total_nav: float,
         active_campaign: Optional[Dict[str, Any]] = None,
         min_entry_weight_pct: Optional[float] = None,
+        min_pyramid_add_weight_pct: float = 0.0,
     ) -> RebalanceDecision:
         ticker_clean = str(ticker).upper().strip()
         reasons: List[str] = []
@@ -105,6 +106,36 @@ class RebalancingEngine:
                     campaign_info=None,
                     rebalance_reasons=reasons,
                 )
+
+        # 0.5. Chống gia tăng pyramiding vụn (< min_pyramid_add_weight_pct)
+        if (
+            current_weight > 0.0
+            and drift > 0.0
+            and min_pyramid_add_weight_pct > 0.0
+            and drift < min_pyramid_add_weight_pct - 1e-4
+        ):
+            reasons.append(
+                f"Phần mua gia tăng {ticker_clean} ({drift*100:.2f}% NAV) thấp hơn ngưỡng pyramiding tối thiểu "
+                f"({min_pyramid_add_weight_pct*100:.1f}% NAV): Giữ nguyên vị thế."
+            )
+            return RebalanceDecision(
+                action="HOLD",
+                sub_action="HOLD_BELOW_MIN_PYRAMID_ADD_FLOOR",
+                ticker=ticker_clean,
+                current_weight=current_weight,
+                current_shares=current_shares,
+                available_shares=available_shares,
+                locked_t25_shares=locked_t25_shares,
+                target_weight=portfolio_target,
+                executable_target=current_weight,
+                incremental_weight=0.0,
+                incremental_shares=0,
+                target_shares=current_shares,
+                deadband_passed=False,
+                rebalance_drift_pct=round(drift, 4),
+                campaign_info=active_campaign,
+                rebalance_reasons=reasons,
+            )
 
         # 1. Kiểm tra Bộ lọc Deadband (>= 2.0% NAV)
         # Ngoại lệ: Nếu current_weight == 0 và muốn mua mới (đã đạt sàn tối thiểu), hoặc target == 0 và muốn bán hết, không áp deadband

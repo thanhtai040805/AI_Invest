@@ -15,6 +15,11 @@ import logging
 import pandas as pd
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.domain.rules.portfolio.allocation_policy import (
+    ARCHETYPE_PRIORITY,
+    coerce_setup_archetype,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -89,14 +94,36 @@ class PortfolioOptimizer:
         counter_verdict = str(candidate.get("counter_verdict", "PROCEED")).upper().strip()
         cio_bonus = 3.0 if counter_verdict == "PROCEED" else (-5.0 if counter_verdict == "CONDITIONAL" else 0.0)
 
-        final_score = (
-            0.45 * playbook_score
-            + 0.25 * cts_safety
-            + 0.15 * upside_score
-            + 0.15 * sector_rank
-            + cio_bonus
-        )
+        raw_story = candidate.get("story_conviction_score")
+        if raw_story is not None:
+            story_score = max(0.0, min(100.0, float(raw_story)))
+            final_score = (
+                0.38 * playbook_score
+                + 0.22 * cts_safety
+                + 0.15 * story_score
+                + 0.13 * upside_score
+                + 0.12 * sector_rank
+                + cio_bonus
+            )
+        else:
+            story_score = None
+            final_score = (
+                0.45 * playbook_score
+                + 0.25 * cts_safety
+                + 0.15 * upside_score
+                + 0.15 * sector_rank
+                + cio_bonus
+            )
         final_score = round(max(0.0, min(100.0, final_score)), 2)
+
+        raw_arch = candidate.get("setup_archetype")
+        if raw_arch is not None:
+            arch_enum = coerce_setup_archetype(raw_arch)
+            arch_val: Optional[str] = arch_enum.value
+            arch_priority = ARCHETYPE_PRIORITY[arch_enum]
+        else:
+            arch_val = None
+            arch_priority = 0
 
         return {
             "final_rank_score": final_score,
@@ -105,6 +132,9 @@ class PortfolioOptimizer:
             "upside_pct": round(upside_pct * 100.0, 2),
             "upside_score": round(upside_score, 2),
             "sector_leadership_score": round(sector_rank, 2),
+            "story_conviction_score": round(story_score, 2) if story_score is not None else None,
+            "setup_archetype": arch_val,
+            "archetype_priority": arch_priority,
             "cio_bonus": cio_bonus,
         }
 
@@ -115,15 +145,21 @@ class PortfolioOptimizer:
         total_nav: float,
         max_positions: int,
         max_sector_weight: float = 0.35,
-        min_slot_weight: float = 0.06,
+        min_slot_weight: float = 0.05,
         corr_matrix: Optional[pd.DataFrame] = None,
         correlation_limit: float = 0.65,
     ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         """Rank all CIO-approved finalists head-to-head and select top winners for remaining slots.
 
-        Returns:
-            (selected_finalists, leaderboard) where `leaderboard` includes every evaluated finalist
-            with its rank, score breakdown, selected flag, and exact selection/skip rationale.
+        Priority order:
+          1. SetupArchetype priority (HIGH_CONVICTION_CORE > STANDARD_SWING > TACTICAL_TEST)
+          2. final_rank_score desc
+          3. playbook_score desc
+          4. cts_score asc
+          5. ticker A-Z
+
+        Supports `is_pyramid=True` held candidates (they reuse their existing slot without
+        counting against `available_slots`, while still respecting sector cap & budget).
         """
         if not finalists:
             return [], []
@@ -157,9 +193,10 @@ class PortfolioOptimizer:
             }
             scored_items.append(enriched)
 
-        # Deterministic tie-breaker: higher final_rank_score -> higher playbook_score -> lower CTS -> ticker A-Z
+        # Deterministic tie-breaker: higher archetype priority -> higher final_rank_score -> higher playbook -> lower CTS -> ticker A-Z
         scored_items.sort(
             key=lambda x: (
+                -int(x.get("archetype_priority", 0)),
                 -float(x["final_rank_score"]),
                 -float(x["playbook_score"]),
                 float(x.get("cts_score", 50.0)),
@@ -168,6 +205,7 @@ class PortfolioOptimizer:
         )
 
         available_slots = max(0, int(max_positions) - len(held_tickers))
+        new_entries_selected = 0
         selected: List[Dict[str, Any]] = []
         selected_tickers: List[str] = []
         leaderboard: List[Dict[str, Any]] = []
@@ -175,15 +213,16 @@ class PortfolioOptimizer:
         for rank_idx, item in enumerate(scored_items, start=1):
             ticker = str(item.get("ticker", "")).upper().strip()
             sector = str(item.get("sector") or "General").strip()
-            reason = "SELECTED"
+            is_pyramid = bool(item.get("is_pyramid", False))
+            reason = "SELECTED_PYRAMID" if is_pyramid else "SELECTED"
             is_selected = False
 
-            if ticker in held_tickers:
+            if ticker in held_tickers and not is_pyramid:
                 reason = "ALREADY_HELD_IN_PORTFOLIO"
-            elif len(selected) >= available_slots:
-                reason = f"PORTFOLIO_SLOTS_FULL ({len(held_tickers) + len(selected)}/{max_positions})"
+            elif (not is_pyramid) and new_entries_selected >= available_slots:
+                reason = f"PORTFOLIO_SLOTS_FULL ({len(held_tickers) + new_entries_selected}/{max_positions})"
             else:
-                # Pairwise correlation check against held + already-selected finalists
+                # Pairwise correlation check against other held + already-selected finalists
                 high_corr_peer = None
                 if corr_matrix is not None and not corr_matrix.empty and ticker in corr_matrix.columns:
                     for peer in list(held_tickers) + selected_tickers:
@@ -193,9 +232,10 @@ class PortfolioOptimizer:
                                 high_corr_peer = (peer, rho)
                                 break
 
+                slot_increment = 0.04 if is_pyramid else min_slot_weight
                 if high_corr_peer is not None:
                     reason = f"HIGH_CORRELATION_WITH_{high_corr_peer[0]}(rho={high_corr_peer[1]:.2f})"
-                elif sector_weights.get(sector, 0.0) + min_slot_weight > max_sector_weight + 1e-6:
+                elif sector_weights.get(sector, 0.0) + slot_increment > max_sector_weight + 1e-6:
                     reason = (
                         f"SECTOR_CAP_REACHED({sector}: "
                         f"{sector_weights.get(sector, 0.0)*100:.1f}%/{max_sector_weight*100:.0f}%)"
@@ -204,7 +244,9 @@ class PortfolioOptimizer:
                     is_selected = True
                     selected.append({**item, "rank": rank_idx, "selection_reason": reason})
                     selected_tickers.append(ticker)
-                    sector_weights[sector] = sector_weights.get(sector, 0.0) + min_slot_weight
+                    if not is_pyramid:
+                        new_entries_selected += 1
+                    sector_weights[sector] = sector_weights.get(sector, 0.0) + slot_increment
 
             leaderboard.append({
                 "rank": rank_idx,
@@ -212,6 +254,9 @@ class PortfolioOptimizer:
                 "sector": sector,
                 "conviction": item.get("conviction"),
                 "css": item.get("css"),
+                "setup_archetype": item.get("setup_archetype"),
+                "story_conviction_score": item.get("story_conviction_score"),
+                "is_pyramid": is_pyramid,
                 "playbook_score": item["playbook_score"],
                 "cts_score": item.get("cts_score"),
                 "upside_pct": item["upside_pct"],

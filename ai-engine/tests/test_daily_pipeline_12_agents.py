@@ -89,7 +89,7 @@ def test_12_agent_pipeline_bull_execution():
         if res["regime"] in ["BULL_MARKET", "BULL_EXPANSION"]:
             assert res["cash_ratio"] <= 0.20  # Thị trường tăng trưởng giữ tỷ lệ tiền mặt thấp
         else:
-            assert res["cash_ratio"] >= 0.80  # Sideways / Unstable: tối đa 20% NAV (Tactical Swing)
+            assert res["cash_ratio"] >= 0.75  # Sideways / Unstable: ngân sách linh hoạt tối đa 25% NAV (Tactical Swing)
         assert res["governance_status"] in ["COMPLIANT", "AUDIT_PASSED"]
         assert len(res["audit_sha256"]) == 64
 

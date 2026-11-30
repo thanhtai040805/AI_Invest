@@ -1,9 +1,13 @@
 """Portfolio Management Rules & 8 Engines Subsystem (IOS v5.2)."""
 
 from app.domain.rules.portfolio.allocation_policy import (
+    ARCHETYPE_PRIORITY,
     AUMTier,
+    ArchetypeBand,
     InvestmentPlaybook,
     PortfolioPolicy,
+    SetupArchetype,
+    coerce_setup_archetype,
     resolve_aum_tier,
     resolve_playbook,
     resolve_portfolio_policy,
@@ -18,9 +22,13 @@ from app.domain.rules.portfolio.rebalancing_engine import RebalancingEngine, Reb
 from app.domain.rules.portfolio.decision_output_engine import DecisionOutputEngine
 
 __all__ = [
+    "ARCHETYPE_PRIORITY",
     "AUMTier",
+    "ArchetypeBand",
     "InvestmentPlaybook",
     "PortfolioPolicy",
+    "SetupArchetype",
+    "coerce_setup_archetype",
     "resolve_aum_tier",
     "resolve_playbook",
     "resolve_portfolio_policy",

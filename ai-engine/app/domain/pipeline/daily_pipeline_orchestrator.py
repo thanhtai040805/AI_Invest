@@ -73,6 +73,81 @@ class DailyInvestmentPipeline:
             f"Multi-Agent Mode = '{self.multi_agent_mode.value}'"
         )
 
+    @staticmethod
+    def _find_scale_up_candidates(
+        working_positions: List[Dict[str, Any]],
+        stage1_passed: List[Dict[str, Any]],
+        leadership_by_ticker: Dict[str, Dict[str, Any]],
+        current_nav: float,
+        policy: Any,
+        remaining_equity_budget: float,
+        current_drawdown_tier: str,
+        min_pyramid_add_weight: float = 0.04,
+    ) -> List[Dict[str, Any]]:
+        """Identify held positions eligible for strict anti-averaging-down pyramiding (SCALE_UP_ELIGIBLE).
+
+        All conditions must hold simultaneously:
+        1. Account not in RED drawdown and remaining equity budget >= 4% NAV.
+        2. Position is a smaller starter weight (< min(core_cap - 4%, std_cap * 0.90)) — never double-pyramids.
+        3. Strict Anti-Averaging-Down: unrealized PnL >= +4.0% AND T+2.5 fully settled (available > 0, locked == 0).
+        4. Big-Picture confirmation: close > MA20, money_flow_state == ACCUMULATING, 0 dist days (10d), no bearish upthrust.
+        5. Passed Stage-1 Universe + Beneish + Equity Research gate.
+        """
+        if (
+            current_nav <= 0
+            or current_drawdown_tier == "RED"
+            or float(getattr(policy, "max_equity_exposure", 0.0)) <= 0.0
+            or remaining_equity_budget < min_pyramid_add_weight - 1e-4
+        ):
+            return []
+
+        stage1_by_ticker = {str(item["ticker"]).upper(): item for item in stage1_passed}
+        core_cap = float(policy.band_for_archetype("HIGH_CONVICTION_CORE").max_weight)
+        std_cap = float(policy.band_for_archetype("STANDARD_SWING").max_weight)
+        max_pre_pyramid_weight = min(core_cap - min_pyramid_add_weight, std_cap * 0.90)
+        if max_pre_pyramid_weight <= 0.0:
+            return []
+
+        candidates: List[Dict[str, Any]] = []
+        for pos in working_positions:
+            t = str(pos.get("ticker") or pos.get("symbol") or "").upper().strip()
+            if not t or t not in stage1_by_ticker:
+                continue
+            shares = int(pos.get("shares", pos.get("quantity", 0)) or 0)
+            avail = int(pos.get("available_shares", 0) or 0)
+            locked = int(pos.get("locked_t25_shares", 0) or 0)
+            avg_p = float(pos.get("average_price", 0.0) or 0.0)
+            cur_p = float(pos.get("current_price", avg_p) or avg_p)
+            if shares <= 0 or avg_p <= 0 or cur_p <= 0:
+                continue
+
+            cur_w = (shares * cur_p) / current_nav
+            if cur_w >= max_pre_pyramid_weight:
+                continue
+
+            unrealized_pnl_pct = (cur_p - avg_p) / avg_p
+            if unrealized_pnl_pct < 0.04:
+                continue
+            if avail <= 0 or locked > 0:
+                continue
+
+            lead = leadership_by_ticker.get(t) or stage1_by_ticker[t].get("leadership_metrics") or {}
+            close_above_ma20 = bool(lead.get("close_above_ma20", False))
+            money_flow_state = str(lead.get("money_flow_state") or "NEUTRAL").upper().strip()
+            dist_days_10d = int(lead.get("stock_dist_days_10d", 0) or 0)
+            has_upthrust = bool(lead.get("has_bearish_upthrust", False))
+            if not close_above_ma20 or money_flow_state != "ACCUMULATING" or dist_days_10d > 0 or has_upthrust:
+                continue
+
+            candidates.append({
+                **stage1_by_ticker[t],
+                "is_pyramid": True,
+                "current_position_weight": round(cur_w, 4),
+                "unrealized_pnl_pct": round(unrealized_pnl_pct * 100.0, 2),
+            })
+
+        return candidates
+
     def _load_current_portfolio_state(self, user_id: str, current_nav: Optional[float]) -> Dict[str, Any]:
         account = self.portfolio_repo.get_account_state(user_id=user_id)
         positions = self.portfolio_repo.get_open_positions(user_id=user_id)
@@ -535,20 +610,38 @@ class DailyInvestmentPipeline:
 
         # Lọc các mã chưa nắm giữ và cắt Shortlist Top-M (mã mạnh nhất sàn) cho Vòng 2
         shortlist_limit = min(policy.shortlist_size, max(6, available_slots_start * 4)) if available_slots_start > 0 else 0
-        shortlist = [
-            item for item in stage1_passed
+        shortlist_new = [
+            {**item, "is_pyramid": False}
+            for item in stage1_passed
             if str(item["ticker"]).upper() not in held_tickers_now
-        ][:shortlist_limit]
+        ][:shortlist_limit] if budget_allows_new_entry else []
 
+        # Đánh giá vị thế đang có lãi & hội tụ bức tranh lớn cho Pyramiding (Strict Anti-Averaging-Down)
+        scale_up_candidates = self._find_scale_up_candidates(
+            working_positions=working_positions,
+            stage1_passed=stage1_passed,
+            leadership_by_ticker=leadership_by_ticker,
+            current_nav=current_nav,
+            policy=policy,
+            remaining_equity_budget=remaining_equity_budget,
+            current_drawdown_tier=current_drawdown_tier,
+        )
+        shortlist = scale_up_candidates + shortlist_new
+        stage2_budget_open = bool(shortlist) and current_drawdown_tier != "RED"
+
+        shortlist_preview = [
+            f"{x['ticker']}({'PYR/' if x.get('is_pyramid') else ''}{x['playbook_score']:.1f})"
+            for x in shortlist[:6]
+        ]
         logger.info(
             f"[Vòng 1 Tournament] Quét {len(selected_tickers)} mã | Đạt Research={len(stage1_passed)} | "
-            f"Shortlist Top-{len(shortlist)}: {[f'{x['ticker']}({x['playbook_score']:.1f})' for x in shortlist[:6]]} | "
+            f"Shortlist Top-{len(shortlist)} (ScaleUp={len(scale_up_candidates)}): {shortlist_preview} | "
             f"Slots trống={available_slots_start}/{policy.max_positions} | Ngân sách còn={remaining_equity_budget:.1%}"
         )
 
         # ── VÒNG 2: THẨM ĐỊNH SÂU PHA 5 → PHA 7 (THESIS → COUNTER-THESIS → CIO) TRÊN SHORTLIST ──
         finalists: List[Dict[str, Any]] = []
-        if budget_allows_new_entry and shortlist:
+        if stage2_budget_open and shortlist:
             for item in shortlist:
                 ticker = item["ticker"]
                 research_report = item["research_report"]
@@ -556,13 +649,15 @@ class DailyInvestmentPipeline:
                 current_price = item["current_price"]
                 portfolio_sector = item["portfolio_sector"]
                 lead_metrics = item["leadership_metrics"]
+                is_pyramid = bool(item.get("is_pyramid", False))
 
+                pyr_label = " [SCALE_UP_PYRAMID]" if is_pyramid else ""
                 logger.info(
-                    f"\n--- [VÒNG 2 DEEP REVIEW] {ticker} | Playbook={playbook.value} ({item['playbook_score']:.1f}) | "
+                    f"\n--- [VÒNG 2 DEEP REVIEW]{pyr_label} {ticker} | Playbook={playbook.value} ({item['playbook_score']:.1f}) | "
                     f"CSS={item['css']:.1f} ({conviction}) | RS20d={research_report.get('rs_20d', 0)*100:+.1f}% ---"
                 )
 
-                # ── PHA 5: AGENT-04 (INVESTMENT THESIS) ──
+                # ── PHA 5: AGENT-04 (INVESTMENT THESIS & STORY ARCHETYPE) ──
                 res_thesis = await AgentRegistry.dispatch("investment_thesis", {
                     "research_report": research_report,
                     "playbook": playbook.value,
@@ -586,6 +681,9 @@ class DailyInvestmentPipeline:
                     "reason_codes": thesis_reason_codes,
                     "reason": thesis_result_data.get("reason"),
                     "playbook_score": item["playbook_score"],
+                    "setup_archetype": thesis_result_data.get("setup_archetype"),
+                    "story_conviction_score": thesis_result_data.get("story_conviction_score"),
+                    "is_pyramid": is_pyramid,
                 })
                 if res_thesis.get("status") != "SUCCESS" or thesis_status in ["REJECTED", "WAIT_OR_SKIP", "DEFERRED"]:
                     logger.info(
@@ -595,7 +693,13 @@ class DailyInvestmentPipeline:
                     continue
 
                 thesis_data = thesis_result_data
-                logger.info(f"[Pha 5 - {ticker}] Luận đề hợp lệ (Thesis ID: {thesis_data.get('thesis_id')}).")
+                proposed_archetype = thesis_data.get("setup_archetype") or "STANDARD_SWING"
+                story_conviction_score = thesis_data.get("story_conviction_score")
+                sizing_rationale = thesis_data.get("sizing_rationale") or ""
+                logger.info(
+                    f"[Pha 5 - {ticker}] Luận đề hợp lệ (Thesis ID: {thesis_data.get('thesis_id')} | "
+                    f"Archetype={proposed_archetype} | StoryScore={story_conviction_score})."
+                )
 
                 # ── PHA 6: AGENT-05 (COUNTER THESIS - BƠM ĐẦY ĐỦ DỮ LIỆU TỪ AGENT-01 CHO CAPITULATION) ──
                 res_counter = await AgentRegistry.dispatch("counter_thesis", {
@@ -623,16 +727,20 @@ class DailyInvestmentPipeline:
                 cts_score = float(counter_data.get("cts_score", 0.0))
                 logger.info(f"[Pha 6 - {ticker}] Phán quyết Counter-Thesis: '{counter_verdict}' | CTS Score = {cts_score:.1f}")
 
-                # ── PHA 7: AGENT-12 (STRATEGY CIO ARBITRATION THEO POLICY CAP) ──
+                # ── PHA 7: AGENT-12 (STRATEGY CIO CONTINUOUS SIZING & ARCHETYPE DOWNGRADE) ──
                 res_cio = await AgentRegistry.dispatch("strategy_cio", {
                     "conflict": {
                         "thesis_id": thesis_data.get("thesis_id"),
                         "ticker": ticker,
+                        "conviction": conviction,
                         "thesis_view": f"BULLISH_{conviction}",
                         "counter_view": counter_verdict,
                         "cts_score": cts_score,
                         "block_reasons": counter_data.get("block_reasons", []),
-                        "max_single_stock_cap": policy.single_stock_cap_for_conviction(conviction),
+                        "setup_archetype": proposed_archetype,
+                        "story_conviction_score": story_conviction_score,
+                        "policy": policy,
+                        "max_single_stock_cap": policy.single_stock_cap_for_archetype(proposed_archetype, conviction=conviction),
                         "min_entry_weight": policy.min_entry_weight,
                     },
                     **replay_context,
@@ -640,10 +748,22 @@ class DailyInvestmentPipeline:
                 cio_data = res_cio.get("result", {}).get("data", {}) if res_cio.get("status") == "SUCCESS" else {}
                 final_resolution = cio_data.get("final_resolution")
                 weight_cap = float(cio_data.get("weight_cap", 0.0))
+                effective_archetype = cio_data.get("effective_archetype") or proposed_archetype
+                cio_multiplier = float(cio_data.get("cio_multiplier", 1.0) or 1.0)
 
-                logger.info(f"[Pha 7 - {ticker}] Phán quyết CIO: '{final_resolution}' | Trần Tỷ trọng: {weight_cap:.1%}")
+                logger.info(
+                    f"[Pha 7 - {ticker}] Phán quyết CIO: '{final_resolution}' | "
+                    f"Archetype={effective_archetype} | Mult={cio_multiplier:.3f}x | Trần Tỷ trọng: {weight_cap:.1%}"
+                )
                 if res_cio.get("status") != "SUCCESS" or final_resolution not in {"PROCEED_WITH_PENALTY", "APPROVE_CONDITIONAL"} or weight_cap <= 0.0:
                     logger.warning(f"[Pha 7 - {ticker}] CIO phủ quyết giải ngân đối với {ticker}: {cio_data.get('rationale')}")
+                    continue
+
+                # Điều kiện 4 cho Pyramiding: chỉ nâng tỷ trọng khi xác nhận STANDARD_SWING / HIGH_CONVICTION_CORE & CTS < 45
+                if is_pyramid and (effective_archetype not in {"HIGH_CONVICTION_CORE", "STANDARD_SWING"} or cts_score >= 45.0):
+                    logger.info(
+                        f"[Pha 7 - {ticker}] Bỏ qua Pyramiding: Archetype={effective_archetype}, CTS={cts_score:.1f} chưa đạt chuẩn nâng bậc."
+                    )
                     continue
 
                 thesis_body = thesis_data.get("thesis_body") or {}
@@ -658,6 +778,12 @@ class DailyInvestmentPipeline:
                     "cio_data": cio_data,
                     "final_resolution": final_resolution,
                     "weight_cap": weight_cap,
+                    "proposed_archetype": proposed_archetype,
+                    "setup_archetype": effective_archetype,
+                    "story_conviction_score": story_conviction_score,
+                    "sizing_rationale": sizing_rationale,
+                    "cio_multiplier": cio_multiplier,
+                    "is_pyramid": is_pyramid,
                     "base_case_target_price": float(price_target.get("base_case") or 0.0),
                 })
 
@@ -680,6 +806,7 @@ class DailyInvestmentPipeline:
             "available_slots_start": available_slots_start,
             "remaining_equity_budget_start": round(remaining_equity_budget, 4),
             "budget_allows_new_entry": budget_allows_new_entry,
+            "scale_up_candidate_count": len(scale_up_candidates),
             "stage1_passed_count": len(stage1_passed),
             "stage1_shortlist": [
                 {
@@ -690,6 +817,7 @@ class DailyInvestmentPipeline:
                     "rs_20d": x["research_report"].get("rs_20d"),
                     "vsa_swing_score": x["research_report"].get("vsa_swing_score"),
                     "sector_leadership_score": x["sector_leadership_score"],
+                    "is_pyramid": bool(x.get("is_pyramid", False)),
                 }
                 for x in shortlist
             ],
@@ -714,13 +842,17 @@ class DailyInvestmentPipeline:
             conviction = winner["conviction"]
             current_price = winner["current_price"]
             portfolio_sector = winner["portfolio_sector"]
+            effective_archetype = winner.get("setup_archetype") or "STANDARD_SWING"
+            story_conviction_score = winner.get("story_conviction_score")
+            sizing_rationale = winner.get("sizing_rationale") or ""
+            is_pyramid = bool(winner.get("is_pyramid", False))
             final_rank_score = float(winner.get("final_rank_score", winner["playbook_score"]))
             rank_position = int(winner.get("rank", 1))
 
-            # ── PHA 8: AGENT-06 (PORTFOLIO ALLOCATION THEO BIÊN ĐỘ LINH HOẠT & BẬC NAV) ──
+            # ── PHA 8: AGENT-06 (PORTFOLIO ALLOCATION THEO STORY ARCHETYPE & BẬC NAV) ──
             logger.info(
-                f"[Pha 8 - #{rank_position} {ticker}] Phân bổ vốn (FinalScore={final_rank_score:.1f}, "
-                f"Playbook={playbook.value}, Cap={weight_cap:.1%})..."
+                f"[Pha 8 - #{rank_position} {ticker}] Phân bổ vốn (Archetype={effective_archetype}, "
+                f"Pyramid={is_pyramid}, FinalScore={final_rank_score:.1f}, Story={story_conviction_score}, Cap={weight_cap:.1%})..."
             )
             res_alloc = await AgentRegistry.dispatch("portfolio_allocation", {
                 "candidate": {
@@ -728,6 +860,9 @@ class DailyInvestmentPipeline:
                     "conviction": conviction,
                     "price": current_price,
                     "sector": portfolio_sector,
+                    "setup_archetype": effective_archetype,
+                    "story_conviction_score": story_conviction_score,
+                    "is_pyramid": is_pyramid,
                     "adtv20": candidate_metadata.get(ticker, {}).get("adtv20", 0.0),
                     "adtv20_vnd": candidate_metadata.get(ticker, {}).get("adtv20_vnd", 0.0),
                     "adtv20_shares": candidate_metadata.get(ticker, {}).get("adtv20_shares", 0.0),
@@ -743,6 +878,9 @@ class DailyInvestmentPipeline:
                 "regime": regime,
                 "session_context": session_context,
                 "policy": policy,
+                "setup_archetype": effective_archetype,
+                "story_conviction_score": story_conviction_score,
+                "is_pyramid": is_pyramid,
                 "final_rank_score": final_rank_score,
                 "corr_matrix": corr_matrix,
                 "drawdown_tier": current_drawdown_tier,
@@ -756,11 +894,19 @@ class DailyInvestmentPipeline:
             alloc_data = res_alloc["result"]["data"]
             target_shares = int(alloc_data.get("target_shares", 0))
             alloc_weight_pct = float(alloc_data.get("allocated_weight_pct", 0.0))
-            if alloc_data.get("action") == "HOLD" or target_shares <= 0:
-                logger.info(f"[Pha 8 - {ticker}] {alloc_data.get('action')}: {alloc_data.get('rationale')}")
+            alloc_side = str(alloc_data.get("side") or ("BUY" if alloc_data.get("action") == "BUY" else "")).upper()
+            if (
+                alloc_data.get("action") == "HOLD"
+                or alloc_side != "BUY"
+                or target_shares <= 0
+                or (is_pyramid and alloc_weight_pct < 4.0)
+            ):
+                logger.info(f"[Pha 8 - {ticker}] {alloc_data.get('action')} ({alloc_side}): {alloc_data.get('rationale')}")
                 allocation_risk_decisions.append({
                     "rank": rank_position,
                     "ticker": ticker,
+                    "setup_archetype": effective_archetype,
+                    "is_pyramid": is_pyramid,
                     "stage": "ALLOCATION_HOLD",
                     "action": alloc_data.get("action"),
                     "weight_pct": alloc_weight_pct,
@@ -768,16 +914,23 @@ class DailyInvestmentPipeline:
                 })
                 continue
 
-            proposed_order = alloc_data.get("proposed_order") or alloc_data
-            logger.info(f"[Pha 8 - {ticker}] Đề xuất Lệnh: Mua {target_shares:,} cổ phiếu ({alloc_weight_pct:.2f}% NAV).")
+            proposed_order = dict(alloc_data.get("proposed_order") or alloc_data)
+            proposed_order["setup_archetype"] = effective_archetype
+            proposed_order["is_pyramid"] = is_pyramid
+            logger.info(
+                f"[Pha 8 - {ticker}] Đề xuất Lệnh{' (PYRAMID+)' if is_pyramid else ''}: "
+                f"Mua {target_shares:,} cổ phiếu ({alloc_weight_pct:.2f}% NAV | {effective_archetype})."
+            )
 
             # ── PHA 9: AGENT-07 (PORTFOLIO RISK SUPREME GATEKEEPER) ──
-            logger.info(f"[Pha 9 - {ticker}] Kích hoạt Agent-07: Thẩm định Rủi ro Tối cao...")
+            logger.info(f"[Pha 9 - {ticker}] Kích hoạt Agent-07: Thẩm định Rủi ro Tối cao ({effective_archetype})...")
             res_risk = await AgentRegistry.dispatch("portfolio_risk", {
                 "user_id": multi_agent_account_id,
                 "proposed_order": proposed_order,
                 "cdc_status": cdc_triggered,
                 "policy": policy,
+                "setup_archetype": effective_archetype,
+                "is_pyramid": is_pyramid,
                 "min_entry_weight": policy.min_entry_weight,
                 "market_context": {
                     "distribution_days": distribution_days,
@@ -798,6 +951,10 @@ class DailyInvestmentPipeline:
                 "source_agent": "daily_pipeline_orchestrator",
                 "playbook": playbook.value,
                 "aum_tier": policy.aum_tier.value,
+                "setup_archetype": effective_archetype,
+                "story_conviction_score": story_conviction_score,
+                "sizing_rationale": sizing_rationale,
+                "is_pyramid": is_pyramid,
                 "tournament_rank": rank_position,
                 "final_rank_score": final_rank_score,
                 "research": {
@@ -815,6 +972,9 @@ class DailyInvestmentPipeline:
                         "why_now": thesis_body.get("why_now"),
                         "why_this_stock": thesis_body.get("why_this_stock"),
                         "catalyst": (thesis_body.get("catalyst") or {}).get("description"),
+                        "setup_archetype": effective_archetype,
+                        "story_conviction_score": story_conviction_score,
+                        "sizing_rationale": sizing_rationale,
                         "base_case_target_price": price_target.get("base_case"),
                         "valuation_method": price_target.get("valuation_method"),
                         "independent_signals": (thesis_data.get("input_validation") or {}).get("independent_signals"),
@@ -830,6 +990,8 @@ class DailyInvestmentPipeline:
                         "rationale": cio_data.get("executive_rationale") or cio_data.get("rationale"),
                         "conditions": cio_data.get("conditions"),
                         "weight_cap": weight_cap,
+                        "cio_multiplier": cio_data.get("cio_multiplier"),
+                        "effective_archetype": effective_archetype,
                     },
                 },
                 "allocation": {
@@ -870,6 +1032,8 @@ class DailyInvestmentPipeline:
             allocation_risk_decisions.append({
                 "rank": rank_position,
                 "ticker": ticker,
+                "setup_archetype": effective_archetype,
+                "is_pyramid": is_pyramid,
                 "stage": f"RISK_{risk_status}",
                 "requested_shares": target_shares,
                 "approved_shares": approved_shares,
@@ -890,7 +1054,10 @@ class DailyInvestmentPipeline:
             execution_instruction["target_price"] = current_price
             execution_instruction["sector"] = proposed_order.get("sector", portfolio_sector)
             execution_instruction["decision_context"] = decision_context
-            execution_instruction["risk_limits"] = policy.to_risk_limits(conviction=conviction)
+            execution_instruction["risk_limits"] = policy.to_risk_limits(
+                conviction=conviction,
+                archetype=effective_archetype,
+            )
 
             if replay_at:
                 exec_data = {
@@ -936,19 +1103,32 @@ class DailyInvestmentPipeline:
                 reserved_val = float(approved_shares) * float(current_price)
                 reserved_fee = max(reserved_val * 0.001, 10_000.0)
                 working_cash = max(0.0, working_cash - reserved_val - reserved_fee)
-                working_positions.append({
-                    "ticker": ticker,
-                    "symbol": ticker,
-                    "shares": approved_shares,
-                    "quantity": approved_shares,
-                    "current_price": current_price,
-                    "average_price": current_price,
-                    "market_value": reserved_val,
-                    "sector": portfolio_sector,
-                    "locked_t25_shares": approved_shares,
-                    "available_shares": 0,
-                    "in_flight_pending": True,
-                })
+                existing_pos = next(
+                    (p for p in working_positions if str(p.get("ticker") or p.get("symbol") or "").upper() == ticker),
+                    None,
+                )
+                if existing_pos is not None:
+                    prev_sh = int(existing_pos.get("shares", existing_pos.get("quantity", 0)) or 0)
+                    new_sh = prev_sh + approved_shares
+                    existing_pos["shares"] = new_sh
+                    existing_pos["quantity"] = new_sh
+                    existing_pos["market_value"] = float(existing_pos.get("market_value", 0.0)) + reserved_val
+                    existing_pos["locked_t25_shares"] = int(existing_pos.get("locked_t25_shares", 0) or 0) + approved_shares
+                    existing_pos["in_flight_pending"] = True
+                else:
+                    working_positions.append({
+                        "ticker": ticker,
+                        "symbol": ticker,
+                        "shares": approved_shares,
+                        "quantity": approved_shares,
+                        "current_price": current_price,
+                        "average_price": current_price,
+                        "market_value": reserved_val,
+                        "sector": portfolio_sector,
+                        "locked_t25_shares": approved_shares,
+                        "available_shares": 0,
+                        "in_flight_pending": True,
+                    })
                 working_portfolio_state["cash_vnd"] = working_cash
                 working_portfolio_state["positions"] = working_positions
                 working_portfolio_state["sector_exposure"][portfolio_sector] = (
@@ -962,12 +1142,23 @@ class DailyInvestmentPipeline:
             css_score_val = float(research_report.get("css", 75.0))
             z_score_val = round((css_score_val - 50.0) / 10.0, 2)
             approved_weight_frac = round((approved_shares * current_price) / current_nav, 4) if current_nav > 0 else 0.0
+            arch_short = {
+                "HIGH_CONVICTION_CORE": "CORE",
+                "STANDARD_SWING": "STD",
+                "TACTICAL_TEST": "TEST",
+            }.get(effective_archetype, effective_archetype)
+            pyramid_tag = " PYRAMID+" if is_pyramid else ""
+            story_display = f"{float(story_conviction_score):.1f}" if story_conviction_score is not None else "N/A"
 
             order_record_ma = {
                 "ticker": ticker,
                 "tier": "TIER_A_PLUS" if conviction == "A+" else f"TIER_{conviction}",
                 "conviction": conviction,
                 "playbook": playbook.value,
+                "setup_archetype": effective_archetype,
+                "story_conviction_score": story_conviction_score,
+                "sizing_rationale": sizing_rationale,
+                "is_pyramid": is_pyramid,
                 "tournament_rank": rank_position,
                 "final_rank_score": final_rank_score,
                 "z_score": z_score_val,
@@ -982,11 +1173,11 @@ class DailyInvestmentPipeline:
                 "take_profit_pct": 0.15,
                 "execution_mode": exec_data.get("execution_mode", self.multi_agent_mode.value),
                 "execution_status": exec_data.get("status", "UNKNOWN"),
-                "entry_type": playbook.value,
+                "entry_type": f"{playbook.value}_{arch_short}{'_PYRAMID' if is_pyramid else ''}",
                 "action": "SHADOW_PAPER_TRADE_ONLY",
                 "rationale": (
-                    f"[{playbook.value} #{rank_position}] Final={final_rank_score:.1f} | "
-                    f"PB={winner['playbook_score']:.1f} | CSS={css_score_val:.1f} | "
+                    f"[{playbook.value} #{rank_position} {arch_short}{pyramid_tag}] Final={final_rank_score:.1f} | "
+                    f"Story={story_display} | PB={winner['playbook_score']:.1f} | CSS={css_score_val:.1f} | "
                     f"CTS={cts_score:.1f} | Weight={approved_weight_pct:.2f}% NAV | CIO={final_resolution}"
                 ),
                 "decision_context": decision_context,

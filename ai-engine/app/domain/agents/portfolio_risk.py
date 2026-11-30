@@ -97,11 +97,18 @@ class PortfolioRiskAgent(BaseAgent):
         policy_obj = event_data.get("policy")
         policy_limits_override = event_data.get("risk_limits_override")
         if policy_obj is not None and hasattr(policy_obj, "to_risk_limits"):
-            proposed_conviction = (
-                (event_data.get("proposed_order") or event_data.get("candidate") or {}).get("conviction")
-                or "A"
+            order_hint = event_data.get("proposed_order") or event_data.get("candidate") or {}
+            proposed_conviction = order_hint.get("conviction") or "A"
+            proposed_archetype = (
+                event_data.get("setup_archetype")
+                or order_hint.get("setup_archetype")
             )
-            risk_limits.update(policy_obj.to_risk_limits(conviction=str(proposed_conviction)))
+            risk_limits.update(
+                policy_obj.to_risk_limits(
+                    conviction=str(proposed_conviction),
+                    archetype=proposed_archetype,
+                )
+            )
         if isinstance(policy_limits_override, dict):
             risk_limits.update(policy_limits_override)
 
@@ -485,6 +492,11 @@ class PortfolioRiskAgent(BaseAgent):
                 str(proposed_order_raw.get("side", "BUY")).upper() == "BUY"
                 and order_ticker not in positions
             )
+            is_pyramid_order = bool(
+                event_data.get("is_pyramid")
+                or proposed_order_raw.get("is_pyramid", False)
+            )
+            min_pyramid_add_weight = float(event_data.get("min_pyramid_add_weight", 0.04) or 0.04)
             sizing_trace = {
                 "requested_shares": original_shares,
                 "scaling_factors": {
@@ -578,6 +590,19 @@ class PortfolioRiskAgent(BaseAgent):
                     reasons_list.append(
                         f"Sau cắt giảm rủi ro, tỷ trọng mở mới ({approved_weight_frac*100:.2f}% NAV) rơi dưới ngưỡng sàn tối thiểu "
                         f"({min_entry_weight*100:.1f}% NAV): Hủy lệnh về 0% thay vì giải ngân vụn."
+                    )
+                    sizing_trace["block_reasons"] = list(reasons_list)
+                elif (
+                    is_pyramid_order
+                    and not is_new_buy_order
+                    and approved_weight_frac < max(min_pyramid_add_weight * 0.80, min_pyramid_add_weight - one_lot_weight - 1e-4)
+                ):
+                    action = "BLOCK"
+                    approved_shares = 0
+                    sizing_trace["approved_shares"] = 0
+                    reasons_list.append(
+                        f"Sau cắt giảm rủi ro, phần gia tăng pyramiding ({approved_weight_frac*100:.2f}% NAV) dưới ngưỡng tối thiểu "
+                        f"({min_pyramid_add_weight*100:.1f}% NAV): Hủy gia tăng."
                     )
                     sizing_trace["block_reasons"] = list(reasons_list)
                 elif approved_shares < original_shares:
