@@ -1626,11 +1626,13 @@ export function StockDetailContent({
                   <span className="font-mono font-semibold text-ink tnum">
                     {vsaItem?.rsi != null ? vsaItem.rsi.toFixed(1).replace(".", ",") : "—"} ·{" "}
                     <span className="font-sans text-[11.5px] text-secondary">
-                      {(vsaItem?.rsi ?? 50) >= 70
-                        ? "Quá mua"
-                        : (vsaItem?.rsi ?? 50) <= 30
-                          ? "Quá bán"
-                          : "Trung tính – Tích cực"}
+                      {vsaItem?.rsi == null
+                        ? "Thiếu dữ liệu"
+                        : vsaItem.rsi >= 70
+                          ? "Quá mua"
+                          : vsaItem.rsi <= 30
+                            ? "Quá bán"
+                            : "Trung tính – Tích cực"}
                     </span>
                   </span>
                 </div>

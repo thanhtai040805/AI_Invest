@@ -1,0 +1,114 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { computeSectorStrengthSeries } = require('../src/lib/sector-strength.ts');
+const { computeTradingSession, formatVnDateIso } = require('../src/lib/trading-session.ts');
+
+test('computeSectorStrengthSeries slices N+1 dates to compound exactly N daily returns (no off-by-one)', () => {
+  // 25 dates: day 0..24, each with +1% sector return and 0% VN-Index return
+  const dates = Array.from({ length: 25 }, (_, i) => `2026-11-${String(i + 1).padStart(2, '0')}`);
+  const vnindexReturns = new Array(25).fill(0);
+  const dailyReturns = new Array(25).fill(1);
+
+  const result = computeSectorStrengthSeries({
+    dates,
+    vnindexReturns,
+    sectors: [{ sector: 'BANKS', count: 23, dailyReturns, latestChangePct: 1, topStocks: [] }],
+    windowSize: 20,
+  });
+
+  // 20-session window MUST have 21 dates (base date at 0% + 20 compounded returns)
+  assert.equal(result.dates.length, 21);
+  assert.equal(result.dates[0], '2026-11-05');
+  assert.equal(result.dates[20], '2026-11-25');
+  const banks = result.series[0];
+  assert.equal(banks.rsSeries.length, 21);
+  assert.equal(banks.rsSeries[0], 0);
+  const expected20 = Number(((Math.pow(1.01, 20) - 1) * 100).toFixed(2));
+  assert.equal(banks.latestRs, expected20);
+});
+
+test('computeSectorStrengthSeries APPENDS live trading day when liveDate > last DB date (never overwrites yesterday)', () => {
+  const result = computeSectorStrengthSeries({
+    dates: ['2026-11-27', '2026-11-30', '2026-12-01'],
+    vnindexReturns: [0.5, 1.0, 2.0],
+    sectors: [{
+      sector: 'BANKS',
+      count: 23,
+      dailyReturns: [1.0, 2.0, 3.0],
+      latestChangePct: 3.0,
+      topStocks: [],
+    }],
+    windowSize: 20,
+    live: {
+      isLive: true,
+      liveDate: '2026-12-02',
+      vnIndexPct: -0.5,
+      sectorChangeMap: new Map([['BANKS', 1.5]]),
+    },
+  });
+
+  // Must keep 2026-12-01 intact AND append 2026-12-02
+  assert.deepEqual(result.dates, ['2026-11-27', '2026-11-30', '2026-12-01', '2026-12-02']);
+  const banks = result.series[0];
+  // Base index 0 (2026-11-27) = 0%; then +2%, +3%, +1.5% vs +1%, +2%, -0.5%
+  const expectedSec = ((1.02 * 1.03 * 1.015) - 1) * 100;
+  const expectedVn = ((1.01 * 1.02 * 0.995) - 1) * 100;
+  assert.equal(banks.latestRs, Number((expectedSec - expectedVn).toFixed(2)));
+  assert.equal(banks.latestChangePct, 1.5);
+});
+
+test('computeSectorStrengthSeries updates in-place on same day only when live, and ignores stale older snapshots', () => {
+  // Same-day live update replaces last bar without duplicating date
+  const sameDay = computeSectorStrengthSeries({
+    dates: ['2026-12-01', '2026-12-02'],
+    vnindexReturns: [1.0, 0.2],
+    sectors: [{ sector: 'BANKS', count: 23, dailyReturns: [1.0, 0.5], latestChangePct: 0.5, topStocks: [] }],
+    windowSize: 20,
+    live: {
+      isLive: true,
+      liveDate: '2026-12-02',
+      vnIndexPct: 0.4,
+      sectorChangeMap: new Map([['BANKS', 1.4]]),
+    },
+  });
+  assert.deepEqual(sameDay.dates, ['2026-12-01', '2026-12-02']);
+  assert.equal(sameDay.series[0].latestRs, 1.0);
+
+  // Stale / non-live snapshot must NOT overwrite DB close
+  const stale = computeSectorStrengthSeries({
+    dates: ['2026-12-01', '2026-12-02'],
+    vnindexReturns: [1.0, 0.2],
+    sectors: [{ sector: 'BANKS', count: 23, dailyReturns: [1.0, 0.5], latestChangePct: 0.5, topStocks: [] }],
+    windowSize: 20,
+    live: {
+      isLive: false,
+      liveDate: '2026-12-02',
+      vnIndexPct: 5.0,
+      sectorChangeMap: new Map([['BANKS', -5.0]]),
+    },
+  });
+  assert.deepEqual(stale.dates, ['2026-12-01', '2026-12-02']);
+  assert.equal(stale.series[0].latestRs, 0.3);
+});
+
+test('computeTradingSession disables projection and 15m countdown on weekends and holidays', () => {
+  // Saturday 2026-12-05 10:00 ICT
+  const sat = computeTradingSession(new Date('2026-12-05T03:00:00Z'));
+  assert.equal(sat.isTradingSession, false);
+  assert.equal(sat.projectionFactor, 1);
+  assert.equal(sat.countdown15m, null);
+
+  // National Day 2026-09-02 10:00 ICT
+  const holiday = computeTradingSession(new Date('2026-09-02T03:00:00Z'));
+  assert.equal(holiday.isTradingSession, false);
+  assert.equal(holiday.projectionFactor, 1);
+  assert.equal(holiday.countdown15m, null);
+
+  // Trading Wednesday 2026-12-02 10:05:30 ICT (= 03:05:30 UTC)
+  const wed = computeTradingSession(new Date('2026-12-02T03:05:30Z'));
+  assert.equal(wed.isTradingSession, true);
+  assert.equal(wed.elapsedTradingMin, 65);
+  assert.equal(wed.projectionFactor, 255 / 65);
+  assert.equal(wed.countdown15m, '09:30');
+  assert.equal(formatVnDateIso('2026-12-02T17:30:00Z'), '2026-12-03');
+});

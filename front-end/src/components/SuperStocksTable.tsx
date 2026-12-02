@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react"
 import { Button, CustomSelect, Panel, Pill, Tabs, type SelectOption } from "@/components/ui"
 import { Link } from "@/lib/router"
 import { formatSectorName } from "@/lib/sector-weights"
+import { computeTradingSession } from "@/lib/trading-session"
 import { useRealtimeMarket } from "@/lib/use-realtime"
 import type { ApiMarketStock } from "@/types"
 
@@ -16,6 +17,7 @@ export interface SuperStockItem {
   price: number
   changePct: number
   avg_buyforce: number
+  buyforce_method?: string
   ru_nen: boolean
   ru_nen_meta?: string | null
   test_cung: boolean
@@ -26,6 +28,7 @@ export interface SuperStockItem {
   max_buy: number
   max_buy_excl?: number
   mo_mua: boolean
+  indicators_missing?: boolean
   predict_vol: number
   vol_ma10?: number
   vol_ma10_excl?: number
@@ -36,8 +39,8 @@ export interface SuperStockItem {
   tao_lap_surge?: boolean
   freq?: string
   avg_profit?: number
-  rsi?: number
-  mfi?: number
+  rsi?: number | null
+  mfi?: number | null
   vsa_score?: number
   bottom_score?: number
 }
@@ -45,6 +48,8 @@ export interface SuperStockItem {
 export interface SuperStocksPayload {
   items?: SuperStockItem[]
   total?: number
+  buyforceMethod?: string
+  indicatorsMissingCount?: number
   asOf?: string | null
   quoteSource?: string
   liveQuoteCount?: number
@@ -277,7 +282,15 @@ function BuyforceCell({ value }: { value: number }) {
   )
 }
 
-function ExpectedBuyBadge({ moMua, close }: { moMua: boolean; close: number }) {
+function ExpectedBuyBadge({
+  moMua,
+  close,
+  indicatorsMissing = false,
+}: {
+  moMua: boolean
+  close: number
+  indicatorsMissing?: boolean
+}) {
   const formatted = close.toLocaleString("vi-VN", {
     minimumFractionDigits: 1,
     maximumFractionDigits: 2,
@@ -288,8 +301,15 @@ function ExpectedBuyBadge({ moMua, close }: { moMua: boolean; close: number }) {
       Mở mua · {formatted}
     </span>
   ) : (
-    <span className="inline-block rounded-[5px] border border-line bg-soft/70 px-2.5 py-0.5 font-mono text-[11.5px] text-secondary whitespace-nowrap tnum">
-      Theo dõi · {formatted}
+    <span
+      title={
+        indicatorsMissing
+          ? "Thiếu chỉ báo kỹ thuật (RSI/MFI/MA20) — tạm khóa trạng thái Mở mua"
+          : undefined
+      }
+      className="inline-block rounded-[5px] border border-line bg-soft/70 px-2.5 py-0.5 font-mono text-[11.5px] text-secondary whitespace-nowrap tnum"
+    >
+      {indicatorsMissing ? `Thiếu chỉ báo · ${formatted}` : `Theo dõi · ${formatted}`}
     </span>
   )
 }
@@ -332,19 +352,11 @@ function Intraday15mCountdown() {
     return () => window.clearInterval(id)
   }, [])
   if (!now) return null
-  const vn = new Date(now.getTime() + 7 * 3_600_000)
-  const minutes = vn.getUTCHours() * 60 + vn.getUTCMinutes()
-  const seconds = minutes * 60 + vn.getUTCSeconds()
-  const startSec = 9 * 3600
-  const endSec = (14 * 60 + 45) * 60
-  if (seconds < startSec || seconds >= endSec) return null
-  const elapsed = seconds - startSec
-  const rem = 900 - (elapsed % 900)
-  const mm = Math.floor(rem / 60)
-  const ss = rem % 60
+  const { countdown15m } = computeTradingSession(now)
+  if (!countdown15m) return null
   return (
     <Pill tone="gold">
-      Chu kỳ 15p · {String(mm).padStart(2, "0")}:{String(ss).padStart(2, "0")}
+      Chu kỳ 15p · {countdown15m}
     </Pill>
   )
 }
@@ -419,18 +431,7 @@ export function SuperStocksTable({
       if (sym) bySymbol.set(sym, st)
     }
 
-    const now = new Date()
-    const vnNow = new Date(now.getTime() + 7 * 3_600_000)
-    const vnMin = vnNow.getUTCHours() * 60 + vnNow.getUTCMinutes()
-    const isTrading = vnMin >= 9 * 60 && vnMin <= 14 * 60 + 45
-    const elapsedMin = !isTrading
-      ? 255
-      : vnMin <= 11 * 60 + 30
-        ? Math.max(15, vnMin - 9 * 60)
-        : vnMin < 13 * 60
-          ? 150
-          : Math.min(255, 150 + (vnMin - 13 * 60))
-    const projFactor = isTrading ? 255 / Math.max(15, elapsedMin) : 1
+    const session = computeTradingSession()
 
     return base.map((item) => {
       const live = bySymbol.get(item.code.toUpperCase())
@@ -448,8 +449,14 @@ export function SuperStocksTable({
           ? Number(Number(rawChg).toFixed(2))
           : item.changePct
       const rawVol = Number(live.volume ?? 0)
+      const isFreshLiveTick =
+        session.isTradingSession &&
+        wsLive &&
+        live.stale !== true &&
+        !String(live.source ?? "").startsWith("postgres")
+      const effectiveFactor = isFreshLiveTick ? session.projectionFactor : 1
       const predictVol =
-        rawVol > 0 ? Math.round(rawVol * projFactor) : item.predict_vol
+        rawVol > 0 ? Math.round(rawVol * effectiveFactor) : item.predict_vol
       const volMa10 = Math.max(1, item.vol_ma10 ?? item.vol_ma20 ?? 1)
       const volMa10Excl = Math.max(1, item.vol_ma10_excl ?? volMa10)
       const predRounded = predictVol >= 1_000_000 ? Math.round(predictVol / 1000) * 1000 : predictVol
@@ -466,7 +473,7 @@ export function SuperStocksTable({
         trend_up: predRounded >= volMa10,
       }
     })
-  }, [data, liveStocks, wsSnapshot?.stocks])
+  }, [data, liveStocks, wsSnapshot?.stocks, wsLive])
 
   const allVolumeSurges = useMemo(
     () =>
@@ -758,6 +765,10 @@ export function SuperStocksTable({
               </span>
             </div>
           </div>
+
+          <p className="text-[11px] text-muted">
+            Lưu ý: Rũ nến / Test cung / Dòng tiền là bộ lọc mô tả mẫu hình nến theo quy tắc VSA, chưa xác nhận giá trị dự báo vượt trội ngoài mẫu; lực mua ước tính từ nến OHLC (không phải sổ khớp lệnh tick).
+          </p>
         </div>
 
         {/* Table Body */}
@@ -775,29 +786,36 @@ export function SuperStocksTable({
               <thead className="xl:sticky xl:top-12 z-10 bg-soft">
                 <tr className="text-[10px] uppercase tracking-wider text-secondary">
                   <th className="px-5 py-2.5 text-left font-semibold border-b border-line">Mã / Ngành</th>
-                  <th className="px-3 py-2.5 text-left font-semibold w-[17%] border-b border-line">Mua chủ động (BVC)</th>
+                  <th className="px-3 py-2.5 text-left font-semibold w-[17%] border-b border-line">
+                    <VsaHeaderTip
+                      label="Lực mua ước tính (OHLC)"
+                      title="Lực mua ước tính từ nến OHLC (không phải sổ lệnh)"
+                      formula="70% BVC(10P) + 30% MFI(14)"
+                      detail="Ước lượng áp lực mua từ vị trí đóng cửa trong nến ngày (Bulk Volume Classification) kết hợp MFI(14), thang 0–100%. Không phải tỷ lệ khớp lệnh mua/bán chủ động từng tick."
+                    />
+                  </th>
                   <th className="px-3 py-2.5 text-center font-semibold border-b border-line">
                     <VsaHeaderTip
                       label="Rũ nến (% Rút)"
-                      title="Rũ nến · Wyckoff Spring / Shakeout (10 phiên)"
+                      title="Rũ nến · Mẫu hình nến rút chân (10 phiên)"
                       formula="% Rút = (min(O, C) - L) / (H - L) ≥ 50%"
-                      detail="Đo tỷ lệ bóng nến dưới so với toàn bộ biên độ cây nến. Đạt chuẩn khi giá quét thủng đáy hỗ trợ 5–10 phiên (biên độ ≥ 2.0%) nhưng rút chân ≥ 50% và đóng cửa ở phần trên (≥ 60%)."
+                      detail="Mô tả nến có bóng dưới dài quét đáy 5–10 phiên (biên độ ≥ 2.0%) và đóng cửa ≥ 60%. Chỉ là bộ lọc mô tả hình thái nến, chưa xác nhận hiệu lực dự báo."
                     />
                   </th>
                   <th className="px-3 py-2.5 text-center font-semibold border-b border-line">
                     <VsaHeaderTip
                       label="Test cung (% MA10)"
-                      title="Test cung · No Supply Bar (10 phiên)"
+                      title="Test cung · Mẫu hình nến cạn thanh khoản (10 phiên)"
                       formula="% MA = Volume phiên test / MA10 ≤ 68%"
-                      detail="Đo mức độ cạn kiệt nguồn cung trong nền 10 phiên. Đạt chuẩn khi biên độ nến hẹp (≤ 1.85%), rút chân đỡ giá ≥ 40%, đóng cửa ≥ 50% và Volume cạn kiệt ≤ 68% MA10. % càng thấp càng cạn cung."
+                      detail="Mô tả phiên biên độ hẹp (≤ 1.85%), bóng dưới ≥ 40%, đóng cửa ≥ 50% và khối lượng ≤ 68% MA10. Chỉ là đặc điểm nến mô tả, chưa xác nhận hiệu lực dự báo."
                     />
                   </th>
                   <th className="px-3 py-2.5 text-center font-semibold border-b border-line">
                     <VsaHeaderTip
                       label="Dòng tiền (Vol · MFI)"
-                      title="Dòng tiền lớn · Pocket Pivot (10 phiên)"
+                      title="Dòng tiền · Phiên tăng kèm đột biến KL (10 phiên)"
                       formula="Vol / MA10 ≥ 1.45x & Close ≥ 60%"
-                      detail="Xác nhận phiên Pocket Pivot trong nền 10 phiên: nến tăng (≥ 0.8%, đóng cửa ≥ 60% biên độ) với khối lượng bùng nổ ≥ 1.45 lần MA10."
+                      detail="Mô tả nến tăng (≥ 0.8%, đóng cửa ≥ 60% biên độ) kèm khối lượng ≥ 1.45 lần MA10 trong 10 phiên. Chỉ là bộ lọc mô tả nến, chưa xác nhận hiệu lực dự báo."
                     />
                   </th>
                   <th className="px-3 py-2.5 text-right font-semibold border-b border-line">Tiền áp đảo (20P)</th>
@@ -883,7 +901,11 @@ export function SuperStocksTable({
                       {row.max_buy.toLocaleString("vi-VN")}
                     </td>
                     <td className="px-3 py-2.5 text-center">
-                      <ExpectedBuyBadge moMua={row.mo_mua} close={row.close} />
+                      <ExpectedBuyBadge
+                        moMua={row.mo_mua}
+                        close={row.close}
+                        indicatorsMissing={Boolean(row.indicators_missing)}
+                      />
                     </td>
                     <td className="px-5 py-2.5 text-right">
                       <ExpectedVolCell
@@ -903,10 +925,31 @@ export function SuperStocksTable({
               <thead className="xl:sticky xl:top-12 z-10 bg-soft">
                 <tr className="text-[10px] uppercase tracking-wider text-secondary">
                   <th className="px-5 py-2.5 text-left font-semibold border-b border-line">Mã / Ngành</th>
-                  <th className="px-3 py-2.5 text-left font-semibold w-[20%] border-b border-line">Mua chủ động (BVC)</th>
+                  <th className="px-3 py-2.5 text-left font-semibold w-[20%] border-b border-line">
+                    <VsaHeaderTip
+                      label="Lực mua ước tính (OHLC)"
+                      title="Lực mua ước tính từ nến OHLC (không phải sổ lệnh)"
+                      formula="70% BVC(10P) + 30% MFI(14)"
+                      detail="Ước lượng áp lực mua từ nến ngày OHLC kết hợp MFI(14), thang 0–100%."
+                    />
+                  </th>
                   <th className="px-3 py-2.5 text-center font-semibold border-b border-line">RSI (14) / MFI (14)</th>
-                  <th className="px-3 py-2.5 text-center font-semibold border-b border-line">Tần suất nổ Vol</th>
-                  <th className="px-3 py-2.5 text-right font-semibold border-b border-line">Biên độ 20P</th>
+                  <th className="px-3 py-2.5 text-center font-semibold border-b border-line">
+                    <VsaHeaderTip
+                      label="Tần suất nổ Vol"
+                      title="Số phiên tăng kèm đột biến khối lượng (20P)"
+                      formula="ret ≥ 1.5% & Vol ≥ 1.2×MA10"
+                      detail="Số phiên tăng giá từ 1.5% trở lên kèm khối lượng vượt 1.2 lần MA10 trong 20 phiên gần nhất."
+                    />
+                  </th>
+                  <th className="px-3 py-2.5 text-right font-semibold border-b border-line">
+                    <VsaHeaderTip
+                      label="Biên độ 20P"
+                      title="Biên độ dao động giá 20 phiên"
+                      formula="(High_20P − Low_20P) / Low_20P × 100%"
+                      detail="Khoảng dao động đỉnh–đáy trong 20 phiên gần nhất; là độ biến động giá, không phải lợi nhuận kỳ vọng."
+                    />
+                  </th>
                   <th className="px-3 py-2.5 text-right font-semibold border-b border-line">KL mua tối đa</th>
                   <th className="px-3 py-2.5 text-center font-semibold border-b border-line">Trạng thái / Giá</th>
                   <th className="px-5 py-2.5 text-right font-semibold border-b border-line">KL khớp dự kiến</th>
@@ -952,14 +995,18 @@ export function SuperStocksTable({
                     <td className="px-3 py-2.5 text-center font-mono text-[11.5px] text-secondary">
                       {row.freq || "—"}
                     </td>
-                    <td className="px-3 py-2.5 text-right font-mono font-medium text-gain tnum">
-                      ±{row.avg_profit ?? 0}%
+                    <td className="px-3 py-2.5 text-right font-mono font-medium text-ink tnum">
+                      {row.avg_profit ?? 0}%
                     </td>
                     <td className="px-3 py-2.5 text-right font-mono text-secondary tnum">
                       {row.max_buy.toLocaleString("vi-VN")}
                     </td>
                     <td className="px-3 py-2.5 text-center">
-                      <ExpectedBuyBadge moMua={row.mo_mua} close={row.close} />
+                      <ExpectedBuyBadge
+                        moMua={row.mo_mua}
+                        close={row.close}
+                        indicatorsMissing={Boolean(row.indicators_missing)}
+                      />
                     </td>
                     <td className="px-5 py-2.5 text-right">
                       <ExpectedVolCell
@@ -1017,15 +1064,19 @@ export function StockVsaStrip({ item }: { item?: SuperStockItem | null }) {
             Chẩn đoán cấu trúc VSA & Dòng tiền ({item.code})
           </h3>
           <p className="text-[11.5px] text-muted">
-            Phân tích vi cấu trúc VSA 10–20 phiên: Mua chủ động BVC, Rũ nến (Spring), Test cung (≤68% MA10) và hạn mức thanh khoản chuẩn (3.0% MA10)
+            Mô tả cấu trúc nến 10–20 phiên (Lực mua ước tính OHLC, Rũ nến, Test cung ≤68% MA10, hạn mức 3.0% MA10) — bộ lọc mô tả, chưa kiểm chứng hiệu lực dự báo ngoài mẫu.
           </p>
         </div>
-        <ExpectedBuyBadge moMua={item.mo_mua} close={item.close} />
+        <ExpectedBuyBadge
+          moMua={item.mo_mua}
+          close={item.close}
+          indicatorsMissing={Boolean(item.indicators_missing)}
+        />
       </div>
 
       <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 divide-x divide-y lg:divide-y-0 divide-line text-[12px]">
         <div className="px-4 py-3">
-          <div className="text-[10.5px] uppercase tracking-wide text-muted">Mua chủ động</div>
+          <div className="text-[10.5px] uppercase tracking-wide text-muted">Lực mua ước tính</div>
           <div className="mt-1.5">
             <BuyforceCell value={item.avg_buyforce} />
           </div>

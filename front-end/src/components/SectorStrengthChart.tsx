@@ -4,6 +4,8 @@ import { useMemo, useRef, useState, useEffect } from "react"
 import { Panel, PercentChange } from "@/components/ui"
 import { Link } from "@/lib/router"
 import { SECTOR_COLOR_PALETTE, formatSectorName } from "@/lib/sector-weights"
+import { computeSectorStrengthSeries } from "@/lib/sector-strength"
+import { formatVnDateIso } from "@/lib/trading-session"
 import { useRealtimeMarket } from "@/lib/use-realtime"
 
 export interface TopSectorStock {
@@ -19,6 +21,9 @@ export interface SectorStrengthItem {
   count: number
   dailyReturns: number[]
   latestChangePct: number | null
+  weighting?: "cap" | "equal"
+  capCoverage?: number
+  degraded?: boolean
   topStocks: TopSectorStock[]
 }
 
@@ -26,6 +31,8 @@ export interface SectorStrengthPayload {
   dates?: string[]
   vnindexReturns?: number[]
   sectors?: SectorStrengthItem[]
+  weighting?: "cap" | "equal" | "mixed"
+  degraded?: boolean
   asOf?: string | null
 }
 
@@ -53,7 +60,12 @@ export function SectorStrengthChart({
   timeframe?: string
   onTimeframeChange?: (tf: string) => void
 }) {
-  const { heatmap: liveHeatmap, indices: liveIndices } = useRealtimeMarket(undefined, { snapshot: false })
+  const {
+    heatmap: liveHeatmap,
+    indices: liveIndices,
+    heatmapLive,
+    isLive: indicesLive,
+  } = useRealtimeMarket(undefined, { snapshot: false })
   const [internalTimeframe, setInternalTimeframe] = useState<string>("1 Tháng")
   const timeframe = controlledTimeframe ?? internalTimeframe
   const setTimeframe = onTimeframeChange ?? setInternalTimeframe
@@ -91,83 +103,68 @@ export function SectorStrengthChart({
   }, [rawSectors, initialized])
 
   const windowSize = TIMEFRAMES[timeframe] ?? 20
+  const liveHeatmapTs = liveHeatmap?.lastUpdate ?? liveHeatmap?.asOf ?? null
+  const liveIndicesTs = liveIndices?.lastUpdate ?? null
+  const liveVnIndexPct = liveIndices?.vnIndexPct ?? null
 
   const computed = useMemo(() => {
     const allDates = Array.isArray(data?.dates) ? data!.dates! : []
     const allVn = Array.isArray(data?.vnindexReturns) ? data!.vnindexReturns! : []
-    const sliceLen = Math.min(windowSize, allDates.length)
-    if (sliceLen < 2 || rawSectors.length === 0) {
-      return {
-        dates: [] as string[],
-        series: [] as Array<{
-          sector: string
-          label: string
-          color: string
-          count: number
-          rsSeries: number[]
-          cumReturnSeries: number[]
-          latestRs: number
-          latestCumReturn: number
-          latestChangePct: number | null
-          rank: number
-          topStocks: TopSectorStock[]
-        }>,
-      }
-    }
+    const colorBySector = new Map(
+      rawSectors.map((item, idx) => [item.sector, SECTOR_COLOR_PALETTE[idx % SECTOR_COLOR_PALETTE.length]]),
+    )
+    const liveDate = formatVnDateIso(liveHeatmapTs ?? liveIndicesTs)
+    const isRealtimeActive = Boolean((heatmapLive || indicesLive) && liveDate)
 
-    const dates = allDates.slice(-sliceLen)
-    const vnSlice = [...allVn.slice(-sliceLen)]
-    if (liveIndices?.vnIndexPct != null && Number.isFinite(Number(liveIndices.vnIndexPct)) && vnSlice.length > 0) {
-      vnSlice[vnSlice.length - 1] = Number(liveIndices.vnIndexPct)
-    }
-
-    const baseSeries = rawSectors.map((item, idx) => {
-      const secSlice = [...(item.dailyReturns || []).slice(-sliceLen)]
-      const liveChg = liveSectorChangeMap.get(item.sector)
-      if (liveChg !== undefined && secSlice.length > 0) {
-        secSlice[secSlice.length - 1] = liveChg
-      }
-      let sectorFactor = 1.0
-      let vnFactor = 1.0
-      const rsSeries: number[] = []
-      const cumReturnSeries: number[] = []
-
-      for (let i = 0; i < sliceLen; i++) {
-        if (i > 0) {
-          const rSec = Number(secSlice[i] ?? 0) / 100
-          const rVn = Number(vnSlice[i] ?? 0) / 100
-          sectorFactor *= 1 + rSec
-          vnFactor *= 1 + rVn
-        }
-        const cumSecPct = (sectorFactor - 1) * 100
-        const cumVnPct = (vnFactor - 1) * 100
-        const rs = Number((cumSecPct - cumVnPct).toFixed(2))
-        rsSeries.push(rs)
-        cumReturnSeries.push(Number(cumSecPct.toFixed(2)))
-      }
-
-      const latestRs = rsSeries[rsSeries.length - 1] ?? 0
-      const latestCumReturn = cumReturnSeries[cumReturnSeries.length - 1] ?? 0
-      return {
-        sector: item.sector,
-        label: formatSectorName(item.sector),
-        color: SECTOR_COLOR_PALETTE[idx % SECTOR_COLOR_PALETTE.length],
-        count: item.count,
-        rsSeries,
-        cumReturnSeries,
-        latestRs,
-        latestCumReturn,
-        latestChangePct: item.latestChangePct,
-        topStocks: item.topStocks || [],
-      }
+    const result = computeSectorStrengthSeries({
+      dates: allDates,
+      vnindexReturns: allVn,
+      sectors: rawSectors,
+      windowSize,
+      live: isRealtimeActive
+        ? {
+            isLive: true,
+            liveDate,
+            vnIndexPct:
+              liveVnIndexPct != null && Number.isFinite(Number(liveVnIndexPct))
+                ? Number(liveVnIndexPct)
+                : null,
+            sectorChangeMap: liveSectorChangeMap,
+          }
+        : null,
     })
 
-    const ranked = [...baseSeries]
-      .sort((a, b) => b.latestRs - a.latestRs)
-      .map((item, idx) => ({ ...item, rank: idx + 1 }))
+    return {
+      dates: result.dates,
+      liveAppended: result.liveAppended,
+      series: result.series.map((item) => ({
+        ...item,
+        label: formatSectorName(item.sector),
+        color: colorBySector.get(item.sector) ?? SECTOR_COLOR_PALETTE[0],
+      })),
+    }
+  }, [
+    data,
+    rawSectors,
+    windowSize,
+    liveSectorChangeMap,
+    liveHeatmapTs,
+    liveIndicesTs,
+    liveVnIndexPct,
+    heatmapLive,
+    indicesLive,
+  ])
 
-    return { dates, series: ranked }
-  }, [data, rawSectors, windowSize, liveSectorChangeMap, liveIndices?.vnIndexPct])
+  const isDegradedEqualWeight = Boolean(
+    data?.degraded ||
+      data?.weighting === "equal" ||
+      computed.series.some((s) => s.degraded || s.weighting === "equal"),
+  )
+  const avgCapCoverage = useMemo(() => {
+    const withCov = computed.series.filter((s) => typeof s.capCoverage === "number")
+    if (!withCov.length) return 0
+    return withCov.reduce((acc, s) => acc + (s.capCoverage ?? 0), 0) / withCov.length
+  }, [computed.series])
 
   const visibleSeries = useMemo(
     () => computed.series.filter((s) => selectedSectors.includes(s.sector)),
@@ -312,6 +309,14 @@ export function SectorStrengthChart({
               ? ` · Cập nhật ${formatDateVi(computed.dates[computed.dates.length - 1])}`
               : ""}
           </span>
+          {isDegradedEqualWeight && (
+            <span
+              title={`Độ phủ vốn hóa bình quân: ${Math.round(avgCapCoverage * 100)}% (cần ≥ 95% để dùng trọng số vốn hóa). Hệ thống đang dùng trung bình đều để tránh 1 mã chi phối cả ngành.`}
+              className="inline-flex items-center rounded-[4px] border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-400 cursor-help"
+            >
+              Bình quân đều · thiếu vốn hóa
+            </span>
+          )}
         </div>
 
         {/* Timeframe Segmented Selector (fallback when rendered standalone) */}
@@ -570,7 +575,7 @@ export function SectorStrengthChart({
 
                 <div className="mt-2 pt-1.5 border-t border-line/70 space-y-1">
                   <div className="text-[10px] uppercase tracking-wider text-muted font-semibold">
-                    Cổ phiếu dẫn dắt ngành (RS 20P)
+                    Cổ phiếu dẫn đầu (Lợi suất 20P)
                   </div>
                   {activeSectorObj.topStocks.length === 0 ? (
                     <div className="text-[11px] text-muted">Chưa có dữ liệu</div>

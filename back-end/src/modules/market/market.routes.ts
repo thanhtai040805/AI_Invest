@@ -5,7 +5,14 @@ import { cached } from '../../utils/cache';
 import prisma from '../../config/database';
 import { redisService } from '../../services/redis.service';
 import { autoBackfillIfNeeded, getBackfillHistory } from '../../services/backfill.service';
-import { bestOrderBookLevel } from './market.utils';
+import {
+  aggregateSectorDailyStats,
+  applyLiveQuoteToSuperStock,
+  bestOrderBookLevel,
+  CAP_WEIGHT_MIN_COVERAGE,
+  computeIntradayProjection,
+  mapSuperStockRow,
+} from './market.utils';
 import { hasMarketPrice, mergeMarketQuote } from '../../services/marketQuote.service';
 
 const router = Router();
@@ -260,11 +267,14 @@ async function dbHeatmap() {
              sector,
              COUNT(*)::int AS count,
              COUNT(*) FILTER (WHERE market_cap > 0)::int AS market_cap_count,
-             COALESCE(
-               SUM(change_pct * GREATEST(COALESCE(market_cap, 0), 0))
-                 / NULLIF(SUM(GREATEST(COALESCE(market_cap, 0), 0)), 0),
-               AVG(change_pct)
-             )::float8 AS change_pct,
+             CASE
+               WHEN COUNT(*) > 0
+                 AND (COUNT(*) FILTER (WHERE market_cap > 0))::float8 / COUNT(*) >= 0.95
+                 AND SUM(GREATEST(COALESCE(market_cap, 0), 0)) > 0
+               THEN SUM(change_pct * GREATEST(COALESCE(market_cap, 0), 0))
+                    / SUM(GREATEST(COALESCE(market_cap, 0), 0))
+               ELSE AVG(change_pct)
+             END::float8 AS change_pct,
              SUM(GREATEST(COALESCE(market_cap, 0), 0))::float8 AS market_cap
       FROM valid_returns
       GROUP BY date, sector
@@ -310,10 +320,21 @@ async function dbHeatmap() {
       indexValue *= 1 + change / 100;
       return Number(indexValue.toFixed(2));
     });
-    return { ...sector, sparkline };
+    const totalCount = Number(sector.count ?? 0);
+    const capCount = Number(sector.market_cap_count ?? 0);
+    const capCoverage = totalCount > 0 ? Number((capCount / totalCount).toFixed(4)) : 0;
+    const weighting = totalCount > 0 && capCoverage >= CAP_WEIGHT_MIN_COVERAGE ? 'cap' : 'equal';
+    return {
+      ...sector,
+      sparkline,
+      weighting,
+      capCoverage,
+      degraded: weighting !== 'cap',
+    };
   });
   return {
     sectors: normalizedSectors,
+    degraded: normalizedSectors.some((s) => Boolean(s.degraded)),
     asOf: normalizedSectors[0]?.as_of ?? null,
     foreignFlowAsOf: normalizedSectors[0]?.foreign_as_of ?? null,
     source: 'postgres',
@@ -322,15 +343,22 @@ async function dbHeatmap() {
 }
 
 async function dbSectorStrength() {
-  return cached('market:sector-strength:v1', 300, async () => {
+  return cached('market:sector-strength:v2', 300, async () => {
     const [dailyRows, topStockRows] = await Promise.all([
-      prisma.$queryRaw<Array<{ date: Date; group_key: string; avg_ret: number | null; cnt: number }>>`
+      prisma.$queryRaw<Array<{
+        date: Date;
+        group_key: string;
+        weighted_ret: number | null;
+        equal_ret: number | null;
+        cap_cnt: number;
+        cnt: number;
+      }>>`
         WITH date_range AS (
           SELECT date
           FROM market_data_daily
           WHERE ticker = 'VCB'
           ORDER BY date DESC
-          LIMIT 241
+          LIMIT 242
         ),
         bounds AS (
           SELECT MIN(date) AS min_date FROM date_range
@@ -361,10 +389,9 @@ async function dbSectorStrength() {
         )
         SELECT date,
                group_key,
-               COALESCE(
-                 SUM(ret_pct * GREATEST(mcap, 0)) / NULLIF(SUM(GREATEST(mcap, 0)), 0),
-                 AVG(ret_pct)
-               )::float8 AS avg_ret,
+               (SUM(ret_pct * GREATEST(mcap, 0)) / NULLIF(SUM(GREATEST(mcap, 0)), 0))::float8 AS weighted_ret,
+               AVG(ret_pct)::float8 AS equal_ret,
+               COUNT(*) FILTER (WHERE mcap > 0)::int AS cap_cnt,
                COUNT(*)::int AS cnt
         FROM returns
         GROUP BY date, group_key
@@ -434,23 +461,44 @@ async function dbSectorStrength() {
     ).sort();
     const dateIndex = new Map(dateSet.map((d, idx) => [d, idx]));
     const vnReturns = new Array<number>(dateSet.length).fill(0);
-    const sectorMap = new Map<string, { count: number; returns: number[] }>();
+    const sectorMap = new Map<string, {
+      count: number;
+      returns: number[];
+      latestWeighting: 'cap' | 'equal';
+      latestCapCoverage: number;
+      degradedDays: number;
+    }>();
 
     for (const row of dailyRows) {
       const dStr = new Date(row.date).toISOString().slice(0, 10);
       const idx = dateIndex.get(dStr);
       if (idx === undefined) continue;
-      const val = Number.isFinite(Number(row.avg_ret)) ? Number(Number(row.avg_ret).toFixed(3)) : 0;
       if (row.group_key === '__VNINDEX__') {
-        vnReturns[idx] = val;
+        const vnVal = Number(row.equal_ret);
+        vnReturns[idx] = Number.isFinite(vnVal) ? Number(vnVal.toFixed(3)) : 0;
       } else {
+        const stats = aggregateSectorDailyStats({
+          totalCount: row.cnt,
+          capCount: row.cap_cnt,
+          weightedRet: row.weighted_ret,
+          equalRet: row.equal_ret,
+        });
         let entry = sectorMap.get(row.group_key);
         if (!entry) {
-          entry = { count: row.cnt, returns: new Array<number>(dateSet.length).fill(0) };
+          entry = {
+            count: row.cnt,
+            returns: new Array<number>(dateSet.length).fill(0),
+            latestWeighting: stats.weighting,
+            latestCapCoverage: stats.capCoverage,
+            degradedDays: 0,
+          };
           sectorMap.set(row.group_key, entry);
         }
         entry.count = Math.max(entry.count, Number(row.cnt || 0));
-        entry.returns[idx] = val;
+        entry.returns[idx] = stats.avgRet;
+        entry.latestWeighting = stats.weighting;
+        entry.latestCapCoverage = stats.capCoverage;
+        if (stats.degraded) entry.degradedDays += 1;
       }
     }
 
@@ -478,14 +526,22 @@ async function dbSectorStrength() {
         count: info.count,
         dailyReturns: info.returns,
         latestChangePct: latestRet,
+        weighting: info.latestWeighting,
+        capCoverage: info.latestCapCoverage,
+        degraded: info.latestWeighting !== 'cap' || info.degradedDays > 0,
         topStocks: topBySector.get(sector) ?? [],
       };
     });
+
+    const allCap = sectors.length > 0 && sectors.every((s) => s.weighting === 'cap' && !s.degraded);
+    const allEqual = sectors.length > 0 && sectors.every((s) => s.weighting === 'equal');
 
     return {
       dates: dateSet,
       vnindexReturns: vnReturns,
       sectors,
+      weighting: allCap ? 'cap' : allEqual ? 'equal' : 'mixed',
+      degraded: !allCap,
       asOf: dateSet[dateSet.length - 1] ?? null,
       source: 'postgres',
     };
@@ -494,7 +550,7 @@ async function dbSectorStrength() {
 
 async function dbSuperStocks(filterSymbol?: string) {
   const symKey = filterSymbol ? filterSymbol.trim().toUpperCase() : 'ALL';
-  const basePayload = await cached(`market:super-stocks:v4:${symKey}`, 120, async () => {
+  const basePayload = await cached(`market:super-stocks:v5:${symKey}`, 120, async () => {
     const rows = await prisma.$queryRaw<Array<Record<string, unknown>>>`
       WITH date_range AS (
         SELECT date
@@ -691,137 +747,14 @@ async function dbSuperStocks(filterSymbol?: string) {
         AND (${filterSymbol ?? null}::text IS NOT NULL OR COALESCE(a.vol_ma10, a.vol_ma20) >= 50000)
     `;
 
-    const items = rows.map((row) => {
-      const rawClose = Number(row.latest_close ?? 0);
-      const closeK = rawClose > 500 ? Number((rawClose / 1000).toFixed(2)) : Number(rawClose.toFixed(2));
-      const priceVnd = rawClose < 500 ? Math.round(rawClose * 1000) : Math.round(rawClose);
-      const closeAdj = Number(row.latest_close_adj ?? closeK);
-      const changePct = row.latest_change_pct != null && Number.isFinite(Number(row.latest_change_pct))
-        ? Number(Number(row.latest_change_pct).toFixed(2))
-        : 0;
-      const latestVol = Math.round(Number(row.latest_vol ?? 0));
-      const predictVolRounded = latestVol >= 1_000_000
-        ? Math.round(latestVol / 1000) * 1000
-        : latestVol;
-      const volMa10 = Math.max(1, Number(row.vol_ma10 ?? row.vol_ma20 ?? 1));
-      const volMa10Excl = Math.max(1, Number(row.vol_ma10_excl ?? volMa10));
-      const volMa20 = Math.max(1, Number(row.vol_ma20 ?? volMa10));
-      const upVol20d = Number(row.up_vol_20d ?? 0);
-      const totalVol20d = Math.max(1, Number(row.total_vol_20d ?? 1));
-      const tienApDao = Math.min(100, Math.max(0, Math.round((upVol20d / totalVol20d) * 100)));
-
-      const activeBuyRatio = Number.isFinite(Number(row.active_buy_ratio_10d))
-        ? Number(row.active_buy_ratio_10d) * 100
-        : 50;
-      const mfi14 = Number.isFinite(Number(row.mfi_14)) ? Number(row.mfi_14) : activeBuyRatio;
-      const avgBuyforce = Math.min(100, Math.max(1, Math.round(activeBuyRatio * 0.7 + mfi14 * 0.3)));
-
-      const volRatio = latestVol / volMa10;
-      const ruNen = Boolean(row.ru_nen);
-      const testCung = Boolean(row.test_cung);
-      const dongTien = Boolean(row.vol_breakout_10d);
-
-      const ruNenWick = row.ru_nen_wick_pct != null && Number.isFinite(Number(row.ru_nen_wick_pct))
-        ? Math.round(Number(row.ru_nen_wick_pct))
-        : null;
-      const ruNenRn = row.ru_nen_rn != null ? Number(row.ru_nen_rn) : null;
-      const ruNenMeta = ruNen && ruNenWick != null
-        ? `Rút ${ruNenWick}% · T-${Math.max(0, (ruNenRn ?? 1) - 1)}`
-        : null;
-
-      const testCungVolPct = row.test_cung_vol_pct != null && Number.isFinite(Number(row.test_cung_vol_pct))
-        ? Math.round(Number(row.test_cung_vol_pct))
-        : null;
-      const testCungRn = row.test_cung_rn != null ? Number(row.test_cung_rn) : null;
-      const testCungMeta = testCung && testCungVolPct != null
-        ? `${testCungVolPct}% MA · T-${Math.max(0, (testCungRn ?? 1) - 1)}`
-        : null;
-
-      const breakoutMult = row.max_breakout_vol_mult != null && Number.isFinite(Number(row.max_breakout_vol_mult))
-        ? Number(row.max_breakout_vol_mult)
-        : volRatio;
-      const dongTienMeta = dongTien
-        ? `${Math.max(1.1, breakoutMult).toFixed(1)}x · MFI ${Math.round(mfi14)}`
-        : null;
-
-      const ma20 = Number.isFinite(Number(row.ma20)) ? Number(row.ma20) : closeAdj;
-      const rsi14 = Number.isFinite(Number(row.rsi_14)) ? Number(row.rsi_14) : 50;
-      // Chuẩn Lavender: KL mua tối đa = 3.0% MA10 Volume, làm tròn lô 100 CP
-      const maxBuy = Math.max(100, Math.floor((volMa10 * 0.03) / 100) * 100);
-      const maxBuyExcl = Math.max(100, Math.round((volMa10Excl * 0.03) / 100) * 100);
-      // Chuẩn Lavender: % Đột biến KL = round((predict_vol / MA10 - 1) * 100)
-      const average = Math.round(((predictVolRounded - volMa10) / volMa10) * 100);
-      const surgePctExcl = Math.round(((predictVolRounded - volMa10Excl) / volMa10Excl) * 100);
-      const trendUp = predictVolRounded >= volMa10;
-      // Chuẩn Tạo lập đẩy giá (theme_stock_volume_predictions): Giá tăng, MA10_excl >= 500k, Đột biến >= 160%
-      const taoLapSurge = changePct > 0 && volMa10Excl >= 500_000 && surgePctExcl >= 160;
-
-      const signalCount = (ruNen ? 1 : 0) + (testCung ? 1 : 0) + (dongTien ? 1 : 0);
-      const aboveMa20 = closeAdj >= ma20 * 0.99;
-      const moMua = signalCount >= 2 && aboveMa20 && tienApDao >= 45 && avgBuyforce >= 55 && changePct > -2.0;
-
-      const pulseCount = Number(row.pulse_count_20d ?? 0);
-      const freq = `${pulseCount} phiên / 20P`;
-      const swingRange = Number.isFinite(Number(row.swing_range_20d)) ? Number(row.swing_range_20d) : 0;
-      const avgProfit = Number(Math.max(1, swingRange).toFixed(1));
-
-      const vsaScore =
-        (moMua ? 35 : 0) +
-        (ruNen ? 20 : 0) +
-        (testCung ? 20 : 0) +
-        (dongTien ? 22 : 0) +
-        tienApDao * 0.45 +
-        avgBuyforce * 0.35 +
-        Math.min(Math.max(average, -30), 100) * 0.15;
-
-      const bottomScore =
-        (rsi14 <= 42 ? 30 : rsi14 <= 48 ? 15 : 0) +
-        (ruNen ? 25 : 0) +
-        (testCung ? 15 : 0) +
-        avgBuyforce * 0.35 +
-        (changePct > 0 ? 12 : 0);
-
-      return {
-        code: String(row.symbol),
-        symbol: String(row.symbol),
-        name: String(row.name ?? row.symbol),
-        sector: String(row.sector ?? 'OTHER_INDUSTRIALS'),
-        close: closeK,
-        price: priceVnd,
-        changePct,
-        avg_buyforce: avgBuyforce,
-        ru_nen: ruNen,
-        ru_nen_meta: ruNenMeta,
-        test_cung: testCung,
-        test_cung_meta: testCungMeta,
-        dong_tien: dongTien,
-        dong_tien_meta: dongTienMeta,
-        tien_ap_dao: tienApDao,
-        max_buy: maxBuy,
-        max_buy_excl: maxBuyExcl,
-        mo_mua: moMua,
-        predict_vol: latestVol,
-        vol_ma10: Math.round(volMa10),
-        vol_ma10_excl: Math.round(volMa10Excl),
-        vol_ma20: Math.round(volMa20),
-        trend_up: trendUp,
-        average,
-        surge_pct_excl: surgePctExcl,
-        tao_lap_surge: taoLapSurge,
-        freq,
-        avg_profit: avgProfit,
-        rsi: Number(rsi14.toFixed(1)),
-        mfi: Number(mfi14.toFixed(1)),
-        vsa_score: Number(vsaScore.toFixed(1)),
-        bottom_score: Number(bottomScore.toFixed(1)),
-      };
-    });
-
+    const items = rows.map((row) => mapSuperStockRow(row));
     items.sort((a, b) => b.vsa_score - a.vsa_score);
 
     return {
       items,
       total: items.length,
+      buyforceMethod: 'ohlc_bvc_mfi_estimate',
+      indicatorsMissingCount: items.filter((it) => it.indicators_missing).length,
       asOf: rows[0]?.as_of ?? null,
       source: 'postgres',
     };
@@ -834,47 +767,13 @@ async function dbSuperStocks(filterSymbol?: string) {
     : [];
 
   let liveCount = 0;
-  const nowVn = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Ho_Chi_Minh' }));
-  const vnMinutes = nowVn.getHours() * 60 + nowVn.getMinutes();
-  const isTradingHours = vnMinutes >= 9 * 60 && vnMinutes <= 14 * 60 + 45;
-  const elapsedTradingMin = !isTradingHours
-    ? 255
-    : vnMinutes <= 11 * 60 + 30
-      ? Math.max(15, vnMinutes - 9 * 60)
-      : vnMinutes < 13 * 60
-        ? 150
-        : Math.min(255, 150 + (vnMinutes - 13 * 60));
-  const projectionFactor = isTradingHours ? 255 / Math.max(15, elapsedTradingMin) : 1;
+  const projection = computeIntradayProjection();
 
   const mergedItems = basePayload.items.map((it, idx) => {
     const q = quotes[idx];
     if (!hasMarketPrice(q)) return it;
     liveCount += 1;
-    const rawPrice = Number(q.price ?? q.close ?? it.price);
-    const closeK = rawPrice > 500 ? Number((rawPrice / 1000).toFixed(2)) : Number(rawPrice.toFixed(2));
-    const priceVnd = rawPrice < 500 ? Math.round(rawPrice * 1000) : Math.round(rawPrice);
-    const rawChg = q.change_pct ?? q.changePercent;
-    const changePct = rawChg != null && Number.isFinite(Number(rawChg)) ? Number(Number(rawChg).toFixed(2)) : it.changePct;
-    const liveVol = Number(q.volume ?? q.totalVolume ?? 0);
-    const projectedVol = liveVol > 0 ? Math.round(liveVol * projectionFactor) : it.predict_vol;
-    const projectedRounded = projectedVol >= 1_000_000 ? Math.round(projectedVol / 1000) * 1000 : projectedVol;
-    const volMa10 = Math.max(1, it.vol_ma10 ?? it.vol_ma20 ?? 1);
-    const volMa10Excl = Math.max(1, it.vol_ma10_excl ?? volMa10);
-    const average = Math.round(((projectedRounded - volMa10) / volMa10) * 100);
-    const surgePctExcl = Math.round(((projectedRounded - volMa10Excl) / volMa10Excl) * 100);
-    const trendUp = projectedRounded >= volMa10;
-    const taoLapSurge = changePct > 0 && volMa10Excl >= 500_000 && surgePctExcl >= 160;
-    return {
-      ...it,
-      close: closeK,
-      price: priceVnd,
-      changePct,
-      predict_vol: projectedVol,
-      average,
-      surge_pct_excl: surgePctExcl,
-      tao_lap_surge: taoLapSurge,
-      trend_up: trendUp,
-    };
+    return applyLiveQuoteToSuperStock(it, q, projection);
   });
 
   return {
@@ -977,10 +876,10 @@ router.get('/super-stocks', (req, res, next) => {
 });
 
 router.get('/heatmap', (req, res, next) => handle(req, res, next, () =>
-  cached('market:heatmap:api', 60, async () => {
+  cached('market:heatmap:api:v2', 60, async () => {
     const [live, history] = await Promise.all([
       aiEngineService.getHeatmap().catch(() => null),
-      cached('market:heatmap:history', 300, () => dbHeatmap()).catch(() => ({ sectors: [], source: 'postgres', stale: true })),
+      cached('market:heatmap:history:v2', 300, () => dbHeatmap()).catch(() => ({ sectors: [], source: 'postgres', stale: true })),
     ]);
     const historySectors = rowsOf(history, 'sectors') as Payload[];
     if (!rowsOf(live, 'sectors').length) return history;
@@ -1058,7 +957,7 @@ export async function warmMarketCaches(): Promise<void> {
   await Promise.allSettled([
     cached('market:indices', config.cacheTtl.indices, () => dbIndices()),
     cached('market:snapshot:api', config.cacheTtl.snapshot, async () => withRedisQuotes(await dbSnapshot())),
-    cached('market:heatmap:api', 60, () => cached('market:heatmap:history', 300, () => dbHeatmap())),
+    cached('market:heatmap:api:v2', 60, () => cached('market:heatmap:history:v2', 300, () => dbHeatmap())),
     dbSectorStrength(),
     dbSuperStocks(),
   ]);

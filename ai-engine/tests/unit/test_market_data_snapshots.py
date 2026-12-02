@@ -45,6 +45,44 @@ def test_sector_counts_include_symbols_without_valid_prices_or_reference():
     assert by_name["BANKS"]["marketCapCount"] == 0
 
 
+def test_sector_heatmap_requires_95pct_cap_coverage_or_falls_back_to_equal_weight():
+    # Exact PROD failure mode: only SSI has marketCap in FINANCIAL_SERVICES -> must fall back to equal-weight
+    partial = build_sector_heatmap([
+        {"sector": "FINANCIAL_SERVICES", "price": 98, "ref": 100, "marketCap": 58e12},
+        {"sector": "FINANCIAL_SERVICES", "price": 104, "ref": 100, "marketCap": 0},
+        {"sector": "FINANCIAL_SERVICES", "price": 104, "ref": 100},
+    ])
+    fin = partial[0]
+    assert fin["name"] == "FINANCIAL_SERVICES"
+    assert fin["change"] == 2.0  # (-2 + 4 + 4) / 3, NOT -2.0 from SSI alone
+    assert fin["weighting"] == "equal"
+    assert fin["degraded"] is True
+    assert abs(fin["capCoverage"] - round(1 / 3, 4)) < 1e-6
+
+    # 95% boundary: 19/20 capped -> cap-weighted; 18/20 capped -> equal-weighted
+    banks_95 = [
+        {"sector": "BANKS", "price": 101, "ref": 100, "marketCap": 10e12}
+        for _ in range(19)
+    ] + [{"sector": "BANKS", "price": 121, "ref": 100, "marketCap": 0}]
+    utils_90 = [
+        {"sector": "UTILITIES", "price": 101, "ref": 100, "marketCap": 10e12}
+        for _ in range(18)
+    ] + [
+        {"sector": "UTILITIES", "price": 121, "ref": 100, "marketCap": 0}
+        for _ in range(2)
+    ]
+    boundary = {s["name"]: s for s in build_sector_heatmap(banks_95 + utils_90)}
+    assert boundary["BANKS"]["weighting"] == "cap"
+    assert boundary["BANKS"]["degraded"] is False
+    assert boundary["BANKS"]["capCoverage"] == 0.95
+    assert boundary["BANKS"]["change"] == 1.0
+
+    assert boundary["UTILITIES"]["weighting"] == "equal"
+    assert boundary["UTILITIES"]["degraded"] is True
+    assert boundary["UTILITIES"]["capCoverage"] == 0.9
+    assert boundary["UTILITIES"]["change"] == 3.0
+
+
 def test_security_bands_survive_restart_and_update_an_existing_snapshot(monkeypatch):
     now = datetime.now(stream_hub.TZ_VN)
     security = {"symbol": "FPT", "ceiling": 69500, "floor": 56900, "prevClose": 63200, "lastUpdate": now.isoformat()}
