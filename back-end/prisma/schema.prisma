@@ -418,6 +418,28 @@ model instrument_master {
   updated_at         DateTime? @default(now()) @db.Timestamptz(6)
 }
 
+model instrument_shares_history {
+  symbol             String
+  effective_date     DateTime @db.Date
+  shares_outstanding Decimal  @db.Decimal
+  source             String   @default("vietcap_iq")
+  updated_at         DateTime @default(now()) @db.Timestamptz(6)
+
+  @@id([symbol, effective_date])
+  @@index([symbol, effective_date(sort: Desc)], map: "idx_instrument_shares_history_sym_date")
+}
+
+model stock_themes {
+  symbol         String   @id
+  theme_code     String
+  theme_label_vi String
+  icb_code_lv4   String?
+  source         String   @default("vietcap_iq_icb4")
+  updated_at     DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([theme_code], map: "idx_stock_themes_code")
+}
+
 model job_states {
   job_name     String    @id
   status       String    @default("pending")

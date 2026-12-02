@@ -309,6 +309,14 @@ class DnseStreamHub:
                     del self._requested_ohlc[resolution]
             self._refresh_symbols_locked()
 
+    @staticmethod
+    def _positive_float(value: Any) -> float:
+        try:
+            parsed = float(value)
+        except (TypeError, ValueError):
+            return 0.0
+        return parsed if math.isfinite(parsed) and parsed > 0 else 0.0
+
     def set_market_universe(self, stocks: List[Dict[str, Any]]) -> None:
         """Subscribe the database stock universe to trade ticks for market-wide data."""
         stocks = [stock for stock in stocks if str(stock.get("exchange") or "").upper() == "HOSE"]
@@ -322,7 +330,8 @@ class DnseStreamHub:
                     "exchange": str(stock.get("exchange") or ""),
                     "industry": str(stock.get("industry") or ""),
                     "sector": str(stock.get("sector") or stock.get("industry") or "Khác"),
-                    "marketCap": float(stock.get("market_cap") or 0),
+                    "marketCap": self._positive_float(stock.get("market_cap")),
+                    "sharesOutstanding": self._positive_float(stock.get("shares_outstanding")),
                     "refPrice": to_vnd_price(stock.get("ref_price")),
                     "ceiling": to_vnd_price(stock.get("ceiling")),
                     "floor": to_vnd_price(stock.get("floor")),
@@ -339,9 +348,13 @@ class DnseStreamHub:
                 reference_price = reference_price if reference_price > 0 else None
                 price = close_price * 1000
                 change_pct = ((price - reference_price) / reference_price * 100) if reference_price else None
+                meta = self._stock_metadata[symbol]
+                shares = meta["sharesOutstanding"]
+                market_cap = round(shares * price) if (shares > 0 and price > 0) else meta["marketCap"]
                 self._market_baseline[symbol] = {
-                    **self._stock_metadata[symbol],
+                    **meta,
                     "symbol": symbol,
+                    "marketCap": market_cap,
                     "price": price,
                     "ref": reference_price,
                     "ceiling": to_vnd_price(stock.get("ceiling")),
@@ -451,9 +464,11 @@ class DnseStreamHub:
                 with conn.cursor() as cur:
                     cur.execute("""
                         SELECT s.symbol, s.name, s.exchange, s.industry, s.sector, s.market_cap,
+                               im.shares_outstanding,
                                s.ref_price, s.ceiling, s.floor, latest.open, latest.close,
                                daily.volume_total
                         FROM stocks s
+                        LEFT JOIN instrument_master im ON im.symbol = s.symbol
                         LEFT JOIN LATERAL (
                             SELECT open, close, date
                             FROM market_data_daily_calculation
@@ -549,7 +564,8 @@ class DnseStreamHub:
             with self._lock:
                 if sym in self._universe_symbols:
                     raw_price = data.get("price")
-                    raw_reference = self._stock_metadata.get(sym, {}).get("refPrice")
+                    meta = self._stock_metadata.get(sym, {})
+                    raw_reference = meta.get("refPrice")
                     try:
                         price = float(raw_price)
                         reference = float(raw_reference)
@@ -559,9 +575,16 @@ class DnseStreamHub:
                     price = price if math.isfinite(price) and price > 0 else None
                     change = price - reference if price is not None and reference is not None else None
                     change_pct = change / reference * 100 if change is not None and reference is not None else None
+                    shares = self._positive_float(meta.get("sharesOutstanding"))
+                    replayed_mcap = (
+                        round(shares * price)
+                        if (shares > 0 and price is not None)
+                        else self._positive_float(data.get("marketCap")) or self._positive_float(meta.get("marketCap"))
+                    )
                     self._quotes[sym] = {
                         **data,
                         "price": price,
+                        "marketCap": replayed_mcap,
                         "change": change,
                         "changePercent": change_pct,
                         "change_pct": change_pct,
@@ -591,12 +614,16 @@ class DnseStreamHub:
             reference_status = "inconsistent"
         change = price - prev_close if prev_close else None
         pct = change / prev_close * 100 if prev_close else None
+        shares = self._positive_float(metadata.get("sharesOutstanding"))
+        fallback_mcap = self._positive_float(metadata.get("marketCap"))
+        market_cap = round(shares * price) if (shares > 0 and price > 0) else fallback_mcap
         return {
             "symbol": sym,
             "name": metadata.get("name", sym),
             "exchange": metadata.get("exchange", ""),
             "industry": metadata.get("industry", ""),
             "sector": metadata.get("sector", "Khác"),
+            "marketCap": market_cap,
             "price": price,
             "change": change,
             "changePercent": pct,

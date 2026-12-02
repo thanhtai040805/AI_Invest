@@ -652,6 +652,36 @@ def run_daily_backfill(
         cached_symbols = refresh_latest_quote_cache()
         print(f"[DailyBackfill] Refreshed {cached_symbols} persistent Redis EOD quote snapshots")
 
+    prev_session_rows = 0
+    try:
+        conn = get_db_conn()
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                """
+                WITH prev_day AS (
+                    SELECT MAX(m.date) AS dt
+                    FROM market_data_daily m
+                    JOIN stocks s ON s.symbol = m.ticker AND s.exchange IN ('HOSE', 'HSX')
+                    WHERE m.date < %s
+                      AND m.close_unadj > 0
+                )
+                SELECT COUNT(DISTINCT m.ticker)
+                FROM market_data_daily m
+                JOIN prev_day p ON m.date = p.dt
+                JOIN stocks s ON s.symbol = m.ticker AND s.exchange IN ('HOSE', 'HSX')
+                WHERE m.close_unadj > 0
+                """,
+                (expected_date,),
+            )
+            row = cur.fetchone()
+            prev_session_rows = int(row[0] or 0) if row else 0
+        finally:
+            cur.close()
+            conn.close()
+    except Exception as e_prev:
+        print(f"  [DailyBackfill] Warning: Could not determine prev_session_rows: {e_prev}")
+
     print(
         f"[DailyBackfill] DONE: {count} symbols, {total_rows} rows, "
         f"{len(adjusted_symbols)} adj-resynced ({total_adjusted_rows} rows) in {duration:.0f}s"
@@ -660,6 +690,7 @@ def run_daily_backfill(
         "total_symbols": count,
         "total_rows": total_rows,
         "target_rows": target_rows,
+        "prev_session_rows": prev_session_rows,
         "adjusted_symbols": adjusted_symbols,
         "adjusted_rows": total_adjusted_rows,
         "duration_seconds": duration,

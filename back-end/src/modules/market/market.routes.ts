@@ -238,7 +238,7 @@ async function dbHeatmap() {
              COALESCE(s.sector, 'Khác') AS sector,
              CASE WHEN d.close_unadj > 0 AND d.close_adj <> 0 THEN d.close_unadj END AS close,
              CASE WHEN d.close_unadj > 0 AND d.close_adj <> 0
-               THEN d.market_cap * d.close_unadj / NULLIF(d.close_adj, 0) END AS market_cap,
+               THEN d.market_cap END AS market_cap,
              s.floor,
              s.ceiling,
              LAG(CASE WHEN d.close_unadj > 0 AND d.close_adj <> 0 THEN d.close_unadj END)
