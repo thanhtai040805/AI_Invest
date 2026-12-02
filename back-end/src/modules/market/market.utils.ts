@@ -2,12 +2,14 @@ import { hasMarketPrice } from '../../services/marketQuote.service';
 
 export const CAP_WEIGHT_MIN_COVERAGE = 0.95;
 
-// Matches ai-engine/app/infrastructure/vendors/vn/calendar.py VN_HOLIDAYS (lunar Tet & Hung Kings)
+// HOSE non-trading weekdays beyond the fixed set below. 2024-2026 entries are verified against
+// weekdays with no VCB bar in PROD market_data_daily; 2027 entries are provisional (lunar Tet/Hung Kings).
+// Callers must still require a same-session fresh quote, so a missing entry cannot inflate projections.
 const VN_LUNAR_HOLIDAYS = new Set<string>([
-  '2024-02-08', '2024-02-09', '2024-02-10', '2024-02-11', '2024-02-12', '2024-02-13', '2024-02-14', '2024-04-18',
-  '2025-01-27', '2025-01-28', '2025-01-29', '2025-01-30', '2025-01-31', '2025-02-01', '2025-02-02', '2025-04-07', '2025-09-01',
-  '2026-02-16', '2026-02-17', '2026-02-18', '2026-02-19', '2026-02-20', '2026-04-26',
-  '2027-02-05', '2027-02-06', '2027-02-07', '2027-02-08', '2027-02-09', '2027-02-10', '2027-04-16',
+  '2024-02-08', '2024-02-09', '2024-02-12', '2024-02-13', '2024-02-14', '2024-04-18', '2024-09-03',
+  '2025-01-27', '2025-01-28', '2025-01-29', '2025-01-30', '2025-01-31', '2025-04-07', '2025-05-02', '2025-09-01',
+  '2026-01-02', '2026-02-16', '2026-02-17', '2026-02-18', '2026-02-19', '2026-02-20', '2026-04-27', '2026-08-31', '2026-09-01',
+  '2027-02-04', '2027-02-05', '2027-02-08', '2027-02-09', '2027-02-10', '2027-04-16',
 ]);
 
 // Fixed annual HOSE public holidays (MM-DD)

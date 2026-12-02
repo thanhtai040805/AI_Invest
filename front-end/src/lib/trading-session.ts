@@ -1,9 +1,10 @@
-// Vietnam HOSE trading calendar & intraday session helpers (mirrors back-end/src/modules/market/market.utils.ts)
+// Vietnam HOSE trading calendar & intraday session helpers (mirrors back-end/src/modules/market/market.utils.ts).
+// 2024-2026 entries verified against weekdays with no VCB bar in PROD; 2027 entries are provisional.
 const VN_LUNAR_HOLIDAYS = new Set<string>([
-  "2024-02-08", "2024-02-09", "2024-02-10", "2024-02-11", "2024-02-12", "2024-02-13", "2024-02-14", "2024-04-18",
-  "2025-01-27", "2025-01-28", "2025-01-29", "2025-01-30", "2025-01-31", "2025-02-01", "2025-02-02", "2025-04-07", "2025-09-01",
-  "2026-02-16", "2026-02-17", "2026-02-18", "2026-02-19", "2026-02-20", "2026-04-26",
-  "2027-02-05", "2027-02-06", "2027-02-07", "2027-02-08", "2027-02-09", "2027-02-10", "2027-04-16",
+  "2024-02-08", "2024-02-09", "2024-02-12", "2024-02-13", "2024-02-14", "2024-04-18", "2024-09-03",
+  "2025-01-27", "2025-01-28", "2025-01-29", "2025-01-30", "2025-01-31", "2025-04-07", "2025-05-02", "2025-09-01",
+  "2026-01-02", "2026-02-16", "2026-02-17", "2026-02-18", "2026-02-19", "2026-02-20", "2026-04-27", "2026-08-31", "2026-09-01",
+  "2027-02-04", "2027-02-05", "2027-02-08", "2027-02-09", "2027-02-10", "2027-04-16",
 ])
 
 const VN_FIXED_HOLIDAYS = new Set<string>(["01-01", "04-30", "05-01", "09-02"])
@@ -84,6 +85,8 @@ export function formatVnDateIso(input?: string | number | Date | null): string |
 export interface TradingSessionState {
   isTradingDay: boolean
   isTradingSession: boolean
+  /** Trading day and the ATO match (09:15 ICT) has happened, so today's prices/changes exist. */
+  sessionStarted: boolean
   elapsedTradingMin: number
   projectionFactor: number
   vnDateStr: string
@@ -95,6 +98,7 @@ export function computeTradingSession(now = new Date()): TradingSessionState {
   const tradingDay = isVnTradingDay(now)
   const vnMin = parts.minutesOfDay
   const isTradingSession = tradingDay && vnMin >= 9 * 60 && vnMin <= 14 * 60 + 45
+  const sessionStarted = tradingDay && vnMin >= 9 * 60 + 15
   const elapsedTradingMin = !isTradingSession
     ? 255
     : vnMin <= 11 * 60 + 30
@@ -118,9 +122,30 @@ export function computeTradingSession(now = new Date()): TradingSessionState {
   return {
     isTradingDay: tradingDay,
     isTradingSession,
+    sessionStarted,
     elapsedTradingMin,
     projectionFactor,
     vnDateStr: parts.dateStr,
     countdown15m,
   }
+}
+
+export interface LiveTickLike {
+  source?: string | null
+  stale?: boolean | null
+  receivedAt?: number | string | null
+  lastUpdate?: string | null
+}
+
+/** A websocket tick is usable for intraday projection only if it is live DNSE data from today's session. */
+export function isFreshSessionTick(tick: LiveTickLike | null | undefined, session: TradingSessionState): boolean {
+  if (!tick || !session.isTradingSession) return false
+  if (tick.stale === true || tick.source !== "dnse-ws") return false
+  return formatVnDateIso(tick.receivedAt ?? tick.lastUpdate ?? null) === session.vnDateStr
+}
+
+/** Live overlays may only touch today's session once the ATO match has produced today's prices. */
+export function resolveLiveSessionDate(liveDate: string | null, session: TradingSessionState): string | null {
+  if (!liveDate || !session.sessionStarted) return null
+  return liveDate === session.vnDateStr ? liveDate : null
 }

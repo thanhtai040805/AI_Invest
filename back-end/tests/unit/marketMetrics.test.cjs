@@ -146,6 +146,12 @@ test('computeIntradayProjection never projects on weekends, VN holidays, or outs
   assert.equal(tet.isTradingSession, false);
   assert.equal(tet.projectionFactor, 1);
 
+  // Observed PROD closures missing from the original list
+  for (const day of ['2026-01-02', '2026-04-27', '2026-08-31', '2026-09-01', '2025-05-02']) {
+    assert.equal(computeIntradayProjection(new Date(`${day}T03:00:00Z`)).isTradingSession, false, day);
+  }
+  assert.equal(computeIntradayProjection(new Date('2026-04-28T03:00:00Z')).isTradingSession, true);
+
   // Regular trading Wednesday 2026-12-02 10:00 ICT (60 min elapsed)
   const wedMorning = computeIntradayProjection(new Date('2026-12-02T03:00:00Z'));
   assert.equal(wedMorning.isTradingSession, true);

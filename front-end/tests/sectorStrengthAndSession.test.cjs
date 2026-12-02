@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { computeSectorStrengthSeries } = require('../src/lib/sector-strength.ts');
-const { computeTradingSession, formatVnDateIso } = require('../src/lib/trading-session.ts');
+const { computeTradingSession, formatVnDateIso, isFreshSessionTick, resolveLiveSessionDate, isVnTradingDay } = require('../src/lib/trading-session.ts');
 
 test('computeSectorStrengthSeries slices N+1 dates to compound exactly N daily returns (no off-by-one)', () => {
   // 25 dates: day 0..24, each with +1% sector return and 0% VN-Index return
@@ -112,3 +112,44 @@ test('computeTradingSession disables projection and 15m countdown on weekends an
   assert.equal(wed.countdown15m, '09:30');
   assert.equal(formatVnDateIso('2026-12-02T17:30:00Z'), '2026-12-03');
 });
+
+test('resolveLiveSessionDate blocks pre-ATO sec_def heatmaps from appending a duplicate session', () => {
+  // 08:00 ICT sec_def flush: heatmap is "live" but still carries yesterday's changePercent
+  const preOpen = computeTradingSession(new Date('2026-12-02T01:00:00Z'))
+  assert.equal(preOpen.sessionStarted, false)
+  assert.equal(resolveLiveSessionDate('2026-12-02', preOpen), null)
+
+  // 09:10 ICT (ATO not matched yet) still blocked
+  const ato = computeTradingSession(new Date('2026-12-02T02:10:00Z'))
+  assert.equal(resolveLiveSessionDate('2026-12-02', ato), null)
+
+  // 09:20 ICT -> allowed for today only
+  const morning = computeTradingSession(new Date('2026-12-02T02:20:00Z'))
+  assert.equal(morning.sessionStarted, true)
+  assert.equal(resolveLiveSessionDate('2026-12-02', morning), '2026-12-02')
+  assert.equal(resolveLiveSessionDate('2026-12-01', morning), null)
+
+  // Saturday heatmap must never append
+  const sat = computeTradingSession(new Date('2026-12-05T03:00:00Z'))
+  assert.equal(resolveLiveSessionDate('2026-12-05', sat), null)
+})
+
+test('isFreshSessionTick only accepts same-session DNSE ticks (no dependency on tape isLive)', () => {
+  const wed = computeTradingSession(new Date('2026-12-02T03:00:00Z'))
+  assert.equal(isFreshSessionTick({ source: 'dnse-ws', stale: false, receivedAt: Date.parse('2026-12-02T02:59:55Z') / 1000 }, wed), true)
+  assert.equal(isFreshSessionTick({ source: 'dnse-ws', stale: false, lastUpdate: '2026-12-02T09:59:00+07:00' }, wed), true)
+  // Friday tick still cached on Monday morning
+  const mon = computeTradingSession(new Date('2026-12-07T02:30:00Z'))
+  assert.equal(isFreshSessionTick({ source: 'dnse-ws', stale: false, receivedAt: Date.parse('2026-12-04T07:45:00Z') / 1000 }, mon), false)
+  assert.equal(isFreshSessionTick({ source: 'postgres-eod', stale: true, lastUpdate: '2026-12-02T15:00:00+07:00' }, wed), false)
+  assert.equal(isFreshSessionTick(null, wed), false)
+})
+
+test('isVnTradingDay matches PROD non-trading weekdays observed in 2025-2026', () => {
+  for (const day of ['2026-01-02', '2026-04-27', '2026-08-31', '2026-09-01', '2026-09-02', '2025-05-02', '2025-09-01']) {
+    assert.equal(isVnTradingDay(new Date(`${day}T03:00:00Z`)), false, day)
+  }
+  for (const day of ['2026-04-28', '2026-09-03', '2026-02-23']) {
+    assert.equal(isVnTradingDay(new Date(`${day}T03:00:00Z`)), true, day)
+  }
+})

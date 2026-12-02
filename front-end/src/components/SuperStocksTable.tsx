@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react"
 import { Button, CustomSelect, Panel, Pill, Tabs, type SelectOption } from "@/components/ui"
 import { Link } from "@/lib/router"
 import { formatSectorName } from "@/lib/sector-weights"
-import { computeTradingSession } from "@/lib/trading-session"
+import { computeTradingSession, isFreshSessionTick } from "@/lib/trading-session"
 import { useRealtimeMarket } from "@/lib/use-realtime"
 import type { ApiMarketStock } from "@/types"
 
@@ -449,12 +449,7 @@ export function SuperStocksTable({
           ? Number(Number(rawChg).toFixed(2))
           : item.changePct
       const rawVol = Number(live.volume ?? 0)
-      const isFreshLiveTick =
-        session.isTradingSession &&
-        wsLive &&
-        live.stale !== true &&
-        !String(live.source ?? "").startsWith("postgres")
-      const effectiveFactor = isFreshLiveTick ? session.projectionFactor : 1
+      const effectiveFactor = isFreshSessionTick(live, session) ? session.projectionFactor : 1
       const predictVol =
         rawVol > 0 ? Math.round(rawVol * effectiveFactor) : item.predict_vol
       const volMa10 = Math.max(1, item.vol_ma10 ?? item.vol_ma20 ?? 1)
@@ -473,7 +468,7 @@ export function SuperStocksTable({
         trend_up: predRounded >= volMa10,
       }
     })
-  }, [data, liveStocks, wsSnapshot?.stocks, wsLive])
+  }, [data, liveStocks, wsSnapshot?.stocks])
 
   const allVolumeSurges = useMemo(
     () =>

@@ -5,7 +5,7 @@ import { Panel, PercentChange } from "@/components/ui"
 import { Link } from "@/lib/router"
 import { SECTOR_COLOR_PALETTE, formatSectorName } from "@/lib/sector-weights"
 import { computeSectorStrengthSeries } from "@/lib/sector-strength"
-import { formatVnDateIso } from "@/lib/trading-session"
+import { formatVnDateIso, computeTradingSession, resolveLiveSessionDate } from "@/lib/trading-session"
 import { useRealtimeMarket } from "@/lib/use-realtime"
 
 export interface TopSectorStock {
@@ -113,7 +113,10 @@ export function SectorStrengthChart({
     const colorBySector = new Map(
       rawSectors.map((item, idx) => [item.sector, SECTOR_COLOR_PALETTE[idx % SECTOR_COLOR_PALETTE.length]]),
     )
-    const liveDate = formatVnDateIso(liveHeatmapTs ?? liveIndicesTs)
+    const liveDate = resolveLiveSessionDate(
+      formatVnDateIso(liveHeatmapTs ?? liveIndicesTs),
+      computeTradingSession(),
+    )
     const isRealtimeActive = Boolean((heatmapLive || indicesLive) && liveDate)
 
     const result = computeSectorStrengthSeries({
