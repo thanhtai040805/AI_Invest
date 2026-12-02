@@ -45,6 +45,7 @@ from app.infrastructure.external_api.dnse.models import (
     validate_payload,
 )
 from app.infrastructure.external_api.sector_heatmap import build_sector_heatmap
+from app.domain.services.quant.order_flow import OrderFlowAccumulator, classify_order_flow_side
 
 DNSE_CONNECTION_LIMIT = 10
 RESERVED_DNSE_CONNECTIONS = 2
@@ -97,6 +98,8 @@ class DnseStreamHub:
         self._total_trades_received = 0
         self._last_message_at: Optional[float] = None
         self._validation_rejects = 0
+        self._order_flow = OrderFlowAccumulator()
+        self._last_order_flow_flush_at: float = 0.0
 
     @property
     def mode(self) -> str:
@@ -399,6 +402,18 @@ class DnseStreamHub:
                 kept = set((requested_first + others)[:quote_budget])
                 quote_overflow = desired["quotes"] - kept
                 desired["quotes"] = kept
+
+            # Use remaining upstream stream capacity for `trade_extra` (active buy/sell order flow),
+            # prioritized by requested symbols and largest market cap so liquid stocks are always covered.
+            used_streams = INDEX_STREAMS + sum(len(symbols) for symbols in desired.values())
+            extra_budget = max(0, MAX_UPSTREAM_CONNECTIONS * DNSE_STREAM_LIMIT - used_streams)
+            if extra_budget > 0 and self._universe_symbols:
+                req = sorted(self._universe_symbols & set(self._requested_symbols))
+                rem = sorted(
+                    self._universe_symbols - set(req),
+                    key=lambda s: (-float(self._stock_metadata.get(s, {}).get("marketCap") or 0), s),
+                )
+                desired["trade_extra"] = set((req + rem)[:extra_budget])
 
         previous = self._connection_subscriptions
         shards = [{kind: set() for kind in desired} for _ in range(max(1, len(previous)))]
@@ -917,15 +932,28 @@ class DnseStreamHub:
     def _on_trade_extra(self, data: Any) -> None:
         self._last_message_at = time.time()
         self._health_tracker.record_message("trade_extra")
-        sym = str(getattr(data, "symbol", "").upper())
+        sym = str(getattr(data, "symbol", "") or "").upper()
         if not sym:
             return
+        price_vnd = to_vnd_price(getattr(data, "price", 0))
+        qty = int(getattr(data, "quantity", None) or getattr(data, "volume", 0) or 0)
+        raw_side = getattr(data, "side", None)
+        if raw_side is None:
+            raw_side = getattr(data, "match_type", "")
+        side_label = classify_order_flow_side(raw_side)
+        raw_time = getattr(data, "time", None)
+        try:
+            trade_date = datetime.fromisoformat(str(raw_time)[:10]).date() if raw_time else datetime.now(TZ_VN).date()
+        except ValueError:
+            trade_date = datetime.now(TZ_VN).date()
+
         payload = {
             "symbol": sym,
-            "price": to_vnd_price(getattr(data, "price", 0)),
-            "volume": int(getattr(data, "volume", 0) or 0),
+            "price": price_vnd,
+            "volume": qty,
             "orderId": getattr(data, "order_id", "") or "",
-            "matchType": getattr(data, "match_type", "") or "",
+            "matchType": side_label.upper() if side_label != "unknown" else str(raw_side or ""),
+            "side": side_label,
             "receivedAt": getattr(data, "receivedAt", None),
             "lastUpdate": datetime.now(timezone.utc).isoformat(),
         }
@@ -933,9 +961,20 @@ class DnseStreamHub:
         if validated is None:
             self._validation_rejects += 1
             return
+        self._order_flow.record(sym, qty, price_vnd, raw_side, trade_date)
         set_cache(f"stock:{sym}:trade_extra", payload, 2)
         push_to_list(f"trade_extra:{sym}", payload, max_len=100, ttl=300)
         publish_json(f"trade_extra:{sym}", payload)
+
+    def _maybe_flush_order_flow(self, force: bool = False) -> None:
+        now = time.time()
+        if not force and (now - self._last_order_flow_flush_at) < 60.0:
+            return
+        self._last_order_flow_flush_at = now
+        try:
+            self._order_flow.flush_to_db()
+        except Exception as exc:
+            print(f"[DNSE Stream] Order-flow DB flush warning: {exc}")
 
     def _on_trade(self, data: Any) -> None:
         self._last_message_at = time.time()
@@ -1049,6 +1088,8 @@ class DnseStreamHub:
             board = self._settings.board_id
             if kind == "trades":
                 return f"tick.{board}.{encoding}"
+            if kind == "trade_extra":
+                return f"tick_extra.{board}.{encoding}"
             if kind == "quotes":
                 return f"top_price.{board}.{encoding}"
             if kind == "foreign":
@@ -1112,6 +1153,7 @@ class DnseStreamHub:
                         for event, kind, handler in (
                             ("quote", "quotes", self._on_quote),
                             ("trade", "trades", self._on_trade),
+                            ("trade_extra", "trade_extra", self._on_trade_extra),
                             ("foreign", "foreign", self._on_foreign_trading),
                             ("security_definition", "sec_def", self._on_sec_def),
                             ("ohlc", "ohlc", self._on_ohlc),
@@ -1163,6 +1205,8 @@ class DnseStreamHub:
                             ordered = sorted(added)
                             if kind == "trades":
                                 await client.subscribe_trades(ordered, encoding=self._settings.encoding, board_id=self._settings.board_id)
+                            elif kind == "trade_extra":
+                                await client.subscribe_trade_extra(ordered, encoding=self._settings.encoding, board_id=self._settings.board_id)
                             elif kind == "quotes":
                                 await client.subscribe_quotes(ordered, encoding=self._settings.encoding, board_id=self._settings.board_id)
                             elif kind == "foreign":
@@ -1187,8 +1231,10 @@ class DnseStreamHub:
                                 for symbol in symbols:
                                     self._sent_assignments.setdefault(symbol, {})[kind] = connection
 
+                    self._maybe_flush_order_flow(force=False)
                     await asyncio.sleep(1)
             finally:
+                self._maybe_flush_order_flow(force=True)
                 self._connected = False
                 with self._lock:
                     self._sent_subscriptions = []

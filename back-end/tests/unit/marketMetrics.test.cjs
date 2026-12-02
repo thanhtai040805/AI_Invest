@@ -256,3 +256,59 @@ test('aggregateSectorDailyStats enforces 95% cap coverage gate and flags degrade
   assert.equal(belowGate.degraded, true);
   assert.equal(belowGate.avgRet, 3.5);
 });
+
+test('mapSuperStockRow enforces P3 VSA v2 OOS gate and P4 42-session buyforce maturity', () => {
+  const immature = mapSuperStockRow({
+    symbol: 'TCB',
+    latest_close: 21.2,
+    latest_close_adj: 21.2,
+    latest_change_pct: 1.5,
+    latest_vol: 10_000_000,
+    vol_ma10: 8_000_000,
+    vol_ma20: 8_000_000,
+    rsi_14: 58,
+    mfi_14: 62,
+    ma20: 20.5,
+    vsa_v2_present: true,
+    vsa_v2_ru_nen: true,
+    vsa_v2_test_cung: false,
+    vsa_v2_dong_tien: true,
+    vsa_v2_mo_mua: true,
+    vsa_v2_score: 70,
+    vsa_v2_signal_tier: 'descriptive',
+    order_flow_sessions: 41,
+    order_flow_buy_vol: 180_000_000,
+    order_flow_sell_vol: 100_000_000,
+  });
+  assert.equal(immature.vsa_version, 'v2');
+  assert.equal(immature.signal_tier, 'descriptive');
+  assert.equal(immature.mo_mua, false);
+  assert.equal(immature.bottom_score, null);
+  assert.equal(immature.buyforce_method, 'ohlc_bvc_mfi_estimate');
+  assert.equal(immature.order_flow_sessions, 41);
+
+  const mature = mapSuperStockRow({
+    symbol: 'TCB',
+    latest_close: 21.2,
+    latest_close_adj: 21.2,
+    latest_change_pct: 1.5,
+    latest_vol: 10_000_000,
+    vol_ma10: 8_000_000,
+    vol_ma20: 8_000_000,
+    rsi_14: 58,
+    mfi_14: 62,
+    ma20: 20.5,
+    vsa_v2_present: true,
+    vsa_v2_ru_nen: false,
+    vsa_v2_test_cung: false,
+    vsa_v2_dong_tien: true,
+    vsa_v2_mo_mua: false,
+    vsa_v2_score: 40,
+    vsa_v2_signal_tier: 'descriptive',
+    order_flow_sessions: 42,
+    order_flow_buy_vol: 180_000_000,
+    order_flow_sell_vol: 100_000_000,
+  });
+  assert.equal(mature.buyforce_method, 'order_flow_42d');
+  assert.equal(mature.avg_buyforce, 180);
+});

@@ -172,7 +172,11 @@ export interface SuperStockMappedItem {
   price: number;
   changePct: number;
   avg_buyforce: number;
-  buyforce_method: 'ohlc_bvc_mfi_estimate';
+  buyforce_method: 'order_flow_42d' | 'ohlc_bvc_mfi_estimate';
+  order_flow_sessions: number;
+  order_flow_required_sessions: number;
+  vsa_version: 'v2' | 'legacy_fallback';
+  signal_tier: 'validated' | 'descriptive';
   ru_nen: boolean;
   ru_nen_meta: string | null;
   test_cung: boolean;
@@ -197,8 +201,11 @@ export interface SuperStockMappedItem {
   rsi: number | null;
   mfi: number | null;
   vsa_score: number;
-  bottom_score: number;
+  bottom_score: number | null;
 }
+
+export const ORDER_FLOW_MIN_SESSIONS = 42;
+export const ORDER_FLOW_MAX_BUYFORCE = 500;
 
 export function mapSuperStockRow(row: Record<string, unknown>): SuperStockMappedItem {
   const rawClose = parseFiniteNumber(row.latest_close) ?? 0;
@@ -234,31 +241,43 @@ export function mapSuperStockRow(row: Record<string, unknown>): SuperStockMapped
       : mfi14 !== null
         ? mfi14
         : 50;
-  const avgBuyforce = Math.min(100, Math.max(1, Math.round(blendedBuyforce)));
+  const ohlcBuyforce = Math.min(100, Math.max(1, Math.round(blendedBuyforce)));
 
+  const orderFlowSessions = Math.max(0, Math.round(parseFiniteNumber(row.order_flow_sessions) ?? 0));
+  const orderFlowBuyVol = parseFiniteNumber(row.order_flow_buy_vol) ?? 0;
+  const orderFlowSellVol = parseFiniteNumber(row.order_flow_sell_vol) ?? 0;
+  const orderFlowMature = orderFlowSessions >= ORDER_FLOW_MIN_SESSIONS && orderFlowSellVol > 0;
+  const buyforceMethod: 'order_flow_42d' | 'ohlc_bvc_mfi_estimate' = orderFlowMature
+    ? 'order_flow_42d'
+    : 'ohlc_bvc_mfi_estimate';
+  const avgBuyforce = orderFlowMature
+    ? Math.min(ORDER_FLOW_MAX_BUYFORCE, Math.max(1, Math.round((orderFlowBuyVol / orderFlowSellVol) * 100)))
+    : ohlcBuyforce;
+
+  const hasVsaV2 = Boolean(row.vsa_v2_present);
   const volRatio = latestVol / volMa10;
-  const ruNen = Boolean(row.ru_nen);
-  const testCung = Boolean(row.test_cung);
-  const dongTien = Boolean(row.vol_breakout_10d);
+  const ruNen = hasVsaV2 ? Boolean(row.vsa_v2_ru_nen) : Boolean(row.ru_nen);
+  const testCung = hasVsaV2 ? Boolean(row.vsa_v2_test_cung) : Boolean(row.test_cung);
+  const dongTien = hasVsaV2 ? Boolean(row.vsa_v2_dong_tien) : Boolean(row.vol_breakout_10d);
 
   const ruNenWickRaw = parseFiniteNumber(row.ru_nen_wick_pct);
   const ruNenWick = ruNenWickRaw !== null ? Math.round(ruNenWickRaw) : null;
   const ruNenRn = parseFiniteNumber(row.ru_nen_rn);
-  const ruNenMeta = ruNen && ruNenWick !== null
-    ? `Rút ${ruNenWick}% · T-${Math.max(0, (ruNenRn ?? 1) - 1)}`
-    : null;
+  const ruNenMeta = hasVsaV2
+    ? (ruNen ? 'Spring nền ≥20P (VSA v2)' : null)
+    : (ruNen && ruNenWick !== null ? `Rút ${ruNenWick}% · T-${Math.max(0, (ruNenRn ?? 1) - 1)}` : null);
 
   const testCungVolRaw = parseFiniteNumber(row.test_cung_vol_pct);
   const testCungVolPct = testCungVolRaw !== null ? Math.round(testCungVolRaw) : null;
   const testCungRn = parseFiniteNumber(row.test_cung_rn);
-  const testCungMeta = testCung && testCungVolPct !== null
-    ? `${testCungVolPct}% MA · T-${Math.max(0, (testCungRn ?? 1) - 1)}`
-    : null;
+  const testCungMeta = hasVsaV2
+    ? (testCung ? 'Cạn cung sau bối cảnh (VSA v2)' : null)
+    : (testCung && testCungVolPct !== null ? `${testCungVolPct}% MA · T-${Math.max(0, (testCungRn ?? 1) - 1)}` : null);
 
   const breakoutMult = parseFiniteNumber(row.max_breakout_vol_mult) ?? volRatio;
-  const dongTienMeta = dongTien
-    ? `${Math.max(1.1, breakoutMult).toFixed(1)}x · MFI ${mfi14 !== null ? Math.round(mfi14) : '—'}`
-    : null;
+  const dongTienMeta = hasVsaV2
+    ? (dongTien ? 'Pocket Pivot > MA50 (VSA v2)' : null)
+    : (dongTien ? `${Math.max(1.1, breakoutMult).toFixed(1)}x · MFI ${mfi14 !== null ? Math.round(mfi14) : '—'}` : null);
 
   const maxBuy = Math.max(100, Math.floor((volMa10 * 0.03) / 100) * 100);
   const maxBuyExcl = Math.max(100, Math.round((volMa10Excl * 0.03) / 100) * 100);
@@ -269,30 +288,40 @@ export function mapSuperStockRow(row: Record<string, unknown>): SuperStockMapped
 
   const signalCount = (ruNen ? 1 : 0) + (testCung ? 1 : 0) + (dongTien ? 1 : 0);
   const aboveMa20 = ma20 !== null && ma20 > 0 && closeAdj >= ma20 * 0.99;
-  // Fail closed: never trigger mo_mua when required technical indicators (RSI/MFI/MA20) are missing.
-  const moMua = !indicatorsMissing && signalCount >= 2 && aboveMa20 && tienApDao >= 45 && avgBuyforce >= 55 && changePct > -2.0;
+  const signalTier: 'validated' | 'descriptive' =
+    hasVsaV2 && row.vsa_v2_signal_tier === 'validated' ? 'validated' : 'descriptive';
+  // Fail closed: VSA v2 only unlocks mo_mua when a signal passes the OOS holdout gate;
+  // legacy fallback still blocks mo_mua whenever RSI/MFI/MA20 indicators are missing.
+  const moMua = hasVsaV2
+    ? Boolean(row.vsa_v2_mo_mua) && signalTier === 'validated' && !indicatorsMissing
+    : !indicatorsMissing && signalCount >= 2 && aboveMa20 && tienApDao >= 45 && avgBuyforce >= 55 && changePct > -2.0;
 
   const pulseCount = Math.round(parseFiniteNumber(row.pulse_count_20d) ?? 0);
   const freq = `${pulseCount} phiên / 20P`;
   const swingRange = parseFiniteNumber(row.swing_range_20d) ?? 0;
   const avgProfit = Number(Math.max(1, swingRange).toFixed(1));
 
-  const vsaScore =
+  const legacyVsaScore =
     (moMua ? 35 : 0) +
     (ruNen ? 20 : 0) +
     (testCung ? 20 : 0) +
     (dongTien ? 22 : 0) +
     tienApDao * 0.45 +
-    avgBuyforce * 0.35 +
+    Math.min(100, avgBuyforce) * 0.35 +
     Math.min(Math.max(average, -30), 100) * 0.15;
+  const vsaScore = hasVsaV2
+    ? (parseFiniteNumber(row.vsa_v2_score) ?? 0)
+    : legacyVsaScore;
 
   const rsiBottomBonus = rsi14 === null ? 0 : rsi14 <= 42 ? 30 : rsi14 <= 48 ? 15 : 0;
-  const bottomScore =
+  const legacyBottomScore =
     rsiBottomBonus +
     (ruNen ? 25 : 0) +
     (testCung ? 15 : 0) +
-    avgBuyforce * 0.35 +
+    Math.min(100, avgBuyforce) * 0.35 +
     (changePct > 0 ? 12 : 0);
+  // P3: Disable negative-EV bottom_score when VSA v2 is active until an OOS-validated replacement clears the harness.
+  const bottomScore = hasVsaV2 ? null : Number(legacyBottomScore.toFixed(1));
 
   return {
     code: String(row.symbol),
@@ -303,7 +332,11 @@ export function mapSuperStockRow(row: Record<string, unknown>): SuperStockMapped
     price: priceVnd,
     changePct,
     avg_buyforce: avgBuyforce,
-    buyforce_method: 'ohlc_bvc_mfi_estimate',
+    buyforce_method: buyforceMethod,
+    order_flow_sessions: orderFlowSessions,
+    order_flow_required_sessions: ORDER_FLOW_MIN_SESSIONS,
+    vsa_version: hasVsaV2 ? 'v2' : 'legacy_fallback',
+    signal_tier: signalTier,
     ru_nen: ruNen,
     ru_nen_meta: ruNenMeta,
     test_cung: testCung,
@@ -328,7 +361,7 @@ export function mapSuperStockRow(row: Record<string, unknown>): SuperStockMapped
     rsi: rsi14 !== null ? Number(rsi14.toFixed(1)) : null,
     mfi: mfi14 !== null ? Number(mfi14.toFixed(1)) : null,
     vsa_score: Number(vsaScore.toFixed(1)),
-    bottom_score: Number(bottomScore.toFixed(1)),
+    bottom_score: bottomScore,
   };
 }
 

@@ -18,6 +18,10 @@ export interface SuperStockItem {
   changePct: number
   avg_buyforce: number
   buyforce_method?: string
+  order_flow_sessions?: number
+  order_flow_required_sessions?: number
+  vsa_version?: "v2" | "legacy_fallback"
+  signal_tier?: "validated" | "descriptive"
   ru_nen: boolean
   ru_nen_meta?: string | null
   test_cung: boolean
@@ -42,13 +46,17 @@ export interface SuperStockItem {
   rsi?: number | null
   mfi?: number | null
   vsa_score?: number
-  bottom_score?: number
+  bottom_score?: number | null
 }
 
 export interface SuperStocksPayload {
   items?: SuperStockItem[]
   total?: number
+  vsaVersion?: "v2" | "legacy_fallback"
+  signalTier?: "validated" | "descriptive"
   buyforceMethod?: string
+  orderFlowSessions?: number
+  orderFlowRequiredSessions?: number
   indicatorsMissingCount?: number
   asOf?: string | null
   quoteSource?: string
@@ -762,7 +770,12 @@ export function SuperStocksTable({
           </div>
 
           <p className="text-[11px] text-muted">
-            Lưu ý: Rũ nến / Test cung / Dòng tiền là bộ lọc mô tả mẫu hình nến theo quy tắc VSA, chưa xác nhận giá trị dự báo vượt trội ngoài mẫu; lực mua ước tính từ nến OHLC (không phải sổ khớp lệnh tick).
+            {data?.vsaVersion === "v2"
+              ? `VSA v2 (${data.signalTier === "validated" ? "Đã qua cổng OOS" : "Đặc điểm nến mô tả — chưa qua cổng dự báo OOS; Mở mua và Điểm bắt đáy tạm khóa"}). `
+              : "Lưu ý: Rũ nến / Test cung / Dòng tiền là bộ lọc mô tả mẫu hình nến theo quy tắc VSA, chưa xác nhận giá trị dự báo vượt trội ngoài mẫu. "}
+            {data?.buyforceMethod === "order_flow_42d"
+              ? "Lực mua đang dùng tỷ lệ mua/bán chủ động thật từ sổ khớp lệnh DNSE (42 phiên, thang >100%)."
+              : `Lực mua đang ước tính từ nến OHLC (đã tích lũy ${data?.orderFlowSessions ?? 0}/${data?.orderFlowRequiredSessions ?? 42} phiên khớp lệnh chủ động DNSE).`}
           </p>
         </div>
 
@@ -783,10 +796,22 @@ export function SuperStocksTable({
                   <th className="px-5 py-2.5 text-left font-semibold border-b border-line">Mã / Ngành</th>
                   <th className="px-3 py-2.5 text-left font-semibold w-[17%] border-b border-line">
                     <VsaHeaderTip
-                      label="Lực mua ước tính (OHLC)"
-                      title="Lực mua ước tính từ nến OHLC (không phải sổ lệnh)"
-                      formula="70% BVC(10P) + 30% MFI(14)"
-                      detail="Ước lượng áp lực mua từ vị trí đóng cửa trong nến ngày (Bulk Volume Classification) kết hợp MFI(14), thang 0–100%. Không phải tỷ lệ khớp lệnh mua/bán chủ động từng tick."
+                      label={data?.buyforceMethod === "order_flow_42d" ? "Lực mua chủ động (42P)" : "Lực mua ước tính (OHLC)"}
+                      title={
+                        data?.buyforceMethod === "order_flow_42d"
+                          ? "Lực mua chủ động thật từ sổ khớp lệnh DNSE (42 phiên)"
+                          : "Lực mua ước tính từ nến OHLC (chờ đủ 42 phiên sổ lệnh)"
+                      }
+                      formula={
+                        data?.buyforceMethod === "order_flow_42d"
+                          ? "Σ Mua chủ động / Σ Bán chủ động × 100% (42P)"
+                          : "70% BVC(10P) + 30% MFI(14)"
+                      }
+                      detail={
+                        data?.buyforceMethod === "order_flow_42d"
+                          ? "Tỷ lệ tổng khối lượng khớp mua chủ động chia tổng khối lượng khớp bán chủ động qua 42 phiên từ DNSE TradeExtra; giá trị > 100% thể hiện bên mua chủ động áp đảo."
+                          : "Ước lượng áp lực mua từ vị trí đóng cửa trong nến ngày (Bulk Volume Classification) kết hợp MFI(14), thang 0–100%. Tự động chuyển sang sổ lệnh thật khi đủ 42 phiên."
+                      }
                     />
                   </th>
                   <th className="px-3 py-2.5 text-center font-semibold border-b border-line">

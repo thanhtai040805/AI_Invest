@@ -960,16 +960,81 @@ async function dbSuperStocks(filterSymbol?: string) {
         AND (${filterSymbol ?? null}::text IS NOT NULL OR COALESCE(a.vol_ma10, a.vol_ma20) >= 50000)
     `;
 
-    const items = rows.map((row) => mapSuperStockRow(row));
+    const [vsaRows, flowRows] = await Promise.all([
+      prisma.$queryRaw<Array<{
+        symbol: string;
+        ru_nen: boolean;
+        test_cung: boolean;
+        dong_tien: boolean;
+        mo_mua: boolean;
+        vsa_score: number;
+        signal_tier: string;
+      }>>`
+        SELECT v.symbol, v.ru_nen, v.test_cung, v.dong_tien, v.mo_mua,
+               v.vsa_score::float8 AS vsa_score, v.signal_tier
+        FROM vsa_signals_daily v
+        WHERE v.date = (SELECT MAX(date) FROM vsa_signals_daily)
+      `.catch(() => []),
+      prisma.$queryRaw<Array<{
+        symbol: string;
+        sessions: number;
+        buy_vol: number;
+        sell_vol: number;
+      }>>`
+        WITH ranked AS (
+          SELECT symbol, buy_active_vol, sell_active_vol,
+                 ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY date DESC) AS rn
+          FROM daily_order_flow
+          WHERE (buy_active_vol + sell_active_vol) > 0
+        )
+        SELECT symbol,
+               COUNT(*)::int AS sessions,
+               SUM(buy_active_vol)::float8 AS buy_vol,
+               SUM(sell_active_vol)::float8 AS sell_vol
+        FROM ranked
+        WHERE rn <= 42
+        GROUP BY symbol
+      `.catch(() => []),
+    ]);
+
+    const vsaBySymbol = new Map(vsaRows.map((r) => [r.symbol, r]));
+    const flowBySymbol = new Map(flowRows.map((r) => [r.symbol, r]));
+
+    const items = rows.map((row) => {
+      const sym = String(row.symbol ?? '');
+      const vsa = vsaBySymbol.get(sym);
+      const flow = flowBySymbol.get(sym);
+      return mapSuperStockRow({
+        ...row,
+        vsa_v2_present: Boolean(vsa),
+        vsa_v2_ru_nen: vsa?.ru_nen ?? false,
+        vsa_v2_test_cung: vsa?.test_cung ?? false,
+        vsa_v2_dong_tien: vsa?.dong_tien ?? false,
+        vsa_v2_mo_mua: vsa?.mo_mua ?? false,
+        vsa_v2_score: vsa?.vsa_score ?? 0,
+        vsa_v2_signal_tier: vsa?.signal_tier ?? 'descriptive',
+        order_flow_sessions: flow?.sessions ?? 0,
+        order_flow_buy_vol: flow?.buy_vol ?? 0,
+        order_flow_sell_vol: flow?.sell_vol ?? 0,
+      });
+    });
     items.sort((a, b) => b.vsa_score - a.vsa_score);
+
+    const anyOrderFlow = items.some((it) => it.buyforce_method === 'order_flow_42d');
+    const maxFlowSessions = items.reduce((m, it) => Math.max(m, it.order_flow_sessions), 0);
+    const hasVsaV2 = vsaRows.length > 0;
 
     return {
       items,
       total: items.length,
-      buyforceMethod: 'ohlc_bvc_mfi_estimate',
+      vsaVersion: hasVsaV2 ? 'v2' : 'legacy_fallback',
+      signalTier: items.some((it) => it.signal_tier === 'validated') ? 'validated' : 'descriptive',
+      buyforceMethod: anyOrderFlow ? 'order_flow_42d' : 'ohlc_bvc_mfi_estimate',
+      orderFlowSessions: maxFlowSessions,
+      orderFlowRequiredSessions: 42,
       indicatorsMissingCount: items.filter((it) => it.indicators_missing).length,
       asOf: rows[0]?.as_of ?? null,
-      source: 'postgres',
+      source: hasVsaV2 ? 'vsa_signals_daily' : 'postgres',
     };
   });
 

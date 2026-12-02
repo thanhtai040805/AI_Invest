@@ -250,6 +250,7 @@ def test_daily_etl_enforces_95pct_ohlcv_completeness_gate_and_runs_market_cap_sy
         "step_technical_indicators",
         "step_market_cap_sync",
         "step_sector_strength",
+        "step_vsa_signals",
         "step_garch_volatility",
         "step_beta_alpha",
         "step_insider_trades",

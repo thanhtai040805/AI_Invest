@@ -98,6 +98,7 @@ class DailyETLPipeline:
                 ("technical_indicators", self.step_technical_indicators),
                 ("market_cap_sync", self.step_market_cap_sync),
                 ("sector_strength", self.step_sector_strength),
+                ("vsa_signals", self.step_vsa_signals),
                 ("garch_volatility", self.step_garch_volatility),
                 ("beta_alpha", self.step_beta_alpha),
                 ("insider_trades", self.step_insider_trades),
@@ -259,6 +260,18 @@ class DailyETLPipeline:
             return result
         except Exception as e:
             logger.error("ETL: sector_strength failed: %s", e)
+            return {"status": "failed", "error": str(e)}
+
+    async def step_vsa_signals(self) -> Dict[str, Any]:
+        """Precompute context-aware VSA v2 signals into `vsa_signals_daily`."""
+        logger.info("ETL: vsa_signals — computing vsa_signals_daily...")
+        try:
+            from app.infrastructure.data_pipelines.vsa_signals_etl import sync_vsa_signals
+            result = await asyncio.to_thread(sync_vsa_signals, trade_date=self.trade_date)
+            logger.info("ETL: vsa_signals — %d rows (%d symbols)", result.get("rows", 0), result.get("symbols", 0))
+            return result
+        except Exception as e:
+            logger.error("ETL: vsa_signals failed: %s", e)
             return {"status": "failed", "error": str(e)}
 
     # ── Step: Insider Trades ──────────────────────────────────────────
