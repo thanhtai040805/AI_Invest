@@ -202,6 +202,9 @@ class SocketService {
         methods: ['GET', 'POST'],
       },
       transports: ['websocket', 'polling'],
+      perMessageDeflate: {
+        threshold: 1024,
+      },
     });
 
     this.io.use((socket, next) => {
@@ -393,18 +396,16 @@ class SocketService {
         await subscriptionService.incrementMarketSubscribers();
         console.log(`[Socket.IO] ${socket.id} joined market:overview`);
 
-        // Prefer the Redis snapshot updated by DNSE; use PostgreSQL as a fallback seed.
-        const cached = await Promise.all(
-          ['indices', 'snapshot', 'breadth', 'liquidity', 'heatmap'].map(async (name) => ({
-            name,
-            data: await redisService.getCache<Record<string, unknown>>(`market:${name}`).catch(() => null),
-          })),
-        );
-        for (const { name, data } of cached) {
-          if (data) socket.emit(`market:${name}`, { ...data, isSnapshot: true });
+        // Lightweight tape only (indices, breadth, liquidity). Heavy snapshot & heatmap use opt-in rooms.
+        const names = ['indices', 'breadth', 'liquidity'] as const;
+        const values = await redisService
+          .getCacheMany<Record<string, unknown>>(names.map((name) => `market:${name}`))
+          .catch(() => names.map(() => null));
+        for (let i = 0; i < names.length; i += 1) {
+          const data = values[i];
+          if (data) socket.emit(`market:${names[i]}`, { ...data, isSnapshot: true });
         }
-        const cachedIndices = cached.find(({ name }) => name === 'indices')?.data;
-        if (cachedIndices) {
+        if (values[0]) {
           return;
         }
 
@@ -417,6 +418,26 @@ class SocketService {
             });
           }
         }).catch(() => {});
+      });
+
+      socket.on('subscribe:market-snapshot', async () => {
+        socket.join('market:snapshot');
+        const data = await redisService.getCache<Record<string, unknown>>('market:snapshot').catch(() => null);
+        if (data) socket.emit('market:snapshot', { ...data, isSnapshot: true });
+      });
+
+      socket.on('unsubscribe:market-snapshot', () => {
+        socket.leave('market:snapshot');
+      });
+
+      socket.on('subscribe:market-heatmap', async () => {
+        socket.join('market:heatmap');
+        const data = await redisService.getCache<Record<string, unknown>>('market:heatmap').catch(() => null);
+        if (data) socket.emit('market:heatmap', { ...data, isSnapshot: true });
+      });
+
+      socket.on('unsubscribe:market-heatmap', () => {
+        socket.leave('market:heatmap');
       });
 
       socket.on('subscribe:market-orderbooks', () => {
@@ -585,15 +606,21 @@ class SocketService {
   }
 
   emitMarketSnapshot(data: unknown): void {
-    this.io.to('market:overview').emit('market:snapshot', data);
+    if (!this.io) return;
+    if ((this.io.sockets.adapter.rooms.get('market:snapshot')?.size ?? 0) === 0) return;
+    this.io.to('market:snapshot').emit('market:snapshot', data);
   }
 
   emitMarketLiquidity(data: unknown): void {
+    if (!this.io) return;
+    if ((this.io.sockets.adapter.rooms.get('market:overview')?.size ?? 0) === 0) return;
     this.io.to('market:overview').emit('market:liquidity', data);
   }
 
   emitMarketHeatmap(data: unknown): void {
-    this.io.to('market:overview').emit('market:heatmap', data);
+    if (!this.io) return;
+    if ((this.io.sockets.adapter.rooms.get('market:heatmap')?.size ?? 0) === 0) return;
+    this.io.to('market:heatmap').emit('market:heatmap', data);
   }
 
   emitIndexUpdate(name: string, data: unknown): void {

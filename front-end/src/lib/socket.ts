@@ -4,6 +4,8 @@ let socket: Socket | null = null
 const stockRefs = new Map<string, number>()
 const ohlcRefs = new Map<string, number>()
 let marketRefs = 0
+let marketSnapshotRefs = 0
+let marketHeatmapRefs = 0
 let marketOrderbookRefs = 0
 
 export function getSocket() {
@@ -16,6 +18,8 @@ export function getSocket() {
     socket.on("connect", () => {
       for (const symbol of stockRefs.keys()) socket?.emit("subscribe:symbol", symbol)
       if (marketRefs > 0) socket?.emit("subscribe:market")
+      if (marketSnapshotRefs > 0) socket?.emit("subscribe:market-snapshot")
+      if (marketHeatmapRefs > 0) socket?.emit("subscribe:market-heatmap")
       if (marketOrderbookRefs > 0) socket?.emit("subscribe:market-orderbooks")
       for (const key of ohlcRefs.keys()) {
         const [resolution, symbol] = key.split(":")
@@ -35,6 +39,30 @@ export function retainMarket(): () => void {
   return () => {
     marketRefs = Math.max(0, marketRefs - 1)
     if (marketRefs === 0 && connection.connected) connection.emit("unsubscribe:market")
+  }
+}
+
+export function retainMarketSnapshot(): () => void {
+  const current = marketSnapshotRefs
+  marketSnapshotRefs++
+  const connection = getSocket()
+  if (current === 0 && connection.connected) connection.emit("subscribe:market-snapshot")
+  if (!connection.connected) connection.connect()
+  return () => {
+    marketSnapshotRefs = Math.max(0, marketSnapshotRefs - 1)
+    if (marketSnapshotRefs === 0 && connection.connected) connection.emit("unsubscribe:market-snapshot")
+  }
+}
+
+export function retainMarketHeatmap(): () => void {
+  const current = marketHeatmapRefs
+  marketHeatmapRefs++
+  const connection = getSocket()
+  if (current === 0 && connection.connected) connection.emit("subscribe:market-heatmap")
+  if (!connection.connected) connection.connect()
+  return () => {
+    marketHeatmapRefs = Math.max(0, marketHeatmapRefs - 1)
+    if (marketHeatmapRefs === 0 && connection.connected) connection.emit("unsubscribe:market-heatmap")
   }
 }
 

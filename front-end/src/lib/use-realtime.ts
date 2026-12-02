@@ -1,7 +1,14 @@
 "use client"
 
 import { useState, useEffect, useRef } from "react"
-import { getSocket, retainMarket, retainMarketOrderbooks, retainStock } from "./socket"
+import {
+  getSocket,
+  retainMarket,
+  retainMarketHeatmap,
+  retainMarketOrderbooks,
+  retainMarketSnapshot,
+  retainStock,
+} from "./socket"
 import type { Stock } from "@/types"
 import type { ApiMarketIndex, ApiMarketStock } from "@/types"
 
@@ -502,7 +509,10 @@ export function useRealtimeMarket(
           }, 1_000)
         : null
 
-    const releaseMarket = retainMarket()
+    const releases: Array<() => void> = []
+    if (wantTape) releases.push(retainMarket())
+    if (wantSnapshot) releases.push(retainMarketSnapshot())
+    if (wantHeatmap) releases.push(retainMarketHeatmap())
     socket.on("connect", onConnect)
     socket.on("disconnect", onDisconnect)
     if (wantTape) {
@@ -514,12 +524,12 @@ export function useRealtimeMarket(
     if (wantHeatmap) socket.on("market:heatmap", onHeatmap)
     if (socket.connected) {
       onConnect()
-    } else {
+    } else if (releases.length > 0) {
       socket.connect()
     }
 
     return () => {
-      releaseMarket()
+      for (const release of releases) release()
       socket.off("connect", onConnect)
       socket.off("disconnect", onDisconnect)
       if (wantTape) {

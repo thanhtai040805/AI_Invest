@@ -965,7 +965,7 @@ class DnseStreamHub:
         if self._market_flush_handle is not None:
             return
         try:
-            self._market_flush_handle = asyncio.get_running_loop().call_later(0.5, self._flush_market)
+            self._market_flush_handle = asyncio.get_running_loop().call_later(1.0, self._flush_market)
         except RuntimeError:
             self._flush_market()
 
