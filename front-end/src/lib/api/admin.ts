@@ -1766,6 +1766,28 @@ export const adminApi = {
       `/traffic/block-ip/${encodeURIComponent(ipHash)}`,
       { method: "DELETE" },
     ),
+
+  getDataQuality: () => adminFetch<AdminDataQualitySnapshot>("/data-quality"),
+}
+
+export interface AdminDataQualityMetric {
+  key: string
+  label: string
+  covered: number
+  total: number
+  coverage: number
+  status: "healthy" | "warning" | "critical"
+  asOf: string | null
+  detail: string
+}
+
+export interface AdminDataQualitySnapshot {
+  overallStatus: "healthy" | "warning" | "critical"
+  thresholdPct: number
+  generatedAt: string
+  latestTradingDate: string | null
+  alerts: string[]
+  metrics: AdminDataQualityMetric[]
 }
 
 export interface BlockedIpItem {

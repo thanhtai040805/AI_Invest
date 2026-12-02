@@ -30,6 +30,7 @@ import { adminLedgerService } from './adminLedger.service';
 import { adminSessionService } from './adminSession.service';
 import { trafficRadarService } from './trafficRadar.service';
 import { ipBlockService } from './ipBlock.service';
+import { adminDataQualityService } from './dataQuality.service';
 import {
   ADMIN_ROLES,
   AdminRequest,
@@ -905,6 +906,14 @@ router.get('/overview', requireAdminPermission('telemetry:read'), async (req: Ad
   try {
     const data = await adminControlService.getExecutiveOverview(req.adminSession!);
     res.json(data);
+  } catch (err) {
+    forwardRouteError(err, res, next);
+  }
+});
+
+router.get('/data-quality', requireAdminPermission('telemetry:read'), async (_req: AdminRequest, res: Response, next: NextFunction) => {
+  try {
+    res.json(await adminDataQualityService.getSnapshot());
   } catch (err) {
     forwardRouteError(err, res, next);
   }

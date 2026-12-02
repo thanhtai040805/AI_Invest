@@ -1,6 +1,6 @@
 # AIInvest Project Memory & Architecture Harness
 > **Version**: 1.0.0 (Living Architecture Memory)
-> **Last Updated**: 2026-11-30
+> **Last Updated**: 2026-12-02
 > **Purpose**: Source of truth for all AI agents and developers working on AIInvest. Eliminates hallucinations, establishes system boundaries, and documents core data pipelines.
 
 ---
@@ -432,7 +432,7 @@ AIInvest is an autonomous investment and financial forensics organization engine
   - `back-end/src/config/env.ts`, `back-end/src/server.ts`, `back-end/src/websocket/socket.ts`, and `back-end/src/modules/market/market.routes.ts` bypass `DnseStreamService.start()`, background Redis polling loops, and DNSE index backfill when `DNSE_ENABLED=false`, serving all UI endpoints directly from PostgreSQL and Redis.
   - `ai-engine/app/config.py`, `ai-engine/app/infrastructure/external/dnse_stream.py`, and `ai-engine/app/infrastructure/external/dnse_trading_client.py` short-circuit MQTT stream startup (`start_stream()`) and broker authentication (`connect()`) when `DNSE_ENABLED=false`.
   - `front-end/src/providers/RealtimeMarketProvider.tsx` checks `NEXT_PUBLIC_REALTIME_ENABLED !== 'false'` before initiating Socket.IO connections, setting `status: 'static'` cleanly without reconnect noise.
-- **Sector Relative Strength (`GET /api/v1/market/sector-strength`) & VSA Super Stocks (`GET /api/v1/market/super-stocks`)**:
+- **Sector Relative Strength (`GET /api/v1/market/sector-strength`) & VSA Super Stocks (`GET /api/v1/market/super-stocks`)** *(Legacy Oct 22 baseline — audited and superseded on 2026-12-02; see 2026-12-02 entry below)*:
   - `dbSectorStrength()` in `back-end/src/modules/market/market.routes.ts` computes 241-session daily sector return series across all 18 HOSE ICB sectors plus `VNINDEX` from `market_data_daily`, alongside each sector's Top 7 stocks ranked by 20-day relative strength (`rs20d`).
   - `dbSuperStocks(symbol?)` in `back-end/src/modules/market/market.routes.ts` computes deterministic VSA & money-flow microstructure metrics over a 10–20 session window from `market_data_daily` and `technical_indicators` (`mfi_14`, `rsi_14`, `ma20`, `ma50`, `volume_ratio`) for liquid HOSE stocks (`vol_ma10 >= 50,000`):
     - `avg_buyforce` (BVC + MFI-14 active buy pressure `%`), `ru_nen` (10-session VSA Wyckoff Spring / Shakeout with lower wick >= 50% and close >= 60%), `test_cung` (10-session VSA No Supply bar with spread <= 1.85% and volume <= 68% MA10), `dong_tien` (10-session Pocket Pivot up-bar >= 1.45x MA10), `tien_ap_dao` (20-session Up-Volume Dominance `%`), `max_buy` (`3.0%` of 10d avg volume MA10 rounded to 100-share HOSE lot), `tao_lap_surge` (>= 160% volume surge vs prior 10-day average MA10_excl), `mo_mua` + `close`, and `predict_vol` + `trend_up` + `average` (`% vs MA10`).
@@ -607,6 +607,30 @@ AIInvest is an autonomous investment and financial forensics organization engine
   - Wired `vnindex_change_pct` (`vni_return`) end-to-end from `MarketSurveillanceAgent` → `DailyInvestmentPipeline` → `PortfolioRiskAgent` (with `VNINDEX` daily bar hydration fallback) to eliminate false *"Xanh vỏ đỏ lòng"* divergence triggers on red-index days (`market_surveillance.py`, `daily_pipeline_orchestrator.py`, `portfolio_risk.py`), and prevented Tầng 3 / Tầng 1 stop-loss Layer Inversion on stretched V-bottom entries (`swing_low_20d < entry_price * 0.91`) in `TechnicalStructureSnapshot.compute_dynamic_support()` by anchoring to `recent_higher_low` / `min(MA20, MA50) * 0.99` within `[0.91, 0.965] * entry_price` or `-8.5%` structural floor while leaving healthy bases untouched (`technical_structure.py`, `tests/test_vnindex_wiring_and_support_floor_v54.py`).
 - **44-Session Comparative DNSE BID/ASK Validation (`2026-08-12` → `2026-10-15`, `1B VND`, `tests/test_buy_side_quality_gates_v54.py`, `tests/test_structural_sizing_alignment_v54.py`)**:
   - Net realized return rose across iterations **`+0.46%` (Baseline v5.2) → `+0.92%` (v5.3) → `+1.99%` (v5.4 gates) → `+2.39%` (`1,023,934,566 VND`, `5.2×` Baseline)**, Peak NAV **`1,040,795,760 VND` (`+4.08%`)** on `2026-10-08`, Alpha **`+7.68%`** vs `VNINDEX -5.29%` (`08-12`→`10-15`) / **`+6.62%`** vs `08-11` (`-4.23%`), Win-Rate **`83.3%` (`5/6` closed trades: `PVT +17.23%` on `7.79%` NAV, `PVP +18.99%` on `5.31%` NAV, `DHC +3.32%`, `BSR +0.36%`, `DCM +0.31%`; single small loser `VRE -2.12%`)**, `MaxDD -1.62%` (peak-to-close profit pullback), two-way fees `1,257,434 VND`, `counter_thesis` LLM calls cut `67%` (`48 -> 16`), `0` agent errors, `100%` cash at close before the `10-15` market breakdown.
+
+## 2026-12-02 — Market Data Quality, Sector Strength v2, VSA v2 OOS Gate, Order-Flow Buyforce & Realtime Fanout
+
+- **P0 Correctness Hotfixes (`market.utils.ts`, `sector_heatmap.py`, `trading-session.ts`, `sector-strength.ts`)**:
+  - Replaced unsafe `Number(null)` coercion with `parseFiniteNumber`; missing `RSI/MFI/MA20` now marks `indicators_missing: true` and fails closed on `mo_mua`.
+  - Restricted intraday volume projection to HOSE trading hours excluding weekends and 2024–2026 HOSE closures; gated live chart overlays on session open (`>= 09:15 ICT`) and appended new trading sessions instead of overwriting the previous close.
+  - Enforced a 95% market-cap coverage gate before cap-weighted sector returns (otherwise explicit `weighting: "equal", degraded: true` so a single populated ticker like `SSI` cannot dominate a whole sector).
+- **P1 Unified Vietcap IQ Market-Cap Pipeline & Data Foundation (`market_cap_etl.py`, `theme_groups.py`, `liquid_universe.py`, `technical_indicators.py`, `daily_etl.py`, `stream_hub.py`)**:
+  - **Single-vendor market cap (`Vietcap IQ`)**: daily `POST /v1/screening/paging` O(1) HSX batch populates `instrument_master.shares_outstanding`, `instrument_shares_history`, `stock_themes`, `market_data_daily.market_cap`, and `stocks.market_cap` (`shares_outstanding * close_unadj * 1000`, never writing `0`; graceful `degraded=True` preservation on API outage). Historical PIT backfill uses the same vendor (`BALANCE_SHEET` `bsa80 / 10_000`, minus `nos361` for securities) with split/stock-dividend transitions aligned to exact `adj_factor` ex-date jumps.
+  - Fixed double `raw_factor` multiplication on historical `market_cap` in view `market_data_daily_calculation` and `dbHeatmap`; broke the zero-cap loop in `DnseStreamHub` by computing live `marketCap = round(shares_outstanding * price)`.
+  - Switched `technical_indicators` to split-adjusted `market_data_daily.close_adj > 0` with `force_symbols` recompute after corporate actions; enforced a 95% OHLCV completeness gate in `DailyETLPipeline` (`WAITING_FOR_EOD_DATA`).
+  - Established shared HOSE liquid universe (`20d avg traded value >= 3B VND`, `>= 60 sessions`) and 22 VN investment themes (`stock_themes`, 412/412 HSX coverage, respecting `source = 'manual'`).
+- **Realtime Latency Optimization (`socket.service.ts`, `socket.ts`, `use-realtime.ts`, `stream_hub.py`)**:
+  - Isolated heavy `market:snapshot` (~300 KB) and `market:heatmap` broadcasts into opt-in Socket.IO rooms (`subscribe:market-snapshot`, `subscribe:market-heatmap`) with zero-subscriber short-circuiting, enabled `perMessageDeflate` (threshold 1024 B), and coalesced market flushes to 1 Hz.
+- **P2 Sector Strength v2 (`sector_strength_v2.py`, `sector_strength_etl.py`, `theme_index_daily`)**:
+  - Precomputes daily 25%-capped PIT market-cap (`cap_25`) and equal-weight (`equal`) indices across all 22 VN themes inside the liquid universe. Default RS uses multiplicative ratio `(1 + R_theme) / (1 + R_VNI) - 1` (origin = 0, N+1 dates = N returns) with spread comparison toggle; top sector leaders are ranked by 20d RS vs VN-Index.
+- **P3 Offline Signal Evaluation Harness & VSA v2 (`signal_eval_harness.py`, `vsa_v2.py`, `vsa_signals_etl.py`, `docs/research/vsa_v2_evaluation_report.md`)**:
+  - Built realistic HOSE walk-forward harness (T+1 open entry, T+2.5 settlement, 0.40% round-trip cost, ceiling/floor lock checks, date-clustered t-stats, Bonferroni adjustment).
+  - Pre-registered context-aware VSA v2 patterns reduced daily flag spam from 50–61% to 2.1–2.6%. On one-shot 2026 holdout (`100,243` liquid stock-days), standalone candle flags did not clear the OOS gate (`excess > 0, t > 2, bonf_p < 0.05`), so `VALIDATED_OOS_SIGNALS` remains empty, `signal_tier` stays `'descriptive'`, `mo_mua` stays gated `false`, and negative-EV `bottom_score` is disabled (`null`). Meanwhile, `buyforce_ohlc` delivered positive OOS Rank IC (`+0.033`, `t = +2.80` at 5d), validating P4.
+- **P4 Real Order-Flow Buyforce (`order_flow.py`, `daily_order_flow`, `stream_hub.py`)**:
+  - Subscribes DNSE `TradeExtra` (`tick_extra`) using unused upstream stream capacity, accumulates active buy/sell/unknown volume into `daily_order_flow`, and automatically transitions `buyforce_method` from `ohlc_bvc_mfi_estimate` to `order_flow_42d` (`SUM(buy)/SUM(sell)*100`, >100% scale) once ≥ 42 sessions are collected.
+- **P5 Admin Data Quality Monitor (`dataQuality.service.ts`, `GET /api/admin/data-quality`, `DataQualityCard.tsx`)**:
+  - Live coverage dashboard in Admin Executive Overview monitoring `stocks.market_cap`, `market_data_daily.market_cap`, OHLCV 95% gate, `technical_indicators`, `stock_themes`, `theme_index_daily`, `vsa_signals_daily`, and `daily_order_flow` 42-session progress with `< 95%` alerts.
+
 
 
 
