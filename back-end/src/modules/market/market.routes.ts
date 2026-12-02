@@ -342,8 +342,218 @@ async function dbHeatmap() {
   };
 }
 
-async function dbSectorStrength() {
-  return cached('market:sector-strength:v2', 300, async () => {
+async function dbSectorStrength(requestedWeighting: 'cap_25' | 'equal' = 'cap_25') {
+  const weightingKey = requestedWeighting === 'equal' ? 'equal' : 'cap_25';
+  return cached(`market:sector-strength:v3:${weightingKey}`, 300, async () => {
+    // 1. Prefer precomputed VN 22-theme indices from `theme_index_daily` (O(1) indexed read)
+    const themeRows = await prisma.$queryRaw<Array<{
+      date: Date;
+      theme_code: string;
+      theme_label_vi: string;
+      ret_1d: number;
+      vni_ret_1d: number | null;
+      n_members: number;
+      liquid_members: number;
+      cap_coverage: number;
+      degraded: boolean;
+    }>>`
+      WITH recent_dates AS (
+        SELECT DISTINCT date
+        FROM theme_index_daily
+        WHERE weighting = ${weightingKey}
+        ORDER BY date DESC
+        LIMIT 242
+      )
+      SELECT t.date,
+             t.theme_code,
+             t.theme_label_vi,
+             t.ret_1d::float8 AS ret_1d,
+             t.vni_ret_1d::float8 AS vni_ret_1d,
+             t.n_members::int AS n_members,
+             t.liquid_members::int AS liquid_members,
+             t.cap_coverage::float8 AS cap_coverage,
+             t.degraded
+      FROM theme_index_daily t
+      JOIN recent_dates rd ON rd.date = t.date
+      WHERE t.weighting = ${weightingKey}
+      ORDER BY t.date ASC, t.theme_code ASC
+    `.catch(() => []);
+
+    if (themeRows.length > 0) {
+      const topThemeStocks = await prisma.$queryRaw<Array<{
+        symbol: string;
+        name: string;
+        theme_code: string;
+        price: number | null;
+        change_pct: number | null;
+        rs_20d: number | null;
+      }>>`
+        WITH date_range AS (
+          SELECT date
+          FROM market_data_daily
+          WHERE ticker = 'VCB'
+          ORDER BY date DESC
+          LIMIT 21
+        ),
+        bounds AS (
+          SELECT MIN(date) AS min_date, MAX(date) AS max_date FROM date_range
+        ),
+        vni_ret AS (
+          SELECT CASE
+                   WHEN MAX(close_adj) FILTER (WHERE date = b.min_date) > 0
+                   THEN (MAX(close_adj) FILTER (WHERE date = b.max_date) / MAX(close_adj) FILTER (WHERE date = b.min_date))
+                   ELSE 1.0
+                 END AS vni_factor
+          FROM market_data_daily d
+          CROSS JOIN bounds b
+          WHERE d.ticker IN ('VNINDEX', 'VN-INDEX')
+            AND d.date IN (b.min_date, b.max_date)
+            AND d.close_adj > 0
+        ),
+        liquid_filter AS (
+          SELECT d.ticker,
+                 COUNT(*)::int AS total_sessions
+          FROM market_data_daily d
+          JOIN stocks s ON s.symbol = d.ticker AND s.exchange IN ('HOSE', 'HSX')
+          WHERE d.close_unadj > 0
+          GROUP BY d.ticker
+          HAVING COUNT(*) >= 60
+        ),
+        stock_window AS (
+          SELECT d.ticker AS symbol,
+                 COALESCE(s.name, d.ticker) AS name,
+                 st.theme_code,
+                 MAX(COALESCE(NULLIF(d.close_unadj, 0), d.close_adj) * 1000.0) FILTER (WHERE d.date = b.max_date)::float8 AS price,
+                 MAX(d.close_adj) FILTER (WHERE d.date = b.max_date)::float8 AS c_end,
+                 MAX(d.close_adj) FILTER (WHERE d.date = b.min_date)::float8 AS c_start,
+                 AVG(CASE WHEN d.close_unadj > 0 THEN d.close_unadj * 1000.0 * COALESCE(d.volume_total, 0) ELSE 0 END)::float8 AS avg_val_20d
+          FROM market_data_daily d
+          CROSS JOIN bounds b
+          JOIN liquid_filter lf ON lf.ticker = d.ticker
+          JOIN stocks s ON s.symbol = d.ticker AND s.exchange IN ('HOSE', 'HSX')
+          JOIN stock_themes st ON st.symbol = d.ticker
+          WHERE d.date >= b.min_date
+            AND d.close_adj > 0
+          GROUP BY d.ticker, s.name, st.theme_code
+        ),
+        prev_day AS (
+          SELECT d.ticker AS symbol,
+                 ((d.close_adj - prev.close_adj) / NULLIF(prev.close_adj, 0) * 100.0)::float8 AS change_pct
+          FROM market_data_daily d
+          JOIN bounds b ON d.date = b.max_date
+          LEFT JOIN LATERAL (
+            SELECT close_adj FROM market_data_daily
+            WHERE ticker = d.ticker AND date < b.max_date
+            ORDER BY date DESC LIMIT 1
+          ) prev ON TRUE
+        )
+        SELECT sw.symbol,
+               sw.name,
+               sw.theme_code,
+               sw.price,
+               pd.change_pct,
+               CASE WHEN sw.c_start > 0 AND sw.c_end > 0 AND vr.vni_factor > 0
+                 THEN (((sw.c_end / sw.c_start) / vr.vni_factor - 1.0) * 100.0)::float8
+                 ELSE pd.change_pct END AS rs_20d
+        FROM stock_window sw
+        CROSS JOIN vni_ret vr
+        LEFT JOIN prev_day pd USING (symbol)
+        WHERE sw.avg_val_20d >= 3000000000
+          AND sw.c_end > 0
+      `.catch(() => []);
+
+      const dateSet = Array.from(
+        new Set(themeRows.map((r) => new Date(r.date).toISOString().slice(0, 10))),
+      ).sort();
+      const dateIndex = new Map(dateSet.map((d, idx) => [d, idx]));
+      const vnReturns = new Array<number>(dateSet.length).fill(0);
+      const themeMap = new Map<string, {
+        label: string;
+        count: number;
+        liquidMembers: number;
+        returns: number[];
+        latestCapCoverage: number;
+        degradedDays: number;
+      }>();
+
+      for (const row of themeRows) {
+        const dStr = new Date(row.date).toISOString().slice(0, 10);
+        const idx = dateIndex.get(dStr);
+        if (idx === undefined) continue;
+        if (row.vni_ret_1d != null && Number.isFinite(Number(row.vni_ret_1d))) {
+          vnReturns[idx] = Number(Number(row.vni_ret_1d).toFixed(3));
+        }
+        let entry = themeMap.get(row.theme_code);
+        if (!entry) {
+          entry = {
+            label: row.theme_label_vi,
+            count: row.n_members,
+            liquidMembers: row.liquid_members,
+            returns: new Array<number>(dateSet.length).fill(0),
+            latestCapCoverage: row.cap_coverage,
+            degradedDays: 0,
+          };
+          themeMap.set(row.theme_code, entry);
+        }
+        entry.label = row.theme_label_vi || entry.label;
+        entry.count = row.n_members;
+        entry.liquidMembers = row.liquid_members;
+        entry.returns[idx] = Number(Number(row.ret_1d).toFixed(3));
+        entry.latestCapCoverage = Number(row.cap_coverage ?? 0);
+        if (row.degraded) entry.degradedDays += 1;
+      }
+
+      const topByTheme = new Map<string, Array<{ symbol: string; name: string; price: number; changePct: number | null; rs20d: number }>>();
+      for (const st of topThemeStocks) {
+        const list = topByTheme.get(st.theme_code) ?? [];
+        list.push({
+          symbol: st.symbol,
+          name: st.name,
+          price: Number(st.price ?? 0),
+          changePct: st.change_pct != null && Number.isFinite(Number(st.change_pct)) ? Number(Number(st.change_pct).toFixed(2)) : null,
+          rs20d: Number.isFinite(Number(st.rs_20d)) ? Number(Number(st.rs_20d).toFixed(2)) : 0,
+        });
+        topByTheme.set(st.theme_code, list);
+      }
+      for (const [code, list] of topByTheme.entries()) {
+        list.sort((a, b) => b.rs20d - a.rs20d);
+        topByTheme.set(code, list.slice(0, 7));
+      }
+
+      const sectors = Array.from(themeMap.entries()).map(([themeCode, info]) => {
+        const latestRet = info.returns.length ? info.returns[info.returns.length - 1] : null;
+        const effectiveWeighting: 'cap' | 'equal' =
+          weightingKey === 'equal' || info.degradedDays > 0 ? 'equal' : 'cap';
+        return {
+          sector: themeCode,
+          label: info.label,
+          count: info.count,
+          liquidMembers: info.liquidMembers,
+          dailyReturns: info.returns,
+          latestChangePct: latestRet,
+          weighting: effectiveWeighting,
+          capCoverage: info.latestCapCoverage,
+          degraded: weightingKey === 'cap_25' && info.degradedDays > 0,
+          topStocks: topByTheme.get(themeCode) ?? [],
+        };
+      });
+
+      const anyDegraded = sectors.some((s) => s.degraded);
+      return {
+        dates: dateSet,
+        vnindexReturns: vnReturns,
+        sectors,
+        taxonomy: 'theme_22',
+        method: weightingKey === 'equal' ? 'equal_liquid' : 'cap_capped_25_liquid',
+        rsFormula: 'ratio',
+        weighting: weightingKey === 'equal' ? 'equal' : anyDegraded ? 'mixed' : 'cap',
+        degraded: anyDegraded,
+        asOf: dateSet[dateSet.length - 1] ?? null,
+        source: 'theme_index_daily',
+      };
+    }
+
+    // 2. Legacy ICB fallback (only used before first `theme_index_daily` backfill)
     const [dailyRows, topStockRows] = await Promise.all([
       prisma.$queryRaw<Array<{
         date: Date;
@@ -540,10 +750,13 @@ async function dbSectorStrength() {
       dates: dateSet,
       vnindexReturns: vnReturns,
       sectors,
+      taxonomy: 'icb_17',
+      method: 'legacy_icb_fallback',
+      rsFormula: 'ratio',
       weighting: allCap ? 'cap' : allEqual ? 'equal' : 'mixed',
       degraded: !allCap,
       asOf: dateSet[dateSet.length - 1] ?? null,
-      source: 'postgres',
+      source: 'postgres_fallback',
     };
   });
 }
@@ -866,9 +1079,10 @@ router.get('/snapshot', (req, res, next) => {
   );
 });
 
-router.get('/sector-strength', (req, res, next) =>
-  handle(req, res, next, () => dbSectorStrength()),
-);
+router.get('/sector-strength', (req, res, next) => {
+  const weighting = req.query.weighting === 'equal' ? 'equal' : 'cap_25';
+  return handle(req, res, next, () => dbSectorStrength(weighting));
+});
 
 router.get('/super-stocks', (req, res, next) => {
   const symbol = typeof req.query.symbol === 'string' ? req.query.symbol : undefined;

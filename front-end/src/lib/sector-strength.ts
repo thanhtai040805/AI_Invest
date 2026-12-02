@@ -6,9 +6,13 @@ export interface SectorStrengthStockLike {
   rs20d: number
 }
 
+export type RelativeStrengthFormula = "ratio" | "spread"
+
 export interface SectorStrengthInputItem {
   sector: string
+  label?: string
   count: number
+  liquidMembers?: number
   dailyReturns: number[]
   latestChangePct: number | null
   weighting?: "cap" | "equal"
@@ -26,7 +30,9 @@ export interface LiveSectorOverlay {
 
 export interface ComputedSectorSeriesItem {
   sector: string
+  label?: string
   count: number
+  liquidMembers?: number
   rsSeries: number[]
   cumReturnSeries: number[]
   latestRs: number
@@ -50,12 +56,14 @@ export function computeSectorStrengthSeries({
   vnindexReturns: allVn,
   sectors,
   windowSize,
+  formula = "spread",
   live,
 }: {
   dates: string[]
   vnindexReturns: number[]
   sectors: SectorStrengthInputItem[]
   windowSize: number
+  formula?: RelativeStrengthFormula
   live?: LiveSectorOverlay | null
 }): ComputedSectorStrength {
   if (!allDates.length || !sectors.length) {
@@ -121,7 +129,13 @@ export function computeSectorStrengthSeries({
       }
       const cumSecPct = (sectorFactor - 1) * 100
       const cumVnPct = (vnFactor - 1) * 100
-      const rs = Number((cumSecPct - cumVnPct).toFixed(2))
+      const rawRs =
+        formula === "ratio"
+          ? vnFactor > 0
+            ? (sectorFactor / vnFactor - 1) * 100
+            : 0
+          : cumSecPct - cumVnPct
+      const rs = Number(rawRs.toFixed(2))
       rsSeries.push(rs)
       cumReturnSeries.push(Number(cumSecPct.toFixed(2)))
     }
@@ -135,7 +149,9 @@ export function computeSectorStrengthSeries({
 
     return {
       sector: item.sector,
+      label: item.label,
       count: item.count,
+      liquidMembers: item.liquidMembers,
       rsSeries,
       cumReturnSeries,
       latestRs,

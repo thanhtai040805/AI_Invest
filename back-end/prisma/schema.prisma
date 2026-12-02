@@ -440,6 +440,24 @@ model stock_themes {
   @@index([theme_code], map: "idx_stock_themes_code")
 }
 
+model theme_index_daily {
+  date           DateTime @db.Date
+  theme_code     String
+  theme_label_vi String
+  weighting      String
+  ret_1d         Float
+  level          Float
+  vni_ret_1d     Float?
+  n_members      Int
+  liquid_members Int
+  cap_coverage   Float
+  degraded       Boolean  @default(false)
+  updated_at     DateTime @default(now()) @db.Timestamptz(6)
+
+  @@id([date, theme_code, weighting])
+  @@index([weighting, date(sort: Desc)], map: "idx_theme_index_daily_w_date")
+}
+
 model job_states {
   job_name     String    @id
   status       String    @default("pending")

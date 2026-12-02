@@ -1,10 +1,10 @@
 "use client"
 
-import { useMemo, useRef, useState, useEffect } from "react"
+import { useMemo, useRef, useState } from "react"
 import { Panel, PercentChange } from "@/components/ui"
 import { Link } from "@/lib/router"
 import { SECTOR_COLOR_PALETTE, formatSectorName } from "@/lib/sector-weights"
-import { computeSectorStrengthSeries } from "@/lib/sector-strength"
+import { computeSectorStrengthSeries, type RelativeStrengthFormula } from "@/lib/sector-strength"
 import { formatVnDateIso, computeTradingSession, resolveLiveSessionDate } from "@/lib/trading-session"
 import { useRealtimeMarket } from "@/lib/use-realtime"
 
@@ -18,7 +18,9 @@ export interface TopSectorStock {
 
 export interface SectorStrengthItem {
   sector: string
+  label?: string
   count: number
+  liquidMembers?: number
   dailyReturns: number[]
   latestChangePct: number | null
   weighting?: "cap" | "equal"
@@ -31,8 +33,12 @@ export interface SectorStrengthPayload {
   dates?: string[]
   vnindexReturns?: number[]
   sectors?: SectorStrengthItem[]
+  taxonomy?: string
+  method?: string
+  rsFormula?: RelativeStrengthFormula
   weighting?: "cap" | "equal" | "mixed"
   degraded?: boolean
+  source?: string
   asOf?: string | null
 }
 
@@ -54,11 +60,13 @@ export function SectorStrengthChart({
   loading,
   timeframe: controlledTimeframe,
   onTimeframeChange,
+  rsFormula = "ratio",
 }: {
   data?: SectorStrengthPayload | null
   loading?: boolean
   timeframe?: string
   onTimeframeChange?: (tf: string) => void
+  rsFormula?: RelativeStrengthFormula
 }) {
   const {
     heatmap: liveHeatmap,
@@ -70,8 +78,7 @@ export function SectorStrengthChart({
   const timeframe = controlledTimeframe ?? internalTimeframe
   const setTimeframe = onTimeframeChange ?? setInternalTimeframe
   const isControlledTimeframe = controlledTimeframe !== undefined
-  const [selectedSectors, setSelectedSectors] = useState<string[]>([])
-  const [initialized, setInitialized] = useState(false)
+  const [selectedSectorsState, setSelectedSectorsState] = useState<string[] | null>(null)
   const [hoveredSector, setHoveredSector] = useState<string | null>(null)
   const [hoveredDateIdx, setHoveredDateIdx] = useState<number | null>(null)
   const [popupPos, setPopupPos] = useState<{ x: number; y: number }>({ x: 24, y: 24 })
@@ -95,12 +102,14 @@ export function SectorStrengthChart({
     return list.filter((s) => s.sector && s.sector !== "OTHER_INDUSTRIALS" && s.count > 0)
   }, [data])
 
-  useEffect(() => {
-    if (!initialized && rawSectors.length > 0) {
-      setSelectedSectors(rawSectors.map((s) => s.sector))
-      setInitialized(true)
-    }
-  }, [rawSectors, initialized])
+  const allSectorCodes = useMemo(() => rawSectors.map((s) => s.sector), [rawSectors])
+  const selectedSectors = selectedSectorsState ?? allSectorCodes
+  const setSelectedSectors = (next: string[] | ((prev: string[]) => string[])) => {
+    setSelectedSectorsState((prev) => {
+      const base = prev ?? allSectorCodes
+      return typeof next === "function" ? next(base) : next
+    })
+  }
 
   const windowSize = TIMEFRAMES[timeframe] ?? 20
   const liveHeatmapTs = liveHeatmap?.lastUpdate ?? liveHeatmap?.asOf ?? null
@@ -124,6 +133,7 @@ export function SectorStrengthChart({
       vnindexReturns: allVn,
       sectors: rawSectors,
       windowSize,
+      formula: rsFormula,
       live: isRealtimeActive
         ? {
             isLive: true,
@@ -142,7 +152,7 @@ export function SectorStrengthChart({
       liveAppended: result.liveAppended,
       series: result.series.map((item) => ({
         ...item,
-        label: formatSectorName(item.sector),
+        label: item.label || formatSectorName(item.sector),
         color: colorBySector.get(item.sector) ?? SECTOR_COLOR_PALETTE[0],
       })),
     }
@@ -150,6 +160,7 @@ export function SectorStrengthChart({
     data,
     rawSectors,
     windowSize,
+    rsFormula,
     liveSectorChangeMap,
     liveHeatmapTs,
     liveIndicesTs,

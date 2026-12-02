@@ -97,6 +97,7 @@ class DailyETLPipeline:
                 ("corporate_actions", self.step_corporate_actions),
                 ("technical_indicators", self.step_technical_indicators),
                 ("market_cap_sync", self.step_market_cap_sync),
+                ("sector_strength", self.step_sector_strength),
                 ("garch_volatility", self.step_garch_volatility),
                 ("beta_alpha", self.step_beta_alpha),
                 ("insider_trades", self.step_insider_trades),
@@ -246,6 +247,18 @@ class DailyETLPipeline:
             return result
         except Exception as e:
             logger.error("ETL: market_cap_sync failed: %s", e)
+            return {"status": "failed", "error": str(e)}
+
+    async def step_sector_strength(self) -> Dict[str, Any]:
+        """Precompute daily VN theme indices (`cap_25` + `equal`) into `theme_index_daily`."""
+        logger.info("ETL: sector_strength — computing theme_index_daily...")
+        try:
+            from app.infrastructure.data_pipelines.sector_strength_etl import sync_theme_indices
+            result = await asyncio.to_thread(sync_theme_indices, trade_date=self.trade_date)
+            logger.info("ETL: sector_strength — %d rows (%d themes)", result.get("rows", 0), result.get("themes", 0))
+            return result
+        except Exception as e:
+            logger.error("ETL: sector_strength failed: %s", e)
             return {"status": "failed", "error": str(e)}
 
     # ── Step: Insider Trades ──────────────────────────────────────────

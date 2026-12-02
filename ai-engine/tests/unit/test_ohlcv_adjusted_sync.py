@@ -166,6 +166,7 @@ def test_daily_etl_runs_corporate_actions_right_after_ohlcv_backfill(monkeypatch
     for step_name in (
         "step_technical_indicators",
         "step_market_cap_sync",
+        "step_sector_strength",
         "step_garch_volatility",
         "step_beta_alpha",
         "step_insider_trades",

@@ -91,6 +91,19 @@ test('computeSectorStrengthSeries updates in-place on same day only when live, a
   assert.equal(stale.series[0].latestRs, 0.3);
 });
 
+test('computeSectorStrengthSeries supports multiplicative ratio RS formula ((1+R_theme)/(1+R_vni) - 1)', () => {
+  const res = computeSectorStrengthSeries({
+    dates: ['2026-11-30', '2026-12-01', '2026-12-02'],
+    vnindexReturns: [0.0, 0.0, 10.0],
+    sectors: [{ sector: 'NGAN_HANG', label: 'Ngân hàng', count: 23, dailyReturns: [0.0, 10.0, 10.0], latestChangePct: 10.0, topStocks: [] }],
+    windowSize: 20,
+    formula: 'ratio',
+  });
+  assert.equal(res.series[0].label, 'Ngân hàng');
+  // Theme compounded +21%, VNI compounded +10% -> (1.21 / 1.10 - 1) * 100 = +10.00%
+  assert.equal(res.series[0].latestRs, 10.0);
+});
+
 test('computeTradingSession disables projection and 15m countdown on weekends and holidays', () => {
   // Saturday 2026-12-05 10:00 ICT
   const sat = computeTradingSession(new Date('2026-12-05T03:00:00Z'));
