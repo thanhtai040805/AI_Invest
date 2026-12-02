@@ -40,10 +40,33 @@ def _load_theme_map(cur) -> dict[str, tuple[str, str]]:
     return themes_map
 
 
+def rebase_daily_levels(
+    write_df: pd.DataFrame,
+    prior_levels: dict[tuple[str, str], float],
+) -> pd.DataFrame:
+    """Chain `level` smoothly from stored prior-day levels so daily upserts never break historical series."""
+    if write_df is None or write_df.empty or not prior_levels:
+        return write_df.copy() if write_df is not None else pd.DataFrame()
+
+    out = write_df.sort_values(["theme_code", "weighting", "date"]).copy()
+    for (theme_code, weighting), idx in out.groupby(["theme_code", "weighting"], sort=False).groups.items():
+        prior = prior_levels.get((str(theme_code), str(weighting)))
+        if prior is None or prior <= 0:
+            continue
+        lvl = float(prior)
+        rebased_vals: list[float] = []
+        for ret_pct in out.loc[idx, "ret_1d"]:
+            lvl *= 1.0 + float(ret_pct or 0.0) / 100.0
+            rebased_vals.append(round(lvl, 4))
+        out.loc[idx, "level"] = rebased_vals
+    return out.sort_values(["date", "theme_code", "weighting"]).reset_index(drop=True)
+
+
 def sync_theme_indices(
     trade_date: date | None = None,
     lookback_days: int = 420,
     full_history: bool = False,
+    daily_write_days: int = 10,
 ) -> dict[str, Any]:
     """Compute and upsert `theme_index_daily` (`cap_25` and `equal`) for HOSE VN themes."""
     target_date = trade_date or datetime.now(TZ_VN).date()
@@ -59,7 +82,7 @@ def sync_theme_indices(
         cur.execute(
             """
             SELECT m.ticker, m.date, m.close_adj, m.close_unadj, m.volume_total,
-                   COALESCE(m.market_cap, s.market_cap) AS market_cap
+                   m.market_cap AS market_cap
             FROM market_data_daily m
             JOIN stocks s ON s.symbol = m.ticker AND s.exchange IN ('HOSE', 'HSX')
             WHERE m.date >= %s
@@ -93,6 +116,35 @@ def sync_theme_indices(
         if result_df.empty:
             return {"status": "empty", "rows": 0, "themes": 0}
 
+        write_df = result_df
+        if not full_history:
+            cur.execute("SELECT MAX(date) FROM theme_index_daily")
+            latest_row = cur.fetchone()
+            latest_stored = latest_row[0] if latest_row and latest_row[0] is not None else None
+            if latest_stored is not None:
+                default_cutoff = target_date - timedelta(days=daily_write_days)
+                effective_cutoff = min(default_cutoff, latest_stored + timedelta(days=1))
+                write_df = result_df[result_df["date"] >= effective_cutoff].copy()
+                if not write_df.empty:
+                    cur.execute(
+                        """
+                        SELECT DISTINCT ON (theme_code, weighting) theme_code, weighting, level
+                        FROM theme_index_daily
+                        WHERE date < %s
+                        ORDER BY theme_code, weighting, date DESC
+                        """,
+                        (effective_cutoff,),
+                    )
+                    prior_levels = {
+                        (str(t), str(w)): float(lvl)
+                        for t, w, lvl in cur.fetchall()
+                        if lvl is not None and float(lvl) > 0
+                    }
+                    write_df = rebase_daily_levels(write_df, prior_levels)
+
+        if write_df.empty:
+            return {"status": "empty", "rows": 0, "themes": 0}
+
         upsert_rows = [
             (
                 row.date,
@@ -107,7 +159,7 @@ def sync_theme_indices(
                 float(row.cap_coverage),
                 bool(row.degraded),
             )
-            for row in result_df.itertuples(index=False)
+            for row in write_df.itertuples(index=False)
         ]
 
         execute_values(
@@ -138,9 +190,9 @@ def sync_theme_indices(
         return {
             "status": "success",
             "rows": len(upsert_rows),
-            "themes": int(result_df["theme_code"].nunique()),
-            "dates": int(result_df["date"].nunique()),
-            "latest_date": str(result_df["date"].max()),
+            "themes": int(write_df["theme_code"].nunique()),
+            "dates": int(write_df["date"].nunique()),
+            "latest_date": str(write_df["date"].max()),
         }
     except Exception:
         conn.rollback()

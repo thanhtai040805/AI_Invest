@@ -51,6 +51,10 @@ VCI_HEADERS = {
 VND_PER_PAR_SHARE = 10_000.0
 ADJ_JUMP_MATCH_TOLERANCE = 0.08
 PRE_HISTORY_SPLIT_MIN_JUMP = 1.08
+PENDING_SPLIT_LOOKBACK_SESSIONS = 10
+PENDING_SPLIT_MIN_JUMP = 1.02
+PENDING_SPLIT_ACTION_WINDOW_DAYS = 3
+PENDING_SPLIT_UPDATED_TOLERANCE = 0.95
 
 
 def _quarter_end_date(year: int, quarter: int) -> date | None:
@@ -355,18 +359,151 @@ def build_pit_shares_series(
     return result
 
 
-def _upsert_screening_snapshot(cur, screening: dict[str, dict[str, Any]], as_of_date: date) -> dict[str, int]:
+def _find_recent_split_jump(
+    recent_bars: list[dict[str, Any]],
+    split_action_dates: list[date],
+    lookback_sessions: int = PENDING_SPLIT_LOOKBACK_SESSIONS,
+) -> tuple[date, float] | None:
+    """Find the most recent adj_factor jump (>= 1.02) matching a STOCK_DIVIDEND/SPLIT action within ±3 days."""
+    if not recent_bars or not split_action_dates:
+        return None
+    bars = sorted(recent_bars, key=lambda b: b["date"])
+    window = bars[-(lookback_sessions + 1):]
+    jumps = _extract_adj_jumps(window)
+    matched: list[tuple[date, float]] = []
+    for bar_date, jump in jumps:
+        if jump < PENDING_SPLIT_MIN_JUMP:
+            continue
+        if any(abs((bar_date - act_dt).days) <= PENDING_SPLIT_ACTION_WINDOW_DAYS for act_dt in split_action_dates):
+            matched.append((bar_date, jump))
+    return matched[-1] if matched else None
+
+
+def compute_pending_split_factor(
+    recent_bars: list[dict[str, Any]],
+    split_action_dates: list[date],
+    prior_vietcap_shares: float | None,
+    current_vietcap_shares: float,
+) -> float:
+    """Return 1.0 if Vietcap already reflects a recent stock split/dividend; otherwise return compensation factor."""
+    prior_sh = _positive_float(prior_vietcap_shares)
+    cur_sh = _positive_float(current_vietcap_shares)
+    if prior_sh is None or cur_sh is None:
+        return 1.0
+
+    hit = _find_recent_split_jump(recent_bars, split_action_dates)
+    if hit is None:
+        return 1.0
+
+    _, jump = hit
+    shares_ratio = cur_sh / prior_sh
+    if shares_ratio >= jump * PENDING_SPLIT_UPDATED_TOLERANCE:
+        return 1.0
+    return jump / shares_ratio
+
+
+def _resolve_pending_split_adjustments(
+    cur,
+    screening: dict[str, dict[str, Any]],
+    as_of_date: date,
+) -> dict[str, float]:
+    """Check symbols with recent STOCK_DIVIDEND/SPLIT actions for 0–2 session Vietcap share-count lag."""
+    symbols = list(screening.keys())
+    if not symbols:
+        return {}
+
+    cur.execute(
+        """
+        SELECT symbol, action_date
+        FROM corporate_actions
+        WHERE symbol = ANY(%s)
+          AND action_type IN ('STOCK_DIVIDEND', 'SPLIT')
+          AND action_date >= %s
+          AND action_date <= %s
+        ORDER BY symbol, action_date ASC
+        """,
+        (symbols, as_of_date - timedelta(days=25), as_of_date + timedelta(days=PENDING_SPLIT_ACTION_WINDOW_DAYS)),
+    )
+    actions_by_sym: dict[str, list[date]] = {}
+    for sym, act_dt in cur.fetchall():
+        if sym and act_dt is not None:
+            actions_by_sym.setdefault(str(sym).strip().upper(), []).append(act_dt)
+
+    if not actions_by_sym:
+        return {}
+
+    adjustments: dict[str, float] = {}
+    for sym, act_dates in actions_by_sym.items():
+        info = screening.get(sym)
+        if not info:
+            continue
+        cur.execute(
+            """
+            SELECT date, close_adj, close_unadj
+            FROM (
+                SELECT date, close_adj, close_unadj
+                FROM market_data_daily
+                WHERE ticker = %s
+                  AND date <= %s
+                  AND close_unadj > 0
+                  AND close_adj > 0
+                ORDER BY date DESC
+                LIMIT %s
+            ) sub
+            ORDER BY date ASC
+            """,
+            (sym, as_of_date, PENDING_SPLIT_LOOKBACK_SESSIONS + 5),
+        )
+        recent_bars = [
+            {"date": r[0], "close_adj": r[1], "close_unadj": r[2]}
+            for r in cur.fetchall()
+        ]
+        hit = _find_recent_split_jump(recent_bars, act_dates)
+        if hit is None:
+            continue
+        jump_date, _ = hit
+        cur.execute(
+            """
+            SELECT shares_outstanding
+            FROM instrument_shares_history
+            WHERE symbol = %s
+              AND source = 'vietcap_iq_screening'
+              AND effective_date < %s
+              AND shares_outstanding > 0
+            ORDER BY effective_date DESC
+            LIMIT 1
+            """,
+            (sym, jump_date),
+        )
+        prior_row = cur.fetchone()
+        prior_shares = float(prior_row[0]) if prior_row and prior_row[0] is not None else None
+        factor = compute_pending_split_factor(
+            recent_bars=recent_bars,
+            split_action_dates=act_dates,
+            prior_vietcap_shares=prior_shares,
+            current_vietcap_shares=float(info["shares_outstanding"]),
+        )
+        if factor > 1.0 + 1e-6:
+            adjustments[sym] = factor
+    return adjustments
+
+
+def _upsert_screening_snapshot(cur, screening: dict[str, dict[str, Any]], as_of_date: date) -> dict[str, Any]:
     """Upsert daily Vietcap IQ shares into instrument_master, instrument_shares_history, and stock_themes."""
+    pending_adjustments = _resolve_pending_split_adjustments(cur, screening, as_of_date)
     master_rows = []
     history_rows = []
     theme_rows = []
     for sym, info in screening.items():
-        shares = info["shares_outstanding"]
+        raw_shares = int(info["shares_outstanding"])
+        factor = pending_adjustments.get(sym, 1.0)
+        effective_shares = round(raw_shares * factor)
         icb_lv4 = info.get("icb_code_lv4")
         vi_sector = info.get("vi_sector")
         theme_code = classify_theme(sym, icb_code_lv4=icb_lv4, industry=vi_sector)
-        master_rows.append((sym, shares))
-        history_rows.append((sym, as_of_date, shares, "vietcap_iq_screening"))
+        master_rows.append((sym, effective_shares))
+        # Always persist raw Vietcap snapshot in history so split-lag checks stay idempotent
+        history_rows.append((sym, as_of_date, raw_shares, "vietcap_iq_screening"))
         theme_rows.append((sym, theme_code, theme_label_vi(theme_code), icb_lv4, "vietcap_iq_icb4"))
 
     if master_rows:
@@ -419,6 +556,7 @@ def _upsert_screening_snapshot(cur, screening: dict[str, dict[str, Any]], as_of_
         "instrument_master_upserted": len(master_rows),
         "shares_history_upserted": len(history_rows),
         "themes_upserted": len(theme_rows),
+        "pending_split_adjusted": sorted(pending_adjustments.keys()),
     }
 
 
@@ -492,7 +630,12 @@ def sync_daily_market_cap(trade_date: date | None = None) -> dict[str, Any]:
         upsert_counts = (
             _upsert_screening_snapshot(cur, screening, target_date)
             if screening
-            else {"instrument_master_upserted": 0, "shares_history_upserted": 0, "themes_upserted": 0}
+            else {
+                "instrument_master_upserted": 0,
+                "shares_history_upserted": 0,
+                "themes_upserted": 0,
+                "pending_split_adjusted": [],
+            }
         )
         mdd_updated, stocks_updated = _update_daily_and_stocks_market_cap(cur, target_date)
         conn.commit()

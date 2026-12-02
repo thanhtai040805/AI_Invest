@@ -79,3 +79,135 @@ def test_order_flow_accumulator_and_stream_hub_trade_extra_integration(monkeypat
     assert hub_rows[0][0] == "TCB"
     assert hub_rows[0][2] == 5_000  # buy_active_vol
     assert hub_rows[0][3] == 0      # sell_active_vol
+
+
+def test_order_flow_flush_uses_additive_delta_survives_restart_and_preserves_on_error(monkeypatch):
+    from app.domain.services.quant import order_flow as of_mod
+    from app.infrastructure.database import connection as db_conn_mod
+
+    flushes: list[tuple[str, list[tuple]]] = []
+    should_fail = {"commit": False}
+
+    class _FakeCur:
+        def close(self):
+            pass
+
+    class _FakeConn:
+        def cursor(self):
+            return _FakeCur()
+
+        def commit(self):
+            if should_fail["commit"]:
+                raise RuntimeError("db timeout")
+
+        def rollback(self):
+            pass
+
+        def close(self):
+            pass
+
+    def _fake_exec_values(cur, sql, rows, template=None, page_size=500):
+        flushes.append((sql, list(rows)))
+
+    monkeypatch.setattr(db_conn_mod, "get_raw_connection", lambda: _FakeConn())
+    monkeypatch.setattr(of_mod, "execute_values", _fake_exec_values)
+
+    d = date(2026, 12, 2)
+    acc1 = OrderFlowAccumulator()
+    acc1.record("TCB", 10_000, 21_000.0, 1, d)
+    assert acc1.flush_to_db() == 1
+    assert len(flushes) == 1
+    sql1, rows1 = flushes[0]
+    assert "GREATEST(" not in sql1
+    assert "daily_order_flow.buy_active_vol + EXCLUDED.buy_active_vol" in sql1
+    assert rows1[0][2] == 10_000  # first delta
+
+    # Second flush after +3,000 shares sends ONLY delta (3,000), not cumulative 13,000
+    acc1.record("TCB", 3_000, 21_100.0, 1, d)
+    assert acc1.flush_to_db() == 1
+    assert flushes[1][1][0][2] == 3_000
+
+    # No new ticks -> no DB write
+    assert acc1.flush_to_db() == 0
+    assert len(flushes) == 2
+
+    # Simulate commit failure -> unflushed delta MUST be preserved and retried on next flush
+    acc1.record("TCB", 2_000, 21_200.0, 1, d)
+    should_fail["commit"] = True
+    with pytest.raises(RuntimeError, match="db timeout"):
+        acc1.flush_to_db()
+    should_fail["commit"] = False
+    assert acc1.flush_to_db() == 1
+    assert flushes[-1][1][0][2] == 2_000
+
+    # Simulate process restart (fresh accumulator) -> sends 4,000 delta which DB adds to prior 15,000
+    acc2 = OrderFlowAccumulator()
+    acc2.record("TCB", 4_000, 21_300.0, 1, d)
+    assert acc2.flush_to_db() == 1
+    assert flushes[-1][1][0][2] == 4_000
+
+
+def test_order_flow_side_diagnostic_matrix_classifies_aggressor_and_flushes_redis_delta(monkeypatch):
+    acc = OrderFlowAccumulator()
+    d = date(2026, 12, 2)
+
+    # Normal book: bid 21,150 / ask 21,200
+    acc.record("TCB", 1_000, 21_200.0, 1, d, best_bid=21_150.0, best_ask=21_200.0)  # buy|buy
+    acc.record("TCB", 2_000, 21_150.0, 2, d, best_bid=21_150.0, best_ask=21_200.0)  # sell|sell
+    acc.record("TCB", 500, 21_150.0, 1, d, best_bid=21_150.0, best_ask=21_200.0)    # buy|sell (disagree)
+    acc.record("TCB", 300, 21_175.0, 1, d, best_bid=21_150.0, best_ask=21_200.0)    # buy|mid
+    # Locked/crossed auction book -> ambiguous, not miscounted as buy/sell aggressor
+    acc.record("TCB", 900, 21_200.0, 1, d, best_bid=21_200.0, best_ask=21_200.0)    # buy|ambiguous
+
+    ops: list[tuple] = []
+
+    class _FakePipe:
+        def hincrby(self, key, field, amount):
+            ops.append(("hincrby", key, field, amount))
+
+        def expire(self, key, ttl):
+            ops.append(("expire", key, ttl))
+
+        def execute(self):
+            ops.append(("execute",))
+
+    class _FakeRedis:
+        def pipeline(self):
+            return _FakePipe()
+
+    flushed_fields = acc.flush_side_diag_to_redis(redis_client=_FakeRedis())
+    assert flushed_fields == 5
+    hincrs = {(item[1], item[2]): item[3] for item in ops if item[0] == "hincrby"}
+    assert hincrs[("order_flow:side_diag:2026-12-02", "buy|buy")] == 1_000
+    assert hincrs[("order_flow:side_diag:2026-12-02", "sell|sell")] == 2_000
+    assert hincrs[("order_flow:side_diag:2026-12-02", "buy|sell")] == 500
+    assert hincrs[("order_flow:side_diag:2026-12-02", "buy|mid")] == 300
+    assert hincrs[("order_flow:side_diag:2026-12-02", "buy|ambiguous")] == 900
+    assert ("expire", "order_flow:side_diag:2026-12-02", 14 * 86400) in ops
+
+    # No new ticks -> second flush is a no-op
+    ops.clear()
+    assert acc.flush_side_diag_to_redis(redis_client=_FakeRedis()) == 0
+    assert ops == []
+
+    # Integration with DnseStreamHub._on_trade_extra using cached _orderbooks
+    hub = stream_hub.DnseStreamHub()
+    hub._orderbooks["TCB"] = {
+        "bids": [{"price": 21_100.0, "volume": 5000}, {"price": 21_150.0, "volume": 1000}],
+        "asks": [{"price": 21_250.0, "volume": 3000}, {"price": 21_200.0, "volume": 2000}],
+    }
+    monkeypatch.setattr(stream_hub, "set_cache", lambda *a, **kw: None)
+    monkeypatch.setattr(stream_hub, "push_to_list", lambda *a, **kw: None)
+    monkeypatch.setattr(stream_hub, "publish_json", lambda *a, **kw: None)
+    hub._on_trade_extra(SimpleNamespace(
+        symbol="TCB",
+        price=21.2,
+        quantity=1_500,
+        side=1,
+        time="2026-12-02 10:15:00.000",
+        receivedAt=1796181300.0,
+    ))
+    ops.clear()
+    hub._order_flow.flush_side_diag_to_redis(redis_client=_FakeRedis())
+    hub_hincrs = {(item[1], item[2]): item[3] for item in ops if item[0] == "hincrby"}
+    assert hub_hincrs[("order_flow:side_diag:2026-12-02", "buy|buy")] == 1_500

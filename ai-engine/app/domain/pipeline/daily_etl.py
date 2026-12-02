@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time as dt_time, timedelta, timezone
 from typing import Any, Callable, Coroutine, Dict, List, Optional
 
 from app.infrastructure.monitoring.job_state_service import (
@@ -32,8 +32,14 @@ from app.infrastructure.monitoring.job_state_service import (
 logger = logging.getLogger("ai_engine.etl")
 
 TZ_VN = timezone(timedelta(hours=7))
+EOD_COMPLETENESS_CUTOFF = dt_time(18, 0)
 
 JOB_NAME = "daily_etl"
+
+
+def _now_vn() -> datetime:
+    """Current Vietnam wall-clock time (isolated helper for deterministic unit tests)."""
+    return datetime.now(TZ_VN)
 
 
 # ── Market calendar helpers ──────────────────────────────────────────────
@@ -128,12 +134,8 @@ class DailyETLPipeline:
                             if prev_session_rows > 0
                             else 1
                         )
-                        if target_rows < min_required:
-                            reason = (
-                                f"Incomplete OHLCV for {self.trade_date}: "
-                                f"{target_rows}/{prev_session_rows or min_required} symbols (<95% gate); "
-                                "retry after source data arrives"
-                            )
+                        if target_rows <= 0:
+                            reason = f"No OHLCV rows for {self.trade_date} yet; retry after source data arrives"
                             logger.warning("ETL waiting for EOD data: %s", reason)
                             set_failed(JOB_NAME, reason)
                             return {
@@ -141,6 +143,43 @@ class DailyETLPipeline:
                                 "trade_date": str(self.trade_date),
                                 "steps": results,
                                 "reason": reason,
+                            }
+                        if target_rows < min_required:
+                            deadline = datetime.combine(self.trade_date, EOD_COMPLETENESS_CUTOFF, TZ_VN)
+                            if _now_vn() < deadline:
+                                reason = (
+                                    f"Incomplete OHLCV for {self.trade_date}: "
+                                    f"{target_rows}/{prev_session_rows or min_required} symbols (<95% gate); "
+                                    "retry after source data arrives"
+                                )
+                                logger.warning("ETL waiting for EOD data: %s", reason)
+                                set_failed(JOB_NAME, reason)
+                                return {
+                                    "status": "WAITING_FOR_EOD_DATA",
+                                    "trade_date": str(self.trade_date),
+                                    "steps": results,
+                                    "reason": reason,
+                                }
+                            coverage = (
+                                round(target_rows / prev_session_rows, 4)
+                                if prev_session_rows > 0
+                                else 1.0
+                            )
+                            logger.warning(
+                                "ETL proceeding past %s ICT cutoff with degraded OHLCV coverage for %s: %d/%d (%.1f%%)",
+                                EOD_COMPLETENESS_CUTOFF.strftime("%H:%M"),
+                                self.trade_date,
+                                target_rows,
+                                prev_session_rows,
+                                coverage * 100.0,
+                            )
+                            results["eod_completeness"] = {
+                                "degraded": True,
+                                "target_rows": target_rows,
+                                "prev_session_rows": prev_session_rows,
+                                "min_required": min_required,
+                                "coverage": coverage,
+                                "cutoff_ict": EOD_COMPLETENESS_CUTOFF.strftime("%H:%M"),
                             }
                         self._adjusted_symbols.update(
                             str(s).strip().upper()

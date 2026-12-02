@@ -12,6 +12,7 @@ import {
   CAP_WEIGHT_MIN_COVERAGE,
   computeIntradayProjection,
   mapSuperStockRow,
+  ORDER_FLOW_SIDE_VERIFIED,
 } from './market.utils';
 import { hasMarketPrice, mergeMarketQuote } from '../../services/marketQuote.service';
 
@@ -344,7 +345,7 @@ async function dbHeatmap() {
 
 async function dbSectorStrength(requestedWeighting: 'cap_25' | 'equal' = 'cap_25') {
   const weightingKey = requestedWeighting === 'equal' ? 'equal' : 'cap_25';
-  return cached(`market:sector-strength:v3:${weightingKey}`, 300, async () => {
+  return cached(`market:sector-strength:v4:${weightingKey}`, 300, async () => {
     // 1. Prefer precomputed VN 22-theme indices from `theme_index_daily` (O(1) indexed read)
     const themeRows = await prisma.$queryRaw<Array<{
       date: Date;
@@ -377,9 +378,13 @@ async function dbSectorStrength(requestedWeighting: 'cap_25' | 'equal' = 'cap_25
       JOIN recent_dates rd ON rd.date = t.date
       WHERE t.weighting = ${weightingKey}
       ORDER BY t.date ASC, t.theme_code ASC
-    `.catch(() => []);
+    `.catch((err) => {
+      console.warn('[market/sector-strength] theme_index_daily query failed, falling back to legacy ICB:', err);
+      return [];
+    });
 
     if (themeRows.length > 0) {
+      let topStocksDegraded = false;
       const topThemeStocks = await prisma.$queryRaw<Array<{
         symbol: string;
         name: string;
@@ -414,8 +419,11 @@ async function dbSectorStrength(requestedWeighting: 'cap_25' | 'equal' = 'cap_25
           SELECT d.ticker,
                  COUNT(*)::int AS total_sessions
           FROM market_data_daily d
+          CROSS JOIN bounds b
           JOIN stocks s ON s.symbol = d.ticker AND s.exchange IN ('HOSE', 'HSX')
-          WHERE d.close_unadj > 0
+          WHERE d.date > b.max_date - INTERVAL '150 days'
+            AND d.date <= b.max_date
+            AND d.close_unadj > 0
           GROUP BY d.ticker
           HAVING COUNT(*) >= 60
         ),
@@ -460,7 +468,11 @@ async function dbSectorStrength(requestedWeighting: 'cap_25' | 'equal' = 'cap_25
         LEFT JOIN prev_day pd USING (symbol)
         WHERE sw.avg_val_20d >= 3000000000
           AND sw.c_end > 0
-      `.catch(() => []);
+      `.catch((err) => {
+        topStocksDegraded = true;
+        console.warn('[market/sector-strength] topThemeStocks query failed:', err);
+        return [];
+      });
 
       const dateSet = Array.from(
         new Set(themeRows.map((r) => new Date(r.date).toISOString().slice(0, 10))),
@@ -473,6 +485,7 @@ async function dbSectorStrength(requestedWeighting: 'cap_25' | 'equal' = 'cap_25
         liquidMembers: number;
         returns: number[];
         latestCapCoverage: number;
+        latestDegraded: boolean;
         degradedDays: number;
       }>();
 
@@ -491,6 +504,7 @@ async function dbSectorStrength(requestedWeighting: 'cap_25' | 'equal' = 'cap_25
             liquidMembers: row.liquid_members,
             returns: new Array<number>(dateSet.length).fill(0),
             latestCapCoverage: row.cap_coverage,
+            latestDegraded: Boolean(row.degraded),
             degradedDays: 0,
           };
           themeMap.set(row.theme_code, entry);
@@ -500,6 +514,8 @@ async function dbSectorStrength(requestedWeighting: 'cap_25' | 'equal' = 'cap_25
         entry.liquidMembers = row.liquid_members;
         entry.returns[idx] = Number(Number(row.ret_1d).toFixed(3));
         entry.latestCapCoverage = Number(row.cap_coverage ?? 0);
+        // themeRows is ordered by date ASC, so latestDegraded reflects the most recent session
+        entry.latestDegraded = Boolean(row.degraded);
         if (row.degraded) entry.degradedDays += 1;
       }
 
@@ -523,7 +539,7 @@ async function dbSectorStrength(requestedWeighting: 'cap_25' | 'equal' = 'cap_25
       const sectors = Array.from(themeMap.entries()).map(([themeCode, info]) => {
         const latestRet = info.returns.length ? info.returns[info.returns.length - 1] : null;
         const effectiveWeighting: 'cap' | 'equal' =
-          weightingKey === 'equal' || info.degradedDays > 0 ? 'equal' : 'cap';
+          weightingKey === 'equal' || info.latestDegraded ? 'equal' : 'cap';
         return {
           sector: themeCode,
           label: info.label,
@@ -533,7 +549,8 @@ async function dbSectorStrength(requestedWeighting: 'cap_25' | 'equal' = 'cap_25
           latestChangePct: latestRet,
           weighting: effectiveWeighting,
           capCoverage: info.latestCapCoverage,
-          degraded: weightingKey === 'cap_25' && info.degradedDays > 0,
+          degraded: weightingKey === 'cap_25' && info.latestDegraded,
+          degradedDays: info.degradedDays,
           topStocks: topByTheme.get(themeCode) ?? [],
         };
       });
@@ -548,6 +565,7 @@ async function dbSectorStrength(requestedWeighting: 'cap_25' | 'equal' = 'cap_25
         rsFormula: 'ratio',
         weighting: weightingKey === 'equal' ? 'equal' : anyDegraded ? 'mixed' : 'cap',
         degraded: anyDegraded,
+        topStocksDegraded,
         asOf: dateSet[dateSet.length - 1] ?? null,
         source: 'theme_index_daily',
       };
@@ -738,7 +756,8 @@ async function dbSectorStrength(requestedWeighting: 'cap_25' | 'equal' = 'cap_25
         latestChangePct: latestRet,
         weighting: info.latestWeighting,
         capCoverage: info.latestCapCoverage,
-        degraded: info.latestWeighting !== 'cap' || info.degradedDays > 0,
+        degraded: info.latestWeighting !== 'cap',
+        degradedDays: info.degradedDays,
         topStocks: topBySector.get(sector) ?? [],
       };
     });
@@ -763,7 +782,7 @@ async function dbSectorStrength(requestedWeighting: 'cap_25' | 'equal' = 'cap_25
 
 async function dbSuperStocks(filterSymbol?: string) {
   const symKey = filterSymbol ? filterSymbol.trim().toUpperCase() : 'ALL';
-  const basePayload = await cached(`market:super-stocks:v5:${symKey}`, 120, async () => {
+  const basePayload = await cached(`market:super-stocks:v6:${symKey}`, 120, async () => {
     const rows = await prisma.$queryRaw<Array<Record<string, unknown>>>`
       WITH date_range AS (
         SELECT date
@@ -963,6 +982,7 @@ async function dbSuperStocks(filterSymbol?: string) {
     const [vsaRows, flowRows] = await Promise.all([
       prisma.$queryRaw<Array<{
         symbol: string;
+        date: Date;
         ru_nen: boolean;
         test_cung: boolean;
         dong_tien: boolean;
@@ -970,11 +990,14 @@ async function dbSuperStocks(filterSymbol?: string) {
         vsa_score: number;
         signal_tier: string;
       }>>`
-        SELECT v.symbol, v.ru_nen, v.test_cung, v.dong_tien, v.mo_mua,
+        SELECT v.symbol, v.date, v.ru_nen, v.test_cung, v.dong_tien, v.mo_mua,
                v.vsa_score::float8 AS vsa_score, v.signal_tier
         FROM vsa_signals_daily v
         WHERE v.date = (SELECT MAX(date) FROM vsa_signals_daily)
-      `.catch(() => []),
+      `.catch((err) => {
+        console.warn('[market/super-stocks] vsa_signals_daily query failed:', err);
+        return [];
+      }),
       prisma.$queryRaw<Array<{
         symbol: string;
         sessions: number;
@@ -994,11 +1017,19 @@ async function dbSuperStocks(filterSymbol?: string) {
         FROM ranked
         WHERE rn <= 42
         GROUP BY symbol
-      `.catch(() => []),
+      `.catch((err) => {
+        console.warn('[market/super-stocks] daily_order_flow query failed:', err);
+        return [];
+      }),
     ]);
 
     const vsaBySymbol = new Map(vsaRows.map((r) => [r.symbol, r]));
     const flowBySymbol = new Map(flowRows.map((r) => [r.symbol, r]));
+    const hasVsaV2 = vsaRows.length > 0;
+    const vsaAsOf = vsaRows[0]?.date ? new Date(vsaRows[0].date).toISOString().slice(0, 10) : null;
+    const rawAsOf = rows[0]?.as_of;
+    const asOfStr = rawAsOf ? new Date(rawAsOf as string | Date).toISOString().slice(0, 10) : null;
+    const vsaStale = hasVsaV2 && asOfStr !== null && vsaAsOf !== asOfStr;
 
     const items = rows.map((row) => {
       const sym = String(row.symbol ?? '');
@@ -1006,6 +1037,7 @@ async function dbSuperStocks(filterSymbol?: string) {
       const flow = flowBySymbol.get(sym);
       return mapSuperStockRow({
         ...row,
+        vsa_v2_mode: hasVsaV2,
         vsa_v2_present: Boolean(vsa),
         vsa_v2_ru_nen: vsa?.ru_nen ?? false,
         vsa_v2_test_cung: vsa?.test_cung ?? false,
@@ -1022,16 +1054,18 @@ async function dbSuperStocks(filterSymbol?: string) {
 
     const anyOrderFlow = items.some((it) => it.buyforce_method === 'order_flow_42d');
     const maxFlowSessions = items.reduce((m, it) => Math.max(m, it.order_flow_sessions), 0);
-    const hasVsaV2 = vsaRows.length > 0;
 
     return {
       items,
       total: items.length,
       vsaVersion: hasVsaV2 ? 'v2' : 'legacy_fallback',
+      vsaAsOf,
+      vsaStale,
       signalTier: items.some((it) => it.signal_tier === 'validated') ? 'validated' : 'descriptive',
       buyforceMethod: anyOrderFlow ? 'order_flow_42d' : 'ohlc_bvc_mfi_estimate',
       orderFlowSessions: maxFlowSessions,
       orderFlowRequiredSessions: 42,
+      orderFlowSideVerified: ORDER_FLOW_SIDE_VERIFIED,
       indicatorsMissingCount: items.filter((it) => it.indicators_missing).length,
       asOf: rows[0]?.as_of ?? null,
       source: hasVsaV2 ? 'vsa_signals_daily' : 'postgres',

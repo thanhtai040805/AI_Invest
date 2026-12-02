@@ -4,10 +4,11 @@ DailyETL 95% completeness gate, VN themes, live stream_hub marketCap, and liquid
 from __future__ import annotations
 
 import asyncio
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 
 import pandas as pd
+import pytest
 
 from app.domain.pipeline import daily_etl as daily_etl_module
 from app.domain.services.quant.liquid_universe import (
@@ -221,6 +222,12 @@ def test_daily_etl_enforces_95pct_ohlcv_completeness_gate_and_runs_market_cap_sy
     monkeypatch.setattr(daily_etl_module, "set_running", lambda *a, **kw: None)
     monkeypatch.setattr(daily_etl_module, "set_completed", lambda *a, **kw: None)
     monkeypatch.setattr(daily_etl_module, "set_failed", lambda *a, **kw: None)
+    # Freeze VN clock to 15:30 ICT (before 18:00 cutoff) so partial gate waits deterministically
+    monkeypatch.setattr(
+        daily_etl_module,
+        "_now_vn",
+        lambda: datetime(2026, 12, 2, 15, 30, tzinfo=daily_etl_module.TZ_VN),
+    )
 
     # Case 1: only 300/370 candles arrived (81.1% < 95%) -> MUST wait and NOT run derived steps
     async def partial_ohlcv():
@@ -365,3 +372,126 @@ def test_liquid_universe_filters_by_3b_vnd_20d_avg_and_60_sessions():
     assert "3000000000" in cte
     assert "60" in cte
     assert "close_unadj * 1000.0" in cte
+
+
+def test_compute_pending_split_factor_guards_vietcap_lag_and_ignores_updated_or_cash_div():
+    # TCB 50% stock dividend ex-date 2026-10-29: adj_factor jumps from 0.6667 to 1.0 (jump = 1.50)
+    recent_bars = [
+        {"date": date(2026, 10, 27), "close_adj": 22.37, "close_unadj": 33.555},
+        {"date": date(2026, 10, 28), "close_adj": 22.33, "close_unadj": 33.495},
+        {"date": date(2026, 10, 29), "close_adj": 22.35, "close_unadj": 22.35},
+        {"date": date(2026, 10, 30), "close_adj": 22.40, "close_unadj": 22.40},
+    ]
+    split_dates = [date(2026, 10, 29)]
+    prior_sh = 7_086_240_400.0
+    updated_sh = 10_629_355_539.0
+
+    # 1. Vietcap already updated -> factor 1.0 (no double adjustment)
+    assert market_cap_etl.compute_pending_split_factor(
+        recent_bars=recent_bars,
+        split_action_dates=split_dates,
+        prior_vietcap_shares=prior_sh,
+        current_vietcap_shares=updated_sh,
+    ) == pytest.approx(1.0, abs=1e-6)
+
+    # 2. Vietcap lags 1 session (still shows pre-split shares) -> returns ~1.50x compensation factor
+    lag_factor = market_cap_etl.compute_pending_split_factor(
+        recent_bars=recent_bars,
+        split_action_dates=split_dates,
+        prior_vietcap_shares=prior_sh,
+        current_vietcap_shares=prior_sh,
+    )
+    assert lag_factor == pytest.approx(1.50, rel=1e-3)
+
+    # 3. Cash dividend (adj_factor jump without STOCK_DIVIDEND/SPLIT action) -> factor 1.0
+    assert market_cap_etl.compute_pending_split_factor(
+        recent_bars=recent_bars,
+        split_action_dates=[],
+        prior_vietcap_shares=prior_sh,
+        current_vietcap_shares=prior_sh,
+    ) == pytest.approx(1.0, abs=1e-6)
+
+    # 4. No prior Vietcap snapshot (day-1 deploy) -> factor 1.0 (trust Vietcap)
+    assert market_cap_etl.compute_pending_split_factor(
+        recent_bars=recent_bars,
+        split_action_dates=split_dates,
+        prior_vietcap_shares=None,
+        current_vietcap_shares=prior_sh,
+    ) == pytest.approx(1.0, abs=1e-6)
+
+
+def test_daily_etl_18h_ict_cutoff_degrades_partial_but_still_waits_for_zero_rows(monkeypatch):
+    pipeline = daily_etl_module.DailyETLPipeline()
+    ran = []
+
+    monkeypatch.setattr(daily_etl_module, "set_running", lambda *a, **kw: None)
+    monkeypatch.setattr(daily_etl_module, "set_completed", lambda *a, **kw: None)
+    monkeypatch.setattr(daily_etl_module, "set_failed", lambda *a, **kw: None)
+
+    for step_name in (
+        "step_corporate_actions",
+        "step_technical_indicators",
+        "step_market_cap_sync",
+        "step_sector_strength",
+        "step_vsa_signals",
+        "step_garch_volatility",
+        "step_beta_alpha",
+        "step_insider_trades",
+        "step_foreign_flow",
+        "step_financial_ratios",
+        "step_corporate_documents",
+        "step_factor_scores",
+        "step_macro_indicators",
+    ):
+        monkeypatch.setattr(
+            pipeline,
+            step_name,
+            lambda n=step_name: asyncio.sleep(0, result=ran.append(n) or {"status": "success"}),
+        )
+
+    async def partial_ohlcv():
+        ran.append("ohlcv_backfill")
+        return {"target_rows": 300, "prev_session_rows": 370}
+
+    monkeypatch.setattr(pipeline, "step_ohlcv_backfill", partial_ohlcv)
+
+    # At 15:30 ICT (< 18:00 cutoff): wait
+    monkeypatch.setattr(
+        daily_etl_module,
+        "_now_vn",
+        lambda: datetime(2026, 12, 2, 15, 30, tzinfo=daily_etl_module.TZ_VN),
+    )
+    res_before = asyncio.run(pipeline.run(trade_date=date(2026, 12, 2)))
+    assert res_before["status"] == "WAITING_FOR_EOD_DATA"
+    assert ran == ["ohlcv_backfill"]
+
+    # At 18:05 ICT (>= 18:00 cutoff) with >0 rows: proceed with explicit degraded metadata
+    ran.clear()
+    monkeypatch.setattr(
+        daily_etl_module,
+        "_now_vn",
+        lambda: datetime(2026, 12, 2, 18, 5, tzinfo=daily_etl_module.TZ_VN),
+    )
+    res_after = asyncio.run(pipeline.run(trade_date=date(2026, 12, 2)))
+    assert "step_market_cap_sync" in ran
+    assert res_after["eod_completeness"]["degraded"] is True
+    assert res_after["eod_completeness"]["target_rows"] == 300
+    assert res_after["eod_completeness"]["prev_session_rows"] == 370
+    assert res_after["eod_completeness"]["coverage"] == pytest.approx(300 / 370, abs=1e-4)
+
+    # At 19:00 ICT with 0 rows: MUST still wait (never run derived steps on empty day)
+    ran.clear()
+
+    async def zero_ohlcv():
+        ran.append("ohlcv_backfill")
+        return {"target_rows": 0, "prev_session_rows": 370}
+
+    monkeypatch.setattr(pipeline, "step_ohlcv_backfill", zero_ohlcv)
+    monkeypatch.setattr(
+        daily_etl_module,
+        "_now_vn",
+        lambda: datetime(2026, 12, 2, 19, 0, tzinfo=daily_etl_module.TZ_VN),
+    )
+    res_zero = asyncio.run(pipeline.run(trade_date=date(2026, 12, 2)))
+    assert res_zero["status"] == "WAITING_FOR_EOD_DATA"
+    assert ran == ["ohlcv_backfill"]

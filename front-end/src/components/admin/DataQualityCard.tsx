@@ -46,8 +46,8 @@ export function DataQualityCard() {
     }
   }, [])
 
-  const toneFor = (status: "healthy" | "warning" | "critical") =>
-    status === "healthy" ? "gain" : status === "warning" ? "warn" : "loss"
+  const toneFor = (status: "healthy" | "warning" | "critical"): "good" | "warn" | "crit" =>
+    status === "healthy" ? "good" : status === "warning" ? "warn" : "crit"
 
   return (
     <CobaltPanel className="p-4 space-y-3">

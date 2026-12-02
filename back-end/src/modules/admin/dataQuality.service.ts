@@ -1,6 +1,19 @@
 import prisma from '../../config/database';
+import { redisService } from '../../services/redis.service';
+import { getVnDateParts } from '../market/market.utils';
 
 export const DATA_QUALITY_MIN_COVERAGE = 0.95;
+export const SIDE_DIAG_HEALTHY_MIN = 0.7;
+export const SIDE_DIAG_CRITICAL_MAX = 0.3;
+
+export interface OrderFlowSideDiagnostic {
+  date: string | null;
+  buyBuy: number;
+  buySell: number;
+  sellBuy: number;
+  sellSell: number;
+  error?: string | null;
+}
 
 export interface DataQualityMetric {
   key: string;
@@ -40,6 +53,7 @@ export interface RawCoverageCounts {
   vsaSignalTier: string;
   orderFlowMaxSessions: number;
   orderFlowMatureSymbols: number;
+  orderFlowSideDiag?: OrderFlowSideDiagnostic;
 }
 
 export function evaluateDataQualitySnapshot(raw: RawCoverageCounts): DataQualitySnapshot {
@@ -148,18 +162,75 @@ export function evaluateDataQualitySnapshot(raw: RawCoverageCounts): DataQuality
     },
   ];
 
+  const diag = raw.orderFlowSideDiag;
+  const diagBuyBuy = Math.max(0, Math.round(Number(diag?.buyBuy ?? 0) || 0));
+  const diagBuySell = Math.max(0, Math.round(Number(diag?.buySell ?? 0) || 0));
+  const diagSellBuy = Math.max(0, Math.round(Number(diag?.sellBuy ?? 0) || 0));
+  const diagSellSell = Math.max(0, Math.round(Number(diag?.sellSell ?? 0) || 0));
+  const diagAgreed = diagBuyBuy + diagSellSell;
+  const diagTotal = diagBuyBuy + diagBuySell + diagSellBuy + diagSellSell;
+  const diagAgreement = diagTotal > 0 ? safeRatio(diagAgreed, diagTotal) : 0;
+  const diagError = diag?.error ? String(diag.error) : null;
+
+  let sideDiagStatus: 'healthy' | 'warning' | 'critical' = 'warning';
+  let sideDiagDetail = 'Chưa có mẫu tick khớp lệnh live để xác minh chiều mua/bán';
+  if (diagError) {
+    sideDiagStatus = 'warning';
+    sideDiagDetail = `Lỗi đọc Redis chẩn đoán chiều mua/bán: ${diagError}`;
+  } else if (diagTotal > 0) {
+    if (diagAgreement >= SIDE_DIAG_HEALTHY_MIN) {
+      sideDiagStatus = 'healthy';
+    } else if (diagAgreement <= SIDE_DIAG_CRITICAL_MAX) {
+      sideDiagStatus = 'critical';
+    } else {
+      sideDiagStatus = 'warning';
+    }
+    sideDiagDetail = `Khớp ${(diagAgreement * 100).toFixed(1)}% (${diagAgreed}/${diagTotal} CP; B|B=${diagBuyBuy}, S|S=${diagSellSell}, B|S=${diagBuySell}, S|B=${diagSellBuy})`;
+  }
+
+  metrics.push({
+    key: 'order_flow_side_diag',
+    label: 'Xác minh chiều mua/bán DNSE',
+    covered: diagAgreed,
+    total: diagTotal,
+    coverage: diagAgreement,
+    status: sideDiagStatus,
+    asOf: diag?.date ?? raw.latestDate,
+    detail: sideDiagDetail,
+  });
+
   const alerts: string[] = [];
   for (const m of metrics) {
-    if (m.key === 'order_flow_42d') continue; // Expected warm-up for first 42 trading days
+    if (m.key === 'order_flow_42d' || m.key === 'order_flow_side_diag') continue;
     if (m.coverage < DATA_QUALITY_MIN_COVERAGE) {
       alerts.push(`${m.label}: ${(m.coverage * 100).toFixed(1)}% (< 95%) — ${m.detail}`);
     }
+  }
+  if (diagError) {
+    alerts.push(`Xác minh chiều mua/bán DNSE: không đọc được Redis (${diagError}).`);
+  } else if (diagTotal > 0 && sideDiagStatus === 'critical') {
+    alerts.push(
+      `Xác minh chiều mua/bán DNSE: chỉ khớp ${(diagAgreement * 100).toFixed(1)}% (≤ 30%) — nghi đảo chiều side trong classify_order_flow_side.`,
+    );
+  } else if (diagTotal > 0 && sideDiagStatus === 'warning') {
+    alerts.push(
+      `Xác minh chiều mua/bán DNSE: khớp ${(diagAgreement * 100).toFixed(1)}% (chưa đạt ngưỡng 70% để mở khóa buyforce_42d).`,
+    );
   }
   if (raw.stocksMcapZero > 0) {
     alerts.push(`Phát hiện ${raw.stocksMcapZero} mã có stocks.market_cap = 0 (cần dọn sang NULL/backfill).`);
   }
 
-  const coreStatuses = metrics.filter((m) => m.key !== 'order_flow_42d').map((m) => m.status);
+  const coreStatuses = metrics
+    .filter((m) => {
+      if (m.key === 'order_flow_42d') return false;
+      if (m.key === 'order_flow_side_diag') {
+        // Elevate overallStatus on inverted polarity (critical) or explicit Redis failure; warm-up stays non-blocking
+        return m.status === 'critical' || Boolean(diagError);
+      }
+      return true;
+    })
+    .map((m) => m.status);
   const overallStatus: 'healthy' | 'warning' | 'critical' = coreStatuses.includes('critical')
     ? 'critical'
     : coreStatuses.includes('warning')
@@ -272,12 +343,14 @@ class AdminDataQualityService {
 
     const fmtDate = (d: Date | null | undefined): string | null =>
       d ? new Date(d).toISOString().slice(0, 10) : null;
+    const latestDate = fmtDate(ohlcvStats[0]?.latest_date);
+    const orderFlowSideDiag = await this.readOrderFlowSideDiag(latestDate);
 
     return evaluateDataQualitySnapshot({
       hoseTotal: stockStats[0]?.total ?? 0,
       stocksMcapPositive: stockStats[0]?.positive ?? 0,
       stocksMcapZero: stockStats[0]?.zeros ?? 0,
-      latestDate: fmtDate(ohlcvStats[0]?.latest_date),
+      latestDate,
       latestOhlcvCount: ohlcvStats[0]?.latest_cnt ?? 0,
       prevOhlcvCount: ohlcvStats[0]?.prev_cnt ?? 0,
       latestMddMcapPositive: ohlcvStats[0]?.latest_mcap_pos ?? 0,
@@ -291,7 +364,58 @@ class AdminDataQualityService {
       vsaSignalTier: vsaStats[0]?.tier ?? 'descriptive',
       orderFlowMaxSessions: flowStats[0]?.max_sessions ?? 0,
       orderFlowMatureSymbols: flowStats[0]?.mature_symbols ?? 0,
+      orderFlowSideDiag,
     });
+  }
+
+  private async readOrderFlowSideDiag(latestEodDate: string | null): Promise<OrderFlowSideDiagnostic> {
+    const todayVn = getVnDateParts(new Date()).dateStr;
+    const candidateDates = Array.from(
+      new Set([todayVn, ...(latestEodDate ? [latestEodDate] : [])]),
+    );
+    if (!redisService.isConnected()) {
+      return {
+        date: todayVn,
+        buyBuy: 0,
+        buySell: 0,
+        sellBuy: 0,
+        sellSell: 0,
+        error: 'Redis chưa kết nối',
+      };
+    }
+    try {
+      const client = redisService.getClient();
+      for (const dt of candidateDates) {
+        const hash = await client.hgetall(`order_flow:side_diag:${dt}`);
+        if (hash && Object.keys(hash).length > 0) {
+          return {
+            date: dt,
+            buyBuy: Number(hash['buy|buy'] ?? 0) || 0,
+            buySell: Number(hash['buy|sell'] ?? 0) || 0,
+            sellBuy: Number(hash['sell|buy'] ?? 0) || 0,
+            sellSell: Number(hash['sell|sell'] ?? 0) || 0,
+          };
+        }
+      }
+      return {
+        date: latestEodDate ?? todayVn,
+        buyBuy: 0,
+        buySell: 0,
+        sellBuy: 0,
+        sellSell: 0,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn('[admin/data-quality] Failed reading order_flow:side_diag from Redis:', msg);
+      return {
+        date: todayVn,
+        buyBuy: 0,
+        buySell: 0,
+        sellBuy: 0,
+        sellSell: 0,
+        error: msg,
+      };
+    }
   }
 }
 

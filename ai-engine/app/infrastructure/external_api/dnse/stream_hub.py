@@ -961,7 +961,23 @@ class DnseStreamHub:
         if validated is None:
             self._validation_rejects += 1
             return
-        self._order_flow.record(sym, qty, price_vnd, raw_side, trade_date)
+        with self._lock:
+            book = self._orderbooks.get(sym)
+            bids = list(book.get("bids") or []) if isinstance(book, dict) else []
+            asks = list(book.get("asks") or []) if isinstance(book, dict) else []
+        bid_prices = [self._positive_float(b.get("price")) for b in bids if isinstance(b, dict)]
+        ask_prices = [self._positive_float(a.get("price")) for a in asks if isinstance(a, dict)]
+        best_bid = max((p for p in bid_prices if p > 0), default=None)
+        best_ask = min((p for p in ask_prices if p > 0), default=None)
+        self._order_flow.record(
+            sym,
+            qty,
+            price_vnd,
+            raw_side,
+            trade_date,
+            best_bid=best_bid,
+            best_ask=best_ask,
+        )
         set_cache(f"stock:{sym}:trade_extra", payload, 2)
         push_to_list(f"trade_extra:{sym}", payload, max_len=100, ttl=300)
         publish_json(f"trade_extra:{sym}", payload)
@@ -975,6 +991,10 @@ class DnseStreamHub:
             self._order_flow.flush_to_db()
         except Exception as exc:
             print(f"[DNSE Stream] Order-flow DB flush warning: {exc}")
+        try:
+            self._order_flow.flush_side_diag_to_redis()
+        except Exception as exc:
+            print(f"[DNSE Stream] Order-flow side-diag Redis flush warning: {exc}")
 
     def _on_trade(self, data: Any) -> None:
         self._last_message_at = time.time()
@@ -1231,10 +1251,10 @@ class DnseStreamHub:
                                 for symbol in symbols:
                                     self._sent_assignments.setdefault(symbol, {})[kind] = connection
 
-                    self._maybe_flush_order_flow(force=False)
+                    await asyncio.to_thread(self._maybe_flush_order_flow, False)
                     await asyncio.sleep(1)
             finally:
-                self._maybe_flush_order_flow(force=True)
+                await asyncio.to_thread(self._maybe_flush_order_flow, True)
                 self._connected = False
                 with self._lock:
                     self._sent_subscriptions = []

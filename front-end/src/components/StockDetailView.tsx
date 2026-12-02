@@ -530,7 +530,12 @@ export function StockDetailContent({
       stepPrices.sort((a, b) => b - a)
     }
 
-    const buyRatioPct = Math.min(88, Math.max(12, Math.round(vsaItem?.avg_buyforce ?? 50)))
+    const rawBuyforce = Math.max(0, vsaItem?.avg_buyforce ?? 50)
+    const buySharePct =
+      vsaItem?.buyforce_method === "order_flow_42d"
+        ? (rawBuyforce / (100 + rawBuyforce)) * 100
+        : rawBuyforce
+    const buyRatioPct = Math.min(88, Math.max(12, Math.round(buySharePct)))
     const activeBuyShares = Math.round(rawVol * (buyRatioPct / 100))
     const activeSellShares = Math.max(0, Math.round(rawVol) - activeBuyShares)
 

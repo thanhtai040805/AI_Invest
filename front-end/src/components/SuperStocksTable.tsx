@@ -20,6 +20,7 @@ export interface SuperStockItem {
   buyforce_method?: string
   order_flow_sessions?: number
   order_flow_required_sessions?: number
+  order_flow_side_verified?: boolean
   vsa_version?: "v2" | "legacy_fallback"
   signal_tier?: "validated" | "descriptive"
   ru_nen: boolean
@@ -53,10 +54,13 @@ export interface SuperStocksPayload {
   items?: SuperStockItem[]
   total?: number
   vsaVersion?: "v2" | "legacy_fallback"
+  vsaAsOf?: string | null
+  vsaStale?: boolean
   signalTier?: "validated" | "descriptive"
   buyforceMethod?: string
   orderFlowSessions?: number
   orderFlowRequiredSessions?: number
+  orderFlowSideVerified?: boolean
   indicatorsMissingCount?: number
   asOf?: string | null
   quoteSource?: string
@@ -270,20 +274,32 @@ function VsaConfluenceBar({
   )
 }
 
-function BuyforceCell({ value }: { value: number }) {
-  const clamped = Math.min(100, Math.max(0, value))
-  const barColor =
-    clamped >= 60 ? "bg-teal" : clamped >= 48 ? "bg-mineral" : "bg-muted/60"
+function BuyforceCell({ value, method }: { value: number; method?: string }) {
+  const isRatio = method === "order_flow_42d"
+  const width = isRatio
+    ? Math.min(100, Math.max(0, Math.min(value, 200) / 2))
+    : Math.min(100, Math.max(0, value))
+  const barColor = isRatio
+    ? value >= 120
+      ? "bg-teal"
+      : value >= 100
+        ? "bg-mineral"
+        : "bg-muted/60"
+    : width >= 60
+      ? "bg-teal"
+      : width >= 48
+        ? "bg-mineral"
+        : "bg-muted/60"
 
   return (
     <div className="flex items-center gap-2.5 min-w-[120px]">
-      <span className="w-9 text-right font-mono text-[12px] font-medium text-ink tnum">
+      <span className="w-10 text-right font-mono text-[12px] font-medium text-ink tnum">
         {value}%
       </span>
       <div className="flex-1 h-1.5 rounded-full bg-soft overflow-hidden">
         <div
           className={`h-full rounded-full ${barColor}`}
-          style={{ width: `${clamped}%` }}
+          style={{ width: `${width}%` }}
         />
       </div>
     </div>
@@ -405,6 +421,7 @@ export function SuperStocksTable({
   showVolumeSurge = false,
   liveStocks,
   controlledStrategy,
+  onSwitchStrategy,
 }: {
   data?: SuperStocksPayload | null
   loading?: boolean
@@ -412,6 +429,7 @@ export function SuperStocksTable({
   showVolumeSurge?: boolean
   liveStocks?: ApiMarketStock[]
   controlledStrategy?: "sieu_pham" | "trading"
+  onSwitchStrategy?: (next: "sieu_pham" | "trading") => void
 }) {
   const { snapshot: wsSnapshot, isLive: wsLive } = useRealtimeMarket(undefined, { tape: false, heatmap: false })
   const [strategyTab, setStrategyTab] = useState<string>(STRATEGY_TABS[0])
@@ -572,6 +590,7 @@ export function SuperStocksTable({
   const pagedItems = filteredItems.slice((currentPage - 1) * pageSize, currentPage * pageSize)
 
   const isRealtimeActive = wsLive || data?.quoteSource === "redis-dnse-live"
+  const tradingLocked = strategy === "trading" && data?.vsaVersion === "v2"
 
   return (
     <div className="space-y-4">
@@ -653,6 +672,7 @@ export function SuperStocksTable({
 
       <Panel flush>
         {/* Header: Editorial Tabs (hidden when parent controls strategy) + Inline Signal Summary + Custom Dropdown Filters */}
+        {(!tradingLocked || !controlledStrategy) && (
         <div className="px-5 pt-3.5 pb-3 border-b border-line space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             {!controlledStrategy && (
@@ -667,6 +687,7 @@ export function SuperStocksTable({
             )}
 
             {/* Inline Editorial Signal Counters */}
+            {!tradingLocked && (
             <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
               {(
                 [
@@ -705,9 +726,12 @@ export function SuperStocksTable({
                 )
               })}
             </div>
+            )}
           </div>
 
           {/* Search & Custom Dropdowns Row */}
+          {!tradingLocked && (
+          <>
           <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
             <div className="flex flex-wrap items-center gap-2">
               <input
@@ -771,18 +795,51 @@ export function SuperStocksTable({
 
           <p className="text-[11px] text-muted">
             {data?.vsaVersion === "v2"
-              ? `VSA v2 (${data.signalTier === "validated" ? "Đã qua cổng OOS" : "Đặc điểm nến mô tả — chưa qua cổng dự báo OOS; Mở mua và Điểm bắt đáy tạm khóa"}). `
+              ? `VSA v2 (${data.signalTier === "validated" ? "Đã qua cổng OOS" : "Đặc điểm nến mô tả — chưa qua cổng dự báo OOS; Mở mua và Điểm bắt đáy tạm khóa"}${data.vsaStale ? ` · VSA ngày ${data.vsaAsOf ?? "—"}` : ""}). `
               : "Lưu ý: Rũ nến / Test cung / Dòng tiền là bộ lọc mô tả mẫu hình nến theo quy tắc VSA, chưa xác nhận giá trị dự báo vượt trội ngoài mẫu. "}
             {data?.buyforceMethod === "order_flow_42d"
               ? "Lực mua đang dùng tỷ lệ mua/bán chủ động thật từ sổ khớp lệnh DNSE (42 phiên, thang >100%)."
-              : `Lực mua đang ước tính từ nến OHLC (đã tích lũy ${data?.orderFlowSessions ?? 0}/${data?.orderFlowRequiredSessions ?? 42} phiên khớp lệnh chủ động DNSE).`}
+              : data?.orderFlowSideVerified === false
+                ? `Lực mua đang ước tính từ nến OHLC (đã tích lũy ${data?.orderFlowSessions ?? 0}/${data?.orderFlowRequiredSessions ?? 42} phiên DNSE · chờ xác minh chiều mua/bán).`
+                : `Lực mua đang ước tính từ nến OHLC (đã tích lũy ${data?.orderFlowSessions ?? 0}/${data?.orderFlowRequiredSessions ?? 42} phiên khớp lệnh chủ động DNSE).`}
           </p>
+          </>
+          )}
         </div>
+        )}
 
         {/* Table Body */}
         {loading && allItems.length === 0 ? (
           <div className="py-16 text-center text-[13px] text-muted">
             Đang tải dữ liệu định lượng VSA &amp; Dòng tiền…
+          </div>
+        ) : tradingLocked ? (
+          <div className="px-6 py-14 text-center max-w-xl mx-auto space-y-3">
+            <div className="inline-flex items-center gap-1.5 rounded-[5px] border border-line-strong bg-soft px-2.5 py-1 font-mono text-[11px] font-semibold uppercase tracking-wide text-secondary">
+              Tạm khóa · Cổng kiểm định OOS
+            </div>
+            <h3 className="text-[15px] font-semibold text-ink">
+              Danh mục Bắt đáy tạm khóa
+            </h3>
+            <p className="text-[12.5px] leading-relaxed text-secondary">
+              Điểm bắt đáy cũ (bottom_score) có kỳ vọng âm trong kiểm định ngoài mẫu (OOS 2026) nên đã được tắt ở VSA v2, và chưa có tín hiệu thay thế nào vượt qua cổng kiểm định OOS.
+            </p>
+            <div className="pt-1">
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  if (onSwitchStrategy) {
+                    onSwitchStrategy("sieu_pham")
+                  } else {
+                    setStrategyTab(STRATEGY_TABS[0])
+                  }
+                  setPage(1)
+                }}
+              >
+                Chuyển sang Siêu phẩm VSA
+              </Button>
+            </div>
           </div>
         ) : filteredItems.length === 0 ? (
           <div className="py-16 text-center text-[13px] text-muted">
@@ -880,7 +937,7 @@ export function SuperStocksTable({
                       </Link>
                     </td>
                     <td className="px-3 py-2.5">
-                      <BuyforceCell value={row.avg_buyforce} />
+                      <BuyforceCell value={row.avg_buyforce} method={row.buyforce_method} />
                     </td>
                     <td className="px-3 py-2.5 text-center">
                       <VsaMetricCell
@@ -1006,7 +1063,7 @@ export function SuperStocksTable({
                       </Link>
                     </td>
                     <td className="px-3 py-2.5">
-                      <BuyforceCell value={row.avg_buyforce} />
+                      <BuyforceCell value={row.avg_buyforce} method={row.buyforce_method} />
                     </td>
                     <td className="px-3 py-2.5 text-center font-mono text-[11.5px] text-secondary tnum">
                       RSI {row.rsi != null ? row.rsi.toFixed(1) : "—"} · MFI{" "}
@@ -1043,7 +1100,7 @@ export function SuperStocksTable({
         )}
 
         {/* Pagination Footer */}
-        {totalPages > 1 && (
+        {!tradingLocked && totalPages > 1 && (
           <div className="px-5 py-3 border-t border-line flex items-center justify-between text-[12px]">
             <span className="font-mono text-muted tnum">
               Trang {currentPage} / {totalPages} ({filteredItems.length} mã)
@@ -1096,9 +1153,11 @@ export function StockVsaStrip({ item }: { item?: SuperStockItem | null }) {
 
       <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 divide-x divide-y lg:divide-y-0 divide-line text-[12px]">
         <div className="px-4 py-3">
-          <div className="text-[10.5px] uppercase tracking-wide text-muted">Lực mua ước tính</div>
+          <div className="text-[10.5px] uppercase tracking-wide text-muted">
+            {item.buyforce_method === "order_flow_42d" ? "Lực mua chủ động" : "Lực mua ước tính"}
+          </div>
           <div className="mt-1.5">
-            <BuyforceCell value={item.avg_buyforce} />
+            <BuyforceCell value={item.avg_buyforce} method={item.buyforce_method} />
           </div>
         </div>
 
