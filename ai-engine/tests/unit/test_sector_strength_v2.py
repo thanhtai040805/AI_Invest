@@ -143,6 +143,17 @@ def test_sector_strength_etl_uses_strict_pit_market_cap_and_rebases_daily_levels
     thep = rebased[rebased["theme_code"] == "THEP"].iloc[0]
     assert thep["level"] == pytest.approx(101.0, abs=1e-4)
 
+    # Duplicate index labels and NaN returns must not corrupt rebased levels
+    dup_df = pd.DataFrame(
+        [
+            {"date": date(2026, 12, 1), "theme_code": "NGAN_HANG", "weighting": "cap_25", "ret_1d": 2.0, "level": 102.0},
+            {"date": date(2026, 12, 2), "theme_code": "NGAN_HANG", "weighting": "cap_25", "ret_1d": float("nan"), "level": 102.0},
+        ],
+        index=[0, 0],
+    )
+    rebased_dup = etl.rebase_daily_levels(dup_df, {("NGAN_HANG", "cap_25"): 135.0})
+    assert list(rebased_dup["level"]) == [pytest.approx(137.7, abs=1e-4), pytest.approx(137.7, abs=1e-4)]
+
     # 2. End-to-end daily sync SQL must NOT fall back to s.market_cap (look-ahead)
     #    and must only upsert recent window (>= target_date - 10d) with rebased levels
     start = date(2026, 9, 1)

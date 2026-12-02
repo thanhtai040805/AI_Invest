@@ -965,8 +965,16 @@ class DnseStreamHub:
             book = self._orderbooks.get(sym)
             bids = list(book.get("bids") or []) if isinstance(book, dict) else []
             asks = list(book.get("asks") or []) if isinstance(book, dict) else []
-        bid_prices = [self._positive_float(b.get("price")) for b in bids if isinstance(b, dict)]
-        ask_prices = [self._positive_float(a.get("price")) for a in asks if isinstance(a, dict)]
+        bid_prices = [
+            self._positive_float(b.get("price"))
+            for b in bids
+            if isinstance(b, dict) and self._positive_float(b.get("volume")) > 0
+        ]
+        ask_prices = [
+            self._positive_float(a.get("price"))
+            for a in asks
+            if isinstance(a, dict) and self._positive_float(a.get("volume")) > 0
+        ]
         best_bid = max((p for p in bid_prices if p > 0), default=None)
         best_ask = min((p for p in ask_prices if p > 0), default=None)
         self._order_flow.record(
@@ -1254,7 +1262,10 @@ class DnseStreamHub:
                     await asyncio.to_thread(self._maybe_flush_order_flow, False)
                     await asyncio.sleep(1)
             finally:
-                await asyncio.to_thread(self._maybe_flush_order_flow, True)
+                try:
+                    await asyncio.to_thread(self._maybe_flush_order_flow, True)
+                except BaseException as exc:
+                    print(f"[DNSE Stream] Final order-flow flush skipped: {exc}")
                 self._connected = False
                 with self._lock:
                     self._sent_subscriptions = []
@@ -1284,6 +1295,7 @@ class DnseStreamHub:
             if loaded_session_date != today:
                 with self._lock:
                     self._quotes.clear()
+                    self._orderbooks.clear()
                     self._foreign.clear()
                     self._sec_def.clear()
                     self._ohlc.clear()

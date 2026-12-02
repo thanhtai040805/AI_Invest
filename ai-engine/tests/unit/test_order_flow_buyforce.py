@@ -211,3 +211,56 @@ def test_order_flow_side_diagnostic_matrix_classifies_aggressor_and_flushes_redi
     hub._order_flow.flush_side_diag_to_redis(redis_client=_FakeRedis())
     hub_hincrs = {(item[1], item[2]): item[3] for item in ops if item[0] == "hincrby"}
     assert hub_hincrs[("order_flow:side_diag:2026-12-02", "buy|buy")] == 1_500
+
+
+def test_order_flow_ignores_stale_prior_date_ticks_and_prevents_aba_negative_deltas(monkeypatch):
+    from app.domain.services.quant import order_flow as of_mod
+    from app.infrastructure.database import connection as db_conn_mod
+
+    acc = OrderFlowAccumulator()
+    today = date(2026, 12, 2)
+    yesterday = date(2026, 12, 1)
+
+    acc.record("TCB", 1_000, 21_000.0, 1, today, best_bid=20_950.0, best_ask=21_000.0)
+    # Stale out-of-order tick from yesterday must NOT wipe today's intraday buckets
+    assert acc.record("TCB", 500, 20_800.0, 2, yesterday) == "unknown"
+    sess_d, snap = acc.snapshot_rows()
+    assert sess_d == today
+    assert snap[0][2] == 1_000  # today's buy_active_vol preserved
+
+    # Simulate ABA race: during flush_to_db commit, another thread clears and records a smaller same-date tick
+    flushed_batches: list[list[tuple]] = []
+
+    class _FakeCur:
+        def close(self):
+            pass
+
+    class _FakeConn:
+        def cursor(self):
+            return _FakeCur()
+
+        def commit(self):
+            if len(flushed_batches) == 1:
+                acc.clear()
+                acc.record("TCB", 200, 21_000.0, 1, today)
+                acc.record("TCB", 50, 20_950.0, 2, today)
+
+        def rollback(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(db_conn_mod, "get_raw_connection", lambda: _FakeConn())
+    monkeypatch.setattr(of_mod, "execute_values", lambda cur, sql, rows, **kw: flushed_batches.append(list(rows)))
+
+    assert acc.flush_to_db() == 1
+    assert flushed_batches[0][0][2] == 1_000
+
+    # Next flush must emit positive deltas (200 buy, 50 sell) — NEVER negative (-800)!
+    assert acc.flush_to_db() == 1
+    second_row = flushed_batches[1][0]
+    assert second_row[2] == 200
+    assert second_row[3] == 50
+    assert second_row[5] == pytest.approx(200 * 21_000.0)
+    assert second_row[6] == pytest.approx(50 * 20_950.0)

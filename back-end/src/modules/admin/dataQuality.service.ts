@@ -388,13 +388,14 @@ class AdminDataQualityService {
       for (const dt of candidateDates) {
         const hash = await client.hgetall(`order_flow:side_diag:${dt}`);
         if (hash && Object.keys(hash).length > 0) {
-          return {
-            date: dt,
-            buyBuy: Number(hash['buy|buy'] ?? 0) || 0,
-            buySell: Number(hash['buy|sell'] ?? 0) || 0,
-            sellBuy: Number(hash['sell|buy'] ?? 0) || 0,
-            sellSell: Number(hash['sell|sell'] ?? 0) || 0,
-          };
+          const buyBuy = Number(hash['buy|buy'] ?? 0) || 0;
+          const buySell = Number(hash['buy|sell'] ?? 0) || 0;
+          const sellBuy = Number(hash['sell|buy'] ?? 0) || 0;
+          const sellSell = Number(hash['sell|sell'] ?? 0) || 0;
+          // Skip dates with only ambiguous/mid ATO ticks so yesterday's decisive counts remain visible pre-09:15
+          if (buyBuy + buySell + sellBuy + sellSell > 0) {
+            return { date: dt, buyBuy, buySell, sellBuy, sellSell };
+          }
         }
       }
       return {

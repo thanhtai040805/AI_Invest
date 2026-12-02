@@ -48,7 +48,7 @@ def rebase_daily_levels(
     if write_df is None or write_df.empty or not prior_levels:
         return write_df.copy() if write_df is not None else pd.DataFrame()
 
-    out = write_df.sort_values(["theme_code", "weighting", "date"]).copy()
+    out = write_df.sort_values(["theme_code", "weighting", "date"]).reset_index(drop=True)
     for (theme_code, weighting), idx in out.groupby(["theme_code", "weighting"], sort=False).groups.items():
         prior = prior_levels.get((str(theme_code), str(weighting)))
         if prior is None or prior <= 0:
@@ -56,7 +56,8 @@ def rebase_daily_levels(
         lvl = float(prior)
         rebased_vals: list[float] = []
         for ret_pct in out.loc[idx, "ret_1d"]:
-            lvl *= 1.0 + float(ret_pct or 0.0) / 100.0
+            ret_val = float(ret_pct) if pd.notna(ret_pct) else 0.0
+            lvl *= 1.0 + ret_val / 100.0
             rebased_vals.append(round(lvl, 4))
         out.loc[idx, "level"] = rebased_vals
     return out.sort_values(["date", "theme_code", "weighting"]).reset_index(drop=True)

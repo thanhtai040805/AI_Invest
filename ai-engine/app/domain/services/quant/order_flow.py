@@ -94,6 +94,7 @@ class OrderFlowAccumulator:
         self._lock = threading.Lock()
         self._flush_lock = threading.Lock()
         self._session_date: date | None = None
+        self._generation: int = 0
         self._buckets: dict[str, dict[str, float]] = {}
         self._flushed: dict[str, dict[str, float]] = {}
         self._side_diag: dict[str, int] = {}
@@ -141,11 +142,16 @@ class OrderFlowAccumulator:
                 aggressor = "mid"
 
         with self._lock:
-            if self._session_date is not None and self._session_date != trade_date:
-                self._buckets.clear()
-                self._flushed.clear()
-                self._side_diag.clear()
-                self._side_diag_flushed.clear()
+            if self._session_date is not None:
+                if trade_date < self._session_date:
+                    # Ignore stale out-of-order prior-session ticks so intraday buckets are never wiped
+                    return "unknown"
+                if trade_date > self._session_date:
+                    self._buckets.clear()
+                    self._flushed.clear()
+                    self._side_diag.clear()
+                    self._side_diag_flushed.clear()
+                    self._generation += 1
             self._session_date = trade_date
             bucket = self._buckets.setdefault(sym, self._empty_bucket())
             if side == "buy":
@@ -184,20 +190,21 @@ class OrderFlowAccumulator:
 
     def _pending_delta_rows(
         self,
-    ) -> tuple[date | None, list[tuple[Any, ...]], dict[str, dict[str, float]]]:
+    ) -> tuple[date | None, int, list[tuple[Any, ...]], dict[str, dict[str, float]]]:
         with self._lock:
+            gen = self._generation
             if self._session_date is None or not self._buckets:
-                return self._session_date, [], {}
+                return self._session_date, gen, [], {}
             rows: list[tuple[Any, ...]] = []
             deltas: dict[str, dict[str, float]] = {}
             for sym, b in sorted(self._buckets.items()):
                 flushed = self._flushed.get(sym, self._empty_bucket())
-                d_buy_vol = int(b["buy_active_vol"]) - int(flushed["buy_active_vol"])
-                d_sell_vol = int(b["sell_active_vol"]) - int(flushed["sell_active_vol"])
-                d_unk_vol = int(b["unknown_vol"]) - int(flushed["unknown_vol"])
-                d_buy_val = float(b["buy_active_val"]) - float(flushed["buy_active_val"])
-                d_sell_val = float(b["sell_active_val"]) - float(flushed["sell_active_val"])
-                if d_buy_vol > 0 or d_sell_vol > 0 or d_unk_vol > 0 or d_buy_val > 0 or d_sell_val > 0:
+                d_buy_vol = max(0, int(b["buy_active_vol"]) - int(flushed["buy_active_vol"]))
+                d_sell_vol = max(0, int(b["sell_active_vol"]) - int(flushed["sell_active_vol"]))
+                d_unk_vol = max(0, int(b["unknown_vol"]) - int(flushed["unknown_vol"]))
+                d_buy_val = max(0.0, float(b["buy_active_val"]) - float(flushed["buy_active_val"]))
+                d_sell_val = max(0.0, float(b["sell_active_val"]) - float(flushed["sell_active_val"]))
+                if d_buy_vol > 0 or d_sell_vol > 0 or d_unk_vol > 0:
                     rows.append(
                         (
                             sym,
@@ -217,7 +224,7 @@ class OrderFlowAccumulator:
                         "buy_active_val": d_buy_val,
                         "sell_active_val": d_sell_val,
                     }
-            return self._session_date, rows, deltas
+            return self._session_date, gen, rows, deltas
 
     def clear(self) -> None:
         with self._lock:
@@ -226,11 +233,12 @@ class OrderFlowAccumulator:
             self._side_diag.clear()
             self._side_diag_flushed.clear()
             self._session_date = None
+            self._generation += 1
 
     def flush_to_db(self) -> int:
         """Persist unflushed intraday order-flow deltas additively into PostgreSQL `daily_order_flow`."""
         with self._flush_lock:
-            session_date, rows, deltas = self._pending_delta_rows()
+            session_date, gen, rows, deltas = self._pending_delta_rows()
             if session_date is None or not rows:
                 return 0
 
@@ -268,9 +276,9 @@ class OrderFlowAccumulator:
                 cur.close()
                 conn.close()
 
-            # Advance flushed watermark ONLY after successful DB commit
+            # Advance flushed watermark ONLY if generation and session_date still match (ABA-safe)
             with self._lock:
-                if self._session_date == session_date:
+                if self._generation == gen and self._session_date == session_date:
                     for sym, d in deltas.items():
                         flushed = self._flushed.setdefault(sym, self._empty_bucket())
                         flushed["buy_active_vol"] += d["buy_active_vol"]
@@ -284,6 +292,7 @@ class OrderFlowAccumulator:
         """Flush incremental bid/ask aggressor diagnostic counts via Redis pipeline HINCRBY."""
         with self._flush_lock:
             with self._lock:
+                gen = self._generation
                 session_date = self._session_date
                 diag_deltas = {
                     field: count - self._side_diag_flushed.get(field, 0)
@@ -307,7 +316,7 @@ class OrderFlowAccumulator:
             pipe.execute()
 
             with self._lock:
-                if self._session_date == session_date:
+                if self._generation == gen and self._session_date == session_date:
                     for field, delta in diag_deltas.items():
                         self._side_diag_flushed[field] = self._side_diag_flushed.get(field, 0) + delta
             return len(diag_deltas)

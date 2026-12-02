@@ -979,6 +979,7 @@ async function dbSuperStocks(filterSymbol?: string) {
         AND (${filterSymbol ?? null}::text IS NOT NULL OR COALESCE(a.vol_ma10, a.vol_ma20) >= 50000)
     `;
 
+    let vsaQueryFailed = false;
     const [vsaRows, flowRows] = await Promise.all([
       prisma.$queryRaw<Array<{
         symbol: string;
@@ -995,7 +996,8 @@ async function dbSuperStocks(filterSymbol?: string) {
         FROM vsa_signals_daily v
         WHERE v.date = (SELECT MAX(date) FROM vsa_signals_daily)
       `.catch((err) => {
-        console.warn('[market/super-stocks] vsa_signals_daily query failed:', err);
+        vsaQueryFailed = true;
+        console.warn('[market/super-stocks] vsa_signals_daily query failed (failing closed in v2 mode):', err);
         return [];
       }),
       prisma.$queryRaw<Array<{
@@ -1026,10 +1028,12 @@ async function dbSuperStocks(filterSymbol?: string) {
     const vsaBySymbol = new Map(vsaRows.map((r) => [r.symbol, r]));
     const flowBySymbol = new Map(flowRows.map((r) => [r.symbol, r]));
     const hasVsaV2 = vsaRows.length > 0;
+    // Fail closed on transient DB error: never silently re-enable legacy negative-EV mo_mua / bottom_score
+    const vsaV2Mode = hasVsaV2 || vsaQueryFailed;
     const vsaAsOf = vsaRows[0]?.date ? new Date(vsaRows[0].date).toISOString().slice(0, 10) : null;
     const rawAsOf = rows[0]?.as_of;
     const asOfStr = rawAsOf ? new Date(rawAsOf as string | Date).toISOString().slice(0, 10) : null;
-    const vsaStale = hasVsaV2 && asOfStr !== null && vsaAsOf !== asOfStr;
+    const vsaStale = vsaQueryFailed || (hasVsaV2 && asOfStr !== null && vsaAsOf !== asOfStr);
 
     const items = rows.map((row) => {
       const sym = String(row.symbol ?? '');
@@ -1037,7 +1041,7 @@ async function dbSuperStocks(filterSymbol?: string) {
       const flow = flowBySymbol.get(sym);
       return mapSuperStockRow({
         ...row,
-        vsa_v2_mode: hasVsaV2,
+        vsa_v2_mode: vsaV2Mode,
         vsa_v2_present: Boolean(vsa),
         vsa_v2_ru_nen: vsa?.ru_nen ?? false,
         vsa_v2_test_cung: vsa?.test_cung ?? false,
@@ -1058,9 +1062,10 @@ async function dbSuperStocks(filterSymbol?: string) {
     return {
       items,
       total: items.length,
-      vsaVersion: hasVsaV2 ? 'v2' : 'legacy_fallback',
+      vsaVersion: vsaV2Mode ? 'v2' : 'legacy_fallback',
       vsaAsOf,
       vsaStale,
+      vsaError: vsaQueryFailed,
       signalTier: items.some((it) => it.signal_tier === 'validated') ? 'validated' : 'descriptive',
       buyforceMethod: anyOrderFlow ? 'order_flow_42d' : 'ohlc_bvc_mfi_estimate',
       orderFlowSessions: maxFlowSessions,
