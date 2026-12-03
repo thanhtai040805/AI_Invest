@@ -35,7 +35,7 @@ export function Button({
 // ── Panel / Card ───────────────────────────────────────────────
 export function Panel({ children, className = "", flush }: { children: ReactNode; className?: string; flush?: boolean }) {
   return (
-    <section className={`bg-surface border border-line rounded-[10px] ${flush ? "" : "p-5"} ${className}`}>
+    <section className={`double-bezel rounded-[10px] ${flush ? "" : "p-5"} ${className}`}>
       {children}
     </section>
   )
@@ -368,12 +368,42 @@ export function SegmentedTabs<T extends string>({
   className?: string
   ariaLabel?: string
 }) {
+  const listRef = useRef<HTMLDivElement>(null)
+  const pillRef = useRef<HTMLSpanElement>(null)
+
+  useEffect(() => {
+    const list = listRef.current
+    const pill = pillRef.current
+    if (!list || !pill) return
+    const sync = () => {
+      const selected = list.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+      if (!selected) {
+        pill.style.opacity = "0"
+        return
+      }
+      pill.style.width = `${selected.offsetWidth}px`
+      pill.style.transform = `translate3d(${selected.offsetLeft}px, 0, 0)`
+      pill.style.opacity = "1"
+    }
+    sync()
+    if (typeof ResizeObserver === "undefined") return
+    const ro = new ResizeObserver(sync)
+    ro.observe(list)
+    return () => ro.disconnect()
+  }, [value, options])
+
   return (
     <div
+      ref={listRef}
       role="tablist"
       aria-label={ariaLabel}
-      className={`inline-flex h-8 items-center rounded-[7px] border border-line bg-soft/85 p-0.5 ${className}`}
+      className={`relative inline-flex h-8 items-center rounded-[7px] border border-line bg-soft/85 p-0.5 ${className}`}
     >
+      <span
+        ref={pillRef}
+        aria-hidden="true"
+        className="pointer-events-none absolute top-0.5 bottom-0.5 left-0 rounded-[5px] bg-surface shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_1px_2px_rgba(24,32,29,0.09)] opacity-0 transition-[transform,width,opacity] duration-[160ms] ease-[var(--ease-out-expo)]"
+      />
       {options.map((opt) => {
         const active = opt.value === value
         return (
@@ -383,9 +413,9 @@ export function SegmentedTabs<T extends string>({
             role="tab"
             aria-selected={active}
             onClick={() => onChange(opt.value)}
-            className={`inline-flex h-[26px] items-center gap-1 rounded-[5px] px-2.5 text-[12px] font-medium whitespace-nowrap transition-[background-color,color,box-shadow,transform] duration-[140ms] ease-out active:scale-[0.98] ${
+            className={`relative z-10 inline-flex h-[26px] items-center gap-1 rounded-[5px] px-2.5 text-[12px] font-medium whitespace-nowrap transition-[color,transform] duration-[140ms] ease-out active:scale-[0.98] ${
               active
-                ? "bg-surface text-ink shadow-[0_1px_2px_rgba(24,32,29,0.08)]"
+                ? "text-ink"
                 : "text-secondary hover:text-ink"
             }`}
           >
