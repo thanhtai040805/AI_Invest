@@ -14,6 +14,12 @@ release_dir="/opt/aiinvest-deploy/releases/$release_sha"
 mkdir -p "$(dirname "$release_dir")"
 
 git -C "$app_dir" fetch --no-tags origin "$release_sha"
+# Only commits already merged into origin/main may be deployed (blocks unmerged/deleted-branch SHAs).
+git -C "$app_dir" fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
+if ! git -C "$app_dir" merge-base --is-ancestor "$release_sha" refs/remotes/origin/main; then
+  echo "Release SHA $release_sha is not on origin/main; refusing deployment" >&2
+  exit 2
+fi
 if [[ ! -d "$release_dir" ]]; then
   git -C "$app_dir" worktree add --detach "$release_dir" "$release_sha"
 elif [[ "$(git -C "$release_dir" rev-parse HEAD)" != "$release_sha" ]]; then

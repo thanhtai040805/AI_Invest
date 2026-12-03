@@ -637,10 +637,15 @@ AIInvest is an autonomous investment and financial forensics organization engine
   - Enforced payload-level `vsa_v2_mode` (missing rows fail closed instead of reverting to legacy negative-EV `mo_mua`/`bottom_score`), exposed `vsaAsOf`/`vsaStale`, and gated the Trading/Bắt đáy tab behind an explicit OOS-locked panel when VSA v2 is active.
   - Removed `s.market_cap` look-ahead fallback in `sector_strength_etl.py`, chained daily `theme_index_daily.level` smoothly from stored prior anchors (`rebase_daily_levels`), bounded `liquid_filter` CTE to a 150-day window with explicit `topStocksDegraded` error surfacing, computed per-theme `degraded`/`weighting` from the latest session (exposing `degradedDays`), and added an 18:00 ICT cutoff on the 95% OHLCV gate in `DailyETLPipeline` (proceeding with explicit `eod_completeness.degraded = True` when `0 < target_rows < min_required`, while `target_rows <= 0` still waits).
 
+## 2026-12-03 — VPS Defense-in-Depth, Cloudflare Origin Lock & CI/CD Supply-Chain Hardening
 
-
-
-
-
-
+- **SSH Key-Only Hardening & `fail2ban` (`00-aiinvest-hardening.conf`, `50-cloud-init.conf`, `/etc/fail2ban/jail.d/aiinvest.local`)**:
+  - Disabled SSH password and keyboard-interactive authentication (`PasswordAuthentication no`, `PermitRootLogin prohibit-password`, `AuthenticationMethods publickey`, `MaxAuthTries 3`, `MaxStartups 10:30:60`, `AllowTcpForwarding no`, `X11Forwarding no`, `LogLevel VERBOSE`) after auditing 240,434 failed SSH password probes (`0` compromises); placed `00-aiinvest-hardening.conf` ahead of `50-cloud-init.conf` to prevent OpenSSH first-match-wins override.
+  - Enabled `fail2ban` (`nftables-multiport`) with Ubuntu 24.04 `ssh.service` journal matching (`_SYSTEMD_UNIT=ssh.service + _COMM=sshd`), `mode = aggressive` preauth bot detection, incremental ban backoff (`1h` → `1w`), and a `recidive` repeat-offender jail.
+- **Host Firewall (`ufw`) & `DOCKER-USER` Cloudflare-Only Origin Lock (`aiinvest-origin-lock.service`, `aiinvest-cf-ips-refresh.timer`)**:
+  - Enabled `ufw` (`default deny incoming`, `22/tcp` only) and installed `/usr/local/sbin/aiinvest-origin-lock` inserting `AIINVEST-ORIGIN` into `DOCKER-USER` (`-i ens160 -m conntrack --ctstate NEW --ctorigdstport 80,443`) so Docker DNAT ports `80`/`443` accept connections exclusively from official Cloudflare IPv4 CIDRs (`/etc/aiinvest/cloudflare-ips-v4.txt`, refreshed weekly with >=10 CIDR validation), dropping direct-to-origin IP bypasses while keeping Certbot webroot renewals functional through Cloudflare.
+- **CI/CD Supply-Chain Gate, Deploy Key Rotation & Host Hygiene (`scripts/vps-deploy-gateway.sh`, `scripts/deploy-vps.sh`, GitHub `production` Environment)**:
+  - Hardened `/usr/local/sbin/aiinvest-cd` (`scripts/vps-deploy-gateway.sh`) to verify `git merge-base --is-ancestor "$release_sha" refs/remotes/origin/main` before worktree creation (blocking unmerged PR or deleted-branch SHAs).
+  - Rotated the forced-command ED25519 deploy key (`command="/usr/local/sbin/aiinvest-cd",restrict`), retired the legacy CI key, moved `AIINVEST_VPS_*` secrets exclusively into the protected GitHub `production` environment (`required_reviewers: ["thanhtai040805"]`, `protected_branches: true`, `0` repo-level secrets), and verified end-to-end gated `Deploy to VPS` approval and rollout.
+  - Locked `/opt/aiinvest-backups` (`0700`) and PostgreSQL `.dump` artifacts (`0600` via `umask 077` in `scripts/deploy-vps.sh`), disabled ICMP redirect sending (`99-aiinvest-hardening.conf`), closed stale console `tty1` root login, and enforced `TMOUT=900` (`99-aiinvest-tmout.sh`).
 
