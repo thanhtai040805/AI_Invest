@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const queries = [], quoteCalls = [], writes = [];
-let quoteAge = 1000, quoteStamp = null, receiptFailure = false;
+let quoteAge = 1000, quoteStamp = null, receiptFailure = false, mockOrders = [];
 const accountId = 'account-a';
 const position = { id: 'position', symbol: 'AAA', quantity: 50, avgPrice: 10000, stock: { name: 'AAA' } };
 const receipts = [
@@ -21,7 +21,7 @@ const db = {
     findMany: async value => { queries.push({ positions: value }); return [position]; },
     findFirst: async () => position, update: async value => writes.push({ position: value }),
   },
-  order: { findMany: async () => [], create: async value => { writes.push({ order: value }); return { id: 'f0037980-7f98-4dc3-b939-f13511337ae0', ...value.data }; } },
+  order: { findMany: async () => mockOrders, create: async value => { writes.push({ order: value }); return { id: 'f0037980-7f98-4dc3-b939-f13511337ae0', ...value.data }; } },
   stock: { upsert: async () => {} },
   order_executions: { create: async value => { writes.push({ receipt: value }); if (receiptFailure) throw new Error('receipt failed'); return value; } },
   $queryRawUnsafe: query,
@@ -82,4 +82,40 @@ test('manual orders write the financial receipt inside the same transaction', as
   assert.equal(receipt.cash_delta, -1010000);
   receiptFailure = true;
   await assert.rejects(service.placeOrder(accountId, { symbol: 'AAA', side: 'BUY', orderType: 'LO', price: 10000, quantity: 100 }), /receipt failed/);
+  receiptFailure = false;
+});
+
+test('HOSE T+2.5 settlement shows newly bought shares in holdings immediately while locking unsettled T+2 shares from SELL', async () => {
+  // Position has 300 shares total (100 settled earlier + 200 bought 5 minutes ago, unsettled T+0)
+  const prevQty = position.quantity;
+  position.quantity = 300;
+  mockOrders = [
+    {
+      id: 'ord-t0-buy',
+      userId: accountId,
+      symbol: 'AAA',
+      side: 'BUY',
+      orderType: 'LO',
+      price: 10000,
+      quantity: 200,
+      status: 'FILLED',
+      createdAt: new Date(Date.now() - 5 * 60_000),
+    },
+  ];
+  try {
+    const snap = await service.getSnapshot(accountId);
+    assert.equal(snap.positions.length, 1);
+    assert.equal(snap.positions[0].quantity, 300);
+    assert.equal(snap.positions[0].pendingT2Quantity, 200);
+    assert.equal(snap.positions[0].sellableQuantity, 100);
+
+    // Attempting to sell 200 shares must be rejected because only 100 are settled (200 awaiting T+2)
+    await assert.rejects(
+      service.placeOrder(accountId, { symbol: 'AAA', side: 'SELL', orderType: 'LO', price: 10000, quantity: 200 }),
+      /T\+2/,
+    );
+  } finally {
+    position.quantity = prevQty;
+    mockOrders = [];
+  }
 });

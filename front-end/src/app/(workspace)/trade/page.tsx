@@ -8,6 +8,7 @@ import { useRealtimeMarket, useRealtimeStock } from "@/lib/use-realtime"
 import { usePortfolio, type PortfolioPosition, type PortfolioSnapshot } from "@/lib/use-portfolio"
 import { fmt, fmtPct, Panel, PanelHead, Pill } from "@/components/ui"
 import {
+  FAST_DAILY_CANDLE_LIMIT,
   TradingViewChart,
   isIndexSymbol,
   resolveSeriesPriceScale,
@@ -796,7 +797,7 @@ export default function TradePage() {
     Promise.all([
       stockApi.quote(targetSym).catch(() => null),
       stockApi.profile(targetSym).catch(() => null),
-      stockApi.ohlcv(targetSym, { limit: 5000, interval: "1D" }).catch(() => []),
+      stockApi.ohlcv(targetSym, { limit: FAST_DAILY_CANDLE_LIMIT, interval: "1D" }).catch(() => []),
       stockApi.orderbook(targetSym).catch(() => null),
     ]).then(([quote, profile, ohlcv, ob]) => {
       if (!active) return
@@ -1258,9 +1259,11 @@ export default function TradePage() {
     if (side === "SELL" && quantity > sellableShares) {
       return heldShares === 0
         ? `Tài khoản hiện không nắm giữ ${symbol} để bán`
-        : lockedSellShares > 0
-          ? `Vượt số dư khả dụng (${fmtNumber(sellableShares)} CP khả dụng · ${fmtNumber(lockedSellShares)} CP đang chờ bán)`
-          : `Số lượng bán vượt số dư khả dụng (${fmtNumber(sellableShares)} CP)`
+        : pendingT2Shares > 0
+          ? `Chưa đủ CP khả dụng (${fmtNumber(sellableShares)} CP khả dụng · ${fmtNumber(pendingT2Shares)} CP đang chờ về T+2${lockedSellShares > 0 ? ` · ${fmtNumber(lockedSellShares)} CP chờ bán` : ""})`
+          : lockedSellShares > 0
+            ? `Vượt số dư khả dụng (${fmtNumber(sellableShares)} CP khả dụng · ${fmtNumber(lockedSellShares)} CP đang chờ bán)`
+            : `Số lượng bán vượt số dư khả dụng (${fmtNumber(sellableShares)} CP)`
     }
     return null
   }, [
@@ -1273,6 +1276,7 @@ export default function TradePage() {
     sellableShares,
     heldShares,
     lockedSellShares,
+    pendingT2Shares,
     symbol,
   ])
 
@@ -1509,6 +1513,7 @@ export default function TradePage() {
                 {currentPosition && (
                   <span className="rounded bg-[var(--color-gain-soft)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--color-gain)] whitespace-nowrap">
                     Đang giữ {fmtNumber(currentPosition.quantity)} CP
+                    {pendingT2Shares > 0 ? ` (${fmtNumber(pendingT2Shares)} chờ T+2)` : ""}
                   </span>
                 )}
               </div>

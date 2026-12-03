@@ -27,6 +27,7 @@ import { marketApi } from "../lib/api"
 import { useResource } from "../lib/api/use-resource"
 import { useRealtimeMarket } from "../lib/use-realtime"
 import { trackUserActivity } from "../lib/analytics-beacon"
+import { acquireBodyScrollLock } from "../lib/scroll-lock"
 import { StockDetailModal } from "./StockDetailView"
 import { PercentChange } from "./ui"
 
@@ -878,11 +879,7 @@ export function Shell({ children }: { children: ReactNode }) {
   const overlayOpen = cmd || Boolean(modalState.symbol)
   useEffect(() => {
     if (!overlayOpen) return
-    const prev = document.body.style.overflow
-    document.body.style.overflow = "hidden"
-    return () => {
-      document.body.style.overflow = prev
-    }
+    return acquireBodyScrollLock()
   }, [overlayOpen])
 
   const activeIdx = modalState.symbol ? modalState.symbols.indexOf(modalState.symbol) : -1
