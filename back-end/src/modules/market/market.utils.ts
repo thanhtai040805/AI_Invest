@@ -203,6 +203,14 @@ export interface SuperStockMappedItem {
   mfi: number | null;
   vsa_score: number;
   bottom_score: number | null;
+  trading_score: number | null;
+  trading_top5_signal: boolean;
+  pos_60d: number | null;
+  buyforce_20d: number | null;
+  atr5_to_atr20: number | null;
+  atr_20: number | null;
+  ret_5d: number | null;
+  vni_above_ma50: boolean;
 }
 
 export const ORDER_FLOW_MIN_SESSIONS = 42;
@@ -339,6 +347,18 @@ export function mapSuperStockRow(
   // P3: Disable negative-EV bottom_score when VSA v2 is active until an OOS-validated replacement clears the harness.
   const bottomScore = vsaMode ? null : Number(legacyBottomScore.toFixed(1));
 
+  // OOS-validated Tab Trading R2 Quiet Leader (20d swing) + VN-Index > MA50 fail-closed gate
+  const tradingScoreRaw = vsaMode && hasVsaRow ? parseFiniteNumber(row.vsa_v2_quiet_leader_score) : null;
+  const tradingScore = tradingScoreRaw !== null ? Number(tradingScoreRaw.toFixed(1)) : null;
+  const pos60dRaw = vsaMode && hasVsaRow ? parseFiniteNumber(row.vsa_v2_pos_60d) : null;
+  const buyforce20dRaw = vsaMode && hasVsaRow ? parseFiniteNumber(row.vsa_v2_buyforce_20d) : null;
+  const atrRatioRaw = vsaMode && hasVsaRow ? parseFiniteNumber(row.vsa_v2_atr5_to_atr20) : null;
+  const atr20Raw = vsaMode && hasVsaRow ? parseFiniteNumber(row.vsa_v2_atr_20) : null;
+  const ret5dRaw = vsaMode && hasVsaRow ? parseFiniteNumber(row.vsa_v2_ret_5d) : null;
+  const vniAboveMa50 = vsaMode && hasVsaRow ? Boolean(row.vsa_v2_vni_above_ma50) : false;
+  const tradingTop5Signal =
+    vsaMode && hasVsaRow && vniAboveMa50 && tradingScore !== null && Boolean(row.vsa_v2_trading_top5_signal);
+
   return {
     code: String(row.symbol),
     symbol: String(row.symbol),
@@ -379,6 +399,14 @@ export function mapSuperStockRow(
     mfi: mfi14 !== null ? Number(mfi14.toFixed(1)) : null,
     vsa_score: Number(vsaScore.toFixed(1)),
     bottom_score: bottomScore,
+    trading_score: tradingScore,
+    trading_top5_signal: tradingTop5Signal,
+    pos_60d: pos60dRaw !== null ? Number(pos60dRaw.toFixed(1)) : null,
+    buyforce_20d: buyforce20dRaw !== null ? Number(buyforce20dRaw.toFixed(1)) : null,
+    atr5_to_atr20: atrRatioRaw !== null ? Number(atrRatioRaw.toFixed(2)) : null,
+    atr_20: atr20Raw !== null ? Number(atr20Raw.toFixed(2)) : null,
+    ret_5d: ret5dRaw !== null ? Number(ret5dRaw.toFixed(2)) : null,
+    vni_above_ma50: vniAboveMa50,
   };
 }
 

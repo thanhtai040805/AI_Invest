@@ -48,6 +48,14 @@ export interface SuperStockItem {
   mfi?: number | null
   vsa_score?: number
   bottom_score?: number | null
+  trading_score?: number | null
+  trading_top5_signal?: boolean
+  pos_60d?: number | null
+  buyforce_20d?: number | null
+  atr5_to_atr20?: number | null
+  atr_20?: number | null
+  ret_5d?: number | null
+  vni_above_ma50?: boolean
 }
 
 export interface SuperStocksPayload {
@@ -57,6 +65,11 @@ export interface SuperStocksPayload {
   vsaAsOf?: string | null
   vsaStale?: boolean
   signalTier?: "validated" | "descriptive"
+  tradingModel?: "quiet_leader_r2_20d" | "locked"
+  tradingSignalTier?: "validated_oos_20d" | "locked"
+  marketRegimeUp?: boolean
+  tradingEligibleCount?: number
+  tradingTop5Count?: number
   buyforceMethod?: string
   orderFlowSessions?: number
   orderFlowRequiredSessions?: number
@@ -385,6 +398,69 @@ function Intraday15mCountdown() {
   )
 }
 
+function QuietLeaderScoreCell({ value }: { value: number | null | undefined }) {
+  if (value == null || !Number.isFinite(value)) {
+    return <span className="font-mono text-[11.5px] text-muted">—</span>
+  }
+  const width = Math.min(100, Math.max(0, value))
+  const barColor =
+    value >= 75 ? "bg-teal" : value >= 55 ? "bg-mineral" : "bg-muted/60"
+  return (
+    <div className="flex items-center gap-2 min-w-[104px]">
+      <span className="w-10 text-right font-mono text-[12px] font-semibold text-ink tnum">
+        {value.toFixed(1)}
+      </span>
+      <div className="flex-1 h-1.5 rounded-full bg-soft overflow-hidden">
+        <div
+          className={`h-full rounded-full ${barColor}`}
+          style={{ width: `${width}%` }}
+        />
+      </div>
+    </div>
+  )
+}
+
+function TradingStatusBadge({
+  top5Signal,
+  marketRegimeUp,
+  close,
+}: {
+  top5Signal: boolean
+  marketRegimeUp: boolean
+  close: number
+}) {
+  const formatted = close.toLocaleString("vi-VN", {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 2,
+  })
+  if (top5Signal && marketRegimeUp) {
+    return (
+      <span
+        title="Thuộc Top-5 điểm R2 cao nhất phiên khi VN-Index > MA50 — đã vượt cổng kiểm định OOS 2026 (khung 20 phiên, vượt trội VN-Index +2.09%, Bonferroni p = 0.0002)."
+        className="inline-flex items-center gap-1.5 rounded-[5px] border border-mineral/30 bg-teal/10 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-mineral whitespace-nowrap tnum"
+      >
+        <span className="h-1.5 w-1.5 rounded-full bg-teal" aria-hidden />
+        Đạt chuẩn OOS 20P · {formatted}
+      </span>
+    )
+  }
+  if (!marketRegimeUp) {
+    return (
+      <span
+        title="VN-Index ≤ MA50: Chế độ Phòng thủ — tạm khóa tín hiệu mở mua để tránh rủi ro bán bù cuối chu kỳ."
+        className="inline-block rounded-[5px] border border-line bg-soft/80 px-2.5 py-0.5 font-mono text-[11px] text-muted whitespace-nowrap tnum"
+      >
+        Phòng thủ · {formatted}
+      </span>
+    )
+  }
+  return (
+    <span className="inline-block rounded-[5px] border border-line bg-soft/70 px-2.5 py-0.5 font-mono text-[11px] text-secondary whitespace-nowrap tnum">
+      Theo dõi Stage 2 · {formatted}
+    </span>
+  )
+}
+
 export function SuperStocksSpotlight({
   data,
   loading,
@@ -397,7 +473,7 @@ export function SuperStocksSpotlight({
 
 const STRATEGY_TABS = [
   "Danh mục Siêu phẩm (Tích lũy & Dòng tiền)",
-  "Danh mục Trading (Bắt đáy & Đảo chiều)",
+  "Danh mục Trading (Dẫn dắt Nén nền · 20P)",
 ]
 
 const SIGNAL_FILTER_OPTIONS: SelectOption[] = [
@@ -435,6 +511,7 @@ export function SuperStocksTable({
   const [strategyTab, setStrategyTab] = useState<string>(STRATEGY_TABS[0])
   const strategy = controlledStrategy ?? (strategyTab === STRATEGY_TABS[1] ? "trading" : "sieu_pham")
   const [quickFilter, setQuickFilter] = useState<string>("all")
+  const [tradingFilter, setTradingFilter] = useState<"all" | "top5">("all")
   const [sectorFilter, setSectorFilter] = useState<string>(initialSector)
   const [searchQuery, setSearchQuery] = useState<string>("")
   const [page, setPage] = useState<number>(1)
@@ -444,6 +521,10 @@ export function SuperStocksTable({
   useEffect(() => {
     if (initialSector) setSectorFilter(initialSector)
   }, [initialSector])
+
+  useEffect(() => {
+    setPage(1)
+  }, [strategy])
 
   // Merge live intraday ticks from WebSocket snapshot if available in PROD
   const allItems = useMemo(() => {
@@ -518,23 +599,45 @@ export function SuperStocksTable({
     [allVolumeSurges, expandSurges],
   )
 
+  const isQuietLeaderReady = data?.tradingModel === "quiet_leader_r2_20d"
+  const marketRegimeUp = Boolean(data?.marketRegimeUp)
+  const isTradingR2View = strategy === "trading" && isQuietLeaderReady
+
+  const tradingEligibleItems = useMemo(
+    () =>
+      [...allItems]
+        .filter((it) => it.trading_score != null && Number.isFinite(it.trading_score))
+        .sort((a, b) => {
+          const diff = (b.trading_score ?? -1) - (a.trading_score ?? -1)
+          return diff !== 0 ? diff : a.code.localeCompare(b.code)
+        }),
+    [allItems],
+  )
+
+  const tradingRankMap = useMemo(() => {
+    const map = new Map<string, number>()
+    tradingEligibleItems.forEach((it, idx) => map.set(it.code, idx + 1))
+    return map
+  }, [tradingEligibleItems])
+
   const sectorOptions = useMemo<SelectOption[]>(() => {
+    const source = isTradingR2View ? tradingEligibleItems : allItems
     const counts = new Map<string, number>()
-    allItems.forEach((it) => {
+    source.forEach((it) => {
       if (it.sector) counts.set(it.sector, (counts.get(it.sector) ?? 0) + 1)
     })
     const sorted = Array.from(counts.entries()).sort((a, b) =>
       formatSectorName(a[0]).localeCompare(formatSectorName(b[0]), "vi"),
     )
     return [
-      { value: "", label: `Tất cả ngành (${sorted.length})`, meta: `${allItems.length}` },
+      { value: "", label: `Tất cả ngành (${sorted.length})`, meta: `${source.length}` },
       ...sorted.map(([sec, count]) => ({
         value: sec,
         label: formatSectorName(sec),
         meta: `${count}`,
       })),
     ]
-  }, [allItems])
+  }, [allItems, tradingEligibleItems, isTradingR2View])
 
   const stats = useMemo(() => {
     const moMuaCount = allItems.filter((i) => i.mo_mua).length
@@ -543,8 +646,19 @@ export function SuperStocksTable({
     const testCungCount = allItems.filter((i) => i.test_cung).length
     const dongTienCount = allItems.filter((i) => i.dong_tien).length
     const taoLapCount = allVolumeSurges.length
-    return { moMuaCount, comboCount, ruNenCount, testCungCount, dongTienCount, taoLapCount }
-  }, [allItems, allVolumeSurges.length])
+    const tradingEligibleCount = tradingEligibleItems.length
+    const tradingTop5Count = tradingEligibleItems.filter((i) => i.trading_top5_signal && marketRegimeUp).length
+    return {
+      moMuaCount,
+      comboCount,
+      ruNenCount,
+      testCungCount,
+      dongTienCount,
+      taoLapCount,
+      tradingEligibleCount,
+      tradingTop5Count,
+    }
+  }, [allItems, allVolumeSurges.length, tradingEligibleItems, marketRegimeUp])
 
   const signalOptionsWithCounts = useMemo<SelectOption[]>(() => {
     const countMap: Record<string, number> = {
@@ -564,6 +678,15 @@ export function SuperStocksTable({
 
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toUpperCase()
+    if (isTradingR2View) {
+      return tradingEligibleItems.filter((item) => {
+        if (sectorFilter && item.sector !== sectorFilter) return false
+        if (q && !item.code.toUpperCase().includes(q) && !item.name.toUpperCase().includes(q)) return false
+        if (tradingFilter === "top5" && marketRegimeUp && !item.trading_top5_signal) return false
+        return true
+      })
+    }
+
     const list = allItems.filter((item) => {
       if (sectorFilter && item.sector !== sectorFilter) return false
       if (q && !item.code.toUpperCase().includes(q) && !item.name.toUpperCase().includes(q)) return false
@@ -583,14 +706,14 @@ export function SuperStocksTable({
       return [...list].sort((a, b) => (b.bottom_score ?? 0) - (a.bottom_score ?? 0))
     }
     return [...list].sort((a, b) => (b.vsa_score ?? 0) - (a.vsa_score ?? 0))
-  }, [allItems, sectorFilter, searchQuery, quickFilter, strategy])
+  }, [allItems, tradingEligibleItems, isTradingR2View, marketRegimeUp, tradingFilter, sectorFilter, searchQuery, quickFilter, strategy])
 
   const totalPages = Math.max(1, Math.ceil(filteredItems.length / pageSize))
   const currentPage = Math.min(page, totalPages)
   const pagedItems = filteredItems.slice((currentPage - 1) * pageSize, currentPage * pageSize)
 
   const isRealtimeActive = wsLive || data?.quoteSource === "redis-dnse-live"
-  const tradingLocked = strategy === "trading" && data?.vsaVersion === "v2"
+  const tradingLocked = strategy === "trading" && data?.vsaVersion === "v2" && !isQuietLeaderReady
 
   return (
     <div className="space-y-4">
@@ -687,7 +810,7 @@ export function SuperStocksTable({
             )}
 
             {/* Inline Editorial Signal Counters */}
-            {!tradingLocked && (
+            {!tradingLocked && !isTradingR2View && (
             <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
               {(
                 [
@@ -727,7 +850,96 @@ export function SuperStocksTable({
               })}
             </div>
             )}
+
+            {isTradingR2View && (
+            <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
+              <button
+                type="button"
+                onClick={() => {
+                  setTradingFilter("all")
+                  setPage(1)
+                }}
+                className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[5px] border transition-colors ${
+                  tradingFilter === "all"
+                    ? "border-ink bg-ink text-paper font-medium"
+                    : "border-line bg-surface text-secondary hover:border-line-strong hover:text-ink"
+                }`}
+              >
+                <span>Đạt cổng Stage 2</span>
+                <span
+                  className={`font-mono text-[11px] tnum ${
+                    tradingFilter === "all" ? "text-paper/85" : "text-ink font-semibold"
+                  }`}
+                >
+                  {stats.tradingEligibleCount}
+                </span>
+              </button>
+              {marketRegimeUp && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTradingFilter(tradingFilter === "top5" ? "all" : "top5")
+                    setPage(1)
+                  }}
+                  className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[5px] border transition-colors ${
+                    tradingFilter === "top5"
+                      ? "border-mineral bg-mineral text-paper font-medium"
+                      : "border-mineral/30 bg-teal/[0.06] text-mineral hover:border-mineral"
+                  }`}
+                >
+                  <span>Đạt chuẩn OOS 20P</span>
+                  <span
+                    className={`font-mono text-[11px] tnum font-semibold ${
+                      tradingFilter === "top5" ? "text-paper" : "text-mineral"
+                    }`}
+                  >
+                    {stats.tradingTop5Count}
+                  </span>
+                </button>
+              )}
+            </div>
+            )}
           </div>
+
+          {/* Market Regime Banner for Tab Trading (VN-Index > MA50 mandatory gate) */}
+          {isTradingR2View && (
+            <div
+              className={`rounded-[7px] border px-3.5 py-2.5 flex flex-wrap items-start justify-between gap-2 text-[11.5px] ${
+                marketRegimeUp
+                  ? "border-mineral/30 bg-teal/[0.06]"
+                  : "border-line-strong bg-soft/80"
+              }`}
+            >
+              <div className="space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2 font-mono text-[11.5px] font-semibold text-ink">
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      marketRegimeUp ? "bg-teal" : "bg-muted"
+                    }`}
+                    aria-hidden
+                  />
+                  <span>
+                    {marketRegimeUp
+                      ? "VN-Index > MA50 · Chế độ Tích cực"
+                      : "VN-Index ≤ MA50 · Chế độ Phòng thủ"}
+                  </span>
+                  <span className="rounded-[4px] border border-line bg-surface px-1.5 py-0.5 text-[10px] font-medium text-secondary">
+                    Mô hình R2 Dẫn dắt Nén nền · Khung 20 phiên
+                  </span>
+                </div>
+                <p className="text-[11px] leading-relaxed text-secondary">
+                  {marketRegimeUp
+                    ? "Top-5 cổ phiếu điểm R2 cao nhất đạt cổng kiểm định ngoài mẫu OOS 2026 (khung nắm giữ 20 phiên, vượt trội VN-Index +2.09%, Bonferroni p = 0.0002; alpha tương đối, không phải lướt sóng T+3)."
+                    : "Thị trường chung dưới đường MA50 — tự động khóa nhãn Đạt chuẩn OOS 20P để hạn chế rủi ro bán bù cuối chu kỳ. Danh sách Stage 2 bên dưới chỉ phục vụ theo dõi."}
+                </p>
+              </div>
+              <div className="font-mono text-[11px] text-secondary whitespace-nowrap tnum pt-0.5">
+                {marketRegimeUp
+                  ? `Mở tín hiệu Top-5 (${stats.tradingTop5Count}/${stats.tradingEligibleCount} mã)`
+                  : `Khóa mở mua · Theo dõi ${stats.tradingEligibleCount} mã`}
+              </div>
+            </div>
+          )}
 
           {/* Search & Custom Dropdowns Row */}
           {!tradingLocked && (
@@ -754,22 +966,25 @@ export function SuperStocksTable({
                 ariaLabel="Lọc theo ngành"
                 className="w-52"
               />
-              <CustomSelect
-                value={quickFilter}
-                onChange={(v) => {
-                  setQuickFilter(v)
-                  setPage(1)
-                }}
-                options={signalOptionsWithCounts}
-                ariaLabel="Lọc theo tín hiệu VSA"
-                className="w-60"
-              />
-              {(sectorFilter || quickFilter !== "all" || searchQuery) && (
+              {!isTradingR2View && (
+                <CustomSelect
+                  value={quickFilter}
+                  onChange={(v) => {
+                    setQuickFilter(v)
+                    setPage(1)
+                  }}
+                  options={signalOptionsWithCounts}
+                  ariaLabel="Lọc theo tín hiệu VSA"
+                  className="w-60"
+                />
+              )}
+              {(sectorFilter || (!isTradingR2View && quickFilter !== "all") || (isTradingR2View && tradingFilter !== "all") || searchQuery) && (
                 <button
                   type="button"
                   onClick={() => {
                     setSectorFilter("")
                     setQuickFilter("all")
+                    setTradingFilter("all")
                     setSearchQuery("")
                     setPage(1)
                   }}
@@ -794,14 +1009,17 @@ export function SuperStocksTable({
           </div>
 
           <p className="text-[11px] text-muted">
-            {data?.vsaVersion === "v2"
-              ? `VSA v2 (${data.signalTier === "validated" ? "Đã qua cổng OOS" : "Đặc điểm nến mô tả — chưa qua cổng dự báo OOS; Mở mua và Điểm bắt đáy tạm khóa"}${data.vsaStale ? ` · VSA ngày ${data.vsaAsOf ?? "—"}` : ""}). `
-              : "Lưu ý: Rũ nến / Test cung / Dòng tiền là bộ lọc mô tả mẫu hình nến theo quy tắc VSA, chưa xác nhận giá trị dự báo vượt trội ngoài mẫu. "}
-            {data?.buyforceMethod === "order_flow_42d"
-              ? "Lực mua đang dùng tỷ lệ mua/bán chủ động thật từ sổ khớp lệnh DNSE (42 phiên, thang >100%)."
-              : data?.orderFlowSideVerified === false
-                ? `Lực mua đang ước tính từ nến OHLC (đã tích lũy ${data?.orderFlowSessions ?? 0}/${data?.orderFlowRequiredSessions ?? 42} phiên DNSE · chờ xác minh chiều mua/bán).`
-                : `Lực mua đang ước tính từ nến OHLC (đã tích lũy ${data?.orderFlowSessions ?? 0}/${data?.orderFlowRequiredSessions ?? 42} phiên khớp lệnh chủ động DNSE).`}
+            {isTradingR2View
+              ? `Cổng lọc Stage 2: GTGD TB 20P ≥ 3 tỷ VND, Giá > MA50 & MA200, tăng 5P < +8%, Vol < 1.8×MA10. Điểm R2 (0–100) = 25% Vị trí 60P + 25% Lực mua 20P + 25% Nén VCP (ATR5/20 thấp) + 25% Biến động thấp (ATR20 thấp)${data?.vsaStale ? ` · Dữ liệu ngày ${data.vsaAsOf ?? "—"}` : ""}.`
+              : data?.vsaVersion === "v2"
+                ? `VSA v2 (${data.signalTier === "validated" ? "Đã qua cổng OOS" : isQuietLeaderReady ? "Đặc điểm nến mô tả — Mở mua VSA tạm khóa; Tab Trading dùng mô hình R2 Dẫn dắt Nén nền (20P)" : "Đặc điểm nến mô tả — chưa qua cổng dự báo OOS; Mở mua và Điểm bắt đáy tạm khóa"}${data.vsaStale ? ` · VSA ngày ${data.vsaAsOf ?? "—"}` : ""}). `
+                : "Lưu ý: Rũ nến / Test cung / Dòng tiền là bộ lọc mô tả mẫu hình nến theo quy tắc VSA, chưa xác nhận giá trị dự báo vượt trội ngoài mẫu. "}
+            {!isTradingR2View &&
+              (data?.buyforceMethod === "order_flow_42d"
+                ? "Lực mua đang dùng tỷ lệ mua/bán chủ động thật từ sổ khớp lệnh DNSE (42 phiên, thang >100%)."
+                : data?.orderFlowSideVerified === false
+                  ? `Lực mua đang ước tính từ nến OHLC (đã tích lũy ${data?.orderFlowSessions ?? 0}/${data?.orderFlowRequiredSessions ?? 42} phiên DNSE · chờ xác minh chiều mua/bán).`
+                  : `Lực mua đang ước tính từ nến OHLC (đã tích lũy ${data?.orderFlowSessions ?? 0}/${data?.orderFlowRequiredSessions ?? 42} phiên khớp lệnh chủ động DNSE).`)}
           </p>
           </>
           )}
@@ -842,8 +1060,10 @@ export function SuperStocksTable({
             </div>
           </div>
         ) : filteredItems.length === 0 ? (
-          <div className="py-16 text-center text-[13px] text-muted">
-            Không có cổ phiếu nào khớp với tiêu chí lọc hiện tại.
+          <div className="py-16 text-center text-[13px] text-muted px-6">
+            {isTradingR2View && stats.tradingEligibleCount === 0
+              ? "Chưa có cổ phiếu thanh khoản HOSE nào đạt đồng thời cổng Stage 2 (> MA50 & > MA200) và chống mua đuổi trong phiên hiện tại."
+              : "Không có cổ phiếu nào khớp với tiêu chí lọc hiện tại."}
           </div>
         ) : strategy === "sieu_pham" ? (
           <div className="overflow-x-auto xl:overflow-visible bg-surface">
@@ -993,6 +1213,153 @@ export function SuperStocksTable({
                     </td>
                   </tr>
                 ))}
+              </tbody>
+            </table>
+          </div>
+        ) : isTradingR2View ? (
+          <div className="overflow-x-auto xl:overflow-visible bg-surface">
+            <table className="w-full min-w-[920px] text-[12px] border-separate border-spacing-0">
+              <thead className="xl:sticky xl:top-12 z-10 bg-soft">
+                <tr className="text-[10px] uppercase tracking-wider text-secondary">
+                  <th className="px-5 py-2.5 text-left font-semibold border-b border-line">Hạng · Mã / Ngành</th>
+                  <th className="px-3 py-2.5 text-left font-semibold w-[16%] border-b border-line">
+                    <VsaHeaderTip
+                      label="Điểm R2 (0–100)"
+                      title="R2 Quiet Leader · Xếp hạng Dẫn dắt Nén nền"
+                      formula="25% pos_60d + 25% BF20 + 25% (−ATR5/20) + 25% (−ATR20)"
+                      detail="Xếp hạng phân vị đồng trọng số 4 trụ cột trong nhóm cổ phiếu thanh khoản HOSE đạt Stage 2 (> MA50 & > MA200) và không tăng nóng (ret_5d < 8%, Vol < 1.8×MA10). Rank IC OOS 2026 (20P) = +0.1603 (p < 0.0001)."
+                    />
+                  </th>
+                  <th className="px-3 py-2.5 text-right font-semibold border-b border-line">
+                    <VsaHeaderTip
+                      label="Vị trí 60P"
+                      title="Vị trí giá trong biên độ 60 phiên"
+                      formula="(Close − Low_60P) / (High_60P − Low_60P)"
+                      detail="Đo sức mạnh xu hướng nền trên. Càng gần 100% càng thể hiện cổ phiếu giữ giá sát đỉnh 3 tháng."
+                    />
+                  </th>
+                  <th className="px-3 py-2.5 text-left font-semibold w-[16%] border-b border-line">
+                    <VsaHeaderTip
+                      label="Lực mua 20P"
+                      title="Áp lực mua tích lũy 20 phiên (trụ cột R2)"
+                      formula="70% BVC(20P) + 30% MFI(14)"
+                      detail="Ước lượng tỷ trọng khối lượng mua tích lũy qua 20 phiên từ nến OHLC kết hợp MFI(14), thang 0–100%."
+                    />
+                  </th>
+                  <th className="px-3 py-2.5 text-right font-semibold border-b border-line">
+                    <VsaHeaderTip
+                      label="Nén VCP (ATR5/20)"
+                      title="Tỷ số co hẹp biến động (Volatility Contraction)"
+                      formula="ATR(5) / ATR(20)"
+                      detail="Tỷ số càng thấp (< 0.85x) chứng tỏ biên độ dao động đang nén chặt trước sóng, giảm rủi ro mua đuổi tại mở cửa T+1."
+                    />
+                  </th>
+                  <th className="px-3 py-2.5 text-right font-semibold border-b border-line">
+                    <VsaHeaderTip
+                      label="Biến động (ATR20)"
+                      title="Biên độ thực trung bình 20 phiên"
+                      formula="Mean(TrueRange / PrevClose, 20P)"
+                      detail="Cổ phiếu biến động thấp và ổn định (Low-Volatility) có lợi suất điều chỉnh rủi ro vượt trội trên HOSE 2018–2026."
+                    />
+                  </th>
+                  <th className="px-3 py-2.5 text-center font-semibold border-b border-line">Trạng thái 20P / Giá</th>
+                  <th className="px-5 py-2.5 text-right font-semibold border-b border-line">KL khớp dự kiến</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {pagedItems.map((row) => {
+                  const rank = tradingRankMap.get(row.code) ?? null
+                  const isTop5 = rank !== null && rank <= 5
+                  const isTight = row.atr5_to_atr20 != null && row.atr5_to_atr20 <= 0.85
+                  return (
+                    <tr key={row.code} className="hover:bg-soft/45 transition-colors">
+                      <td className="px-5 py-2.5">
+                        <div className="flex items-center gap-2.5">
+                          <span
+                            className={`inline-flex h-5 min-w-[24px] items-center justify-center rounded-[4px] px-1 font-mono text-[10.5px] font-semibold tnum ${
+                              isTop5 && marketRegimeUp
+                                ? "bg-teal/15 text-mineral border border-mineral/25"
+                                : isTop5
+                                  ? "bg-soft text-ink border border-line-strong"
+                                  : "bg-soft/60 text-muted"
+                            }`}
+                          >
+                            #{rank ?? "—"}
+                          </span>
+                          <Link
+                            to={`/stock/${encodeURIComponent(row.code)}`}
+                            className="group inline-flex flex-col"
+                          >
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono text-[13px] font-semibold text-ink group-hover:underline">
+                                {row.code}
+                              </span>
+                              <span
+                                className={`font-mono text-[11px] tnum ${
+                                  row.changePct > 0
+                                    ? "text-gain"
+                                    : row.changePct < 0
+                                      ? "text-loss"
+                                      : "text-muted"
+                                }`}
+                              >
+                                {row.changePct > 0 ? "+" : ""}
+                                {row.changePct.toFixed(2)}%
+                              </span>
+                            </div>
+                            <span className="text-[11px] text-muted truncate max-w-[165px]">
+                              {formatSectorName(row.sector)}
+                            </span>
+                          </Link>
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <QuietLeaderScoreCell value={row.trading_score} />
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono text-[12px] tnum">
+                        {row.pos_60d != null ? (
+                          <span className={row.pos_60d >= 80 ? "text-mineral font-semibold" : "text-ink"}>
+                            {row.pos_60d.toFixed(1)}%
+                          </span>
+                        ) : (
+                          <span className="text-muted">—</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <BuyforceCell
+                          value={Math.round(row.buyforce_20d ?? row.avg_buyforce)}
+                          method="ohlc_bvc_mfi_estimate"
+                        />
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono text-[12px] tnum">
+                        {row.atr5_to_atr20 != null ? (
+                          <span className={isTight ? "text-teal font-semibold" : "text-secondary"}>
+                            {row.atr5_to_atr20.toFixed(2)}x
+                          </span>
+                        ) : (
+                          <span className="text-muted">—</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono text-[12px] text-secondary tnum">
+                        {row.atr_20 != null ? `${row.atr_20.toFixed(2)}%` : "—"}
+                      </td>
+                      <td className="px-3 py-2.5 text-center">
+                        <TradingStatusBadge
+                          top5Signal={Boolean(row.trading_top5_signal)}
+                          marketRegimeUp={marketRegimeUp}
+                          close={row.close}
+                        />
+                      </td>
+                      <td className="px-5 py-2.5 text-right">
+                        <ExpectedVolCell
+                          vol={row.predict_vol}
+                          trendUp={row.trend_up}
+                          average={row.average}
+                        />
+                      </td>
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </div>

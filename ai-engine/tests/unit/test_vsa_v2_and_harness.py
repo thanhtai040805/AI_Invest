@@ -14,6 +14,9 @@ from app.domain.services.quant.signal_eval_harness import (
     prepare_forward_returns_panel,
 )
 from app.domain.services.quant.vsa_v2 import (
+    VALIDATED_OOS_SIGNALS,
+    VALIDATED_TRADING_OOS_SIGNALS,
+    compute_quiet_leader_signals,
     compute_vsa_v2_signals,
     resolve_signal_tier,
 )
@@ -118,5 +121,98 @@ def test_harness_enforces_t1_open_entry_round_trip_cost_and_ceiling_lock_exclusi
 
 
 def test_signal_tier_gate_never_promotes_unvalidated_events():
+    assert VALIDATED_OOS_SIGNALS == frozenset()
+    assert VALIDATED_TRADING_OOS_SIGNALS == frozenset({"trading_top5_r2_20d"})
     assert resolve_signal_tier("ru_nen_v2", validated_signals=frozenset()) == "descriptive"
     assert resolve_signal_tier("dong_tien_v2", validated_signals=frozenset({"dong_tien_v2"})) == "validated"
+
+
+def _make_multi_stock_stage2_panel(n_days: int = 230) -> tuple[pd.DataFrame, pd.DataFrame]:
+    start = date(2025, 1, 2)
+    dates = [start + timedelta(days=i) for i in range(n_days)]
+    rows = []
+
+    # 8 stocks:
+    # - 6 clean Stage-2 quiet leaders (LDR1..LDR6) with progressively tighter/lower-vol profiles (LDR1 tightest)
+    # - CHASE: Stage-2 but +12% 5d rip on last day -> must fail anti-chase gate (quiet_leader_score = NaN)
+    # - BEAR: Below MA200 downtrend -> must fail Stage-2 gate (quiet_leader_score = NaN)
+    configs = [
+        ("LDR1", 0.08, 0.004, 0.0015, 500_000, False, False),
+        ("LDR2", 0.075, 0.006, 0.003, 500_000, False, False),
+        ("LDR3", 0.07, 0.009, 0.005, 500_000, False, False),
+        ("LDR4", 0.065, 0.012, 0.008, 500_000, False, False),
+        ("LDR5", 0.06, 0.015, 0.011, 500_000, False, False),
+        ("LDR6", 0.055, 0.020, 0.018, 500_000, False, False),
+        ("CHASE", 0.07, 0.008, 0.005, 500_000, True, False),
+        ("BEAR", -0.05, 0.012, 0.012, 500_000, False, True),
+    ]
+    for sym, slope, base_spread, tail_spread, base_vol, is_chase, is_bear in configs:
+        for i, dt in enumerate(dates):
+            c = max(5.0, (40.0 if is_bear else 20.0) + i * slope)
+            if is_chase and i >= n_days - 4:
+                c *= 1.0 + 0.03 * (i - (n_days - 5))
+            sp = tail_spread if i >= n_days - 6 else base_spread
+            o = c * (1.0 - sp * 0.4)
+            h = c * (1.0 + sp * 0.6)
+            l = c * (1.0 - sp * 0.6)
+            v = base_vol * (2.5 if (is_chase and i == n_days - 1) else 1.0)
+            rows.append(
+                {
+                    "ticker": sym,
+                    "date": dt,
+                    "open_adj": o,
+                    "high_adj": h,
+                    "low_adj": l,
+                    "close_adj": c,
+                    "close_unadj": c,
+                    "volume_total": v,
+                }
+            )
+
+    # VN-Index: above MA50 until day n_days-10, then drops below MA50 on last 5 days
+    vni_rows = []
+    for i, dt in enumerate(dates):
+        vc = 1200.0 + i * 1.0
+        if i >= n_days - 5:
+            vc = 1150.0  # sharply below MA50
+        vni_rows.append({"date": dt, "close_adj": vc})
+    return pd.DataFrame(rows), pd.DataFrame(vni_rows)
+
+
+def test_quiet_leader_enforces_stage2_anti_chase_top5_and_vni_regime_gate():
+    bars_df, vni_df = _make_multi_stock_stage2_panel(n_days=230)
+    vsa_df = compute_vsa_v2_signals(bars_df, validated_signals=VALIDATED_OOS_SIGNALS)
+    out = compute_quiet_leader_signals(vsa_df, vni_df=vni_df, validated_trading_signals=VALIDATED_TRADING_OOS_SIGNALS)
+
+    dates = sorted(out["date"].unique())
+    up_day = dates[-10]    # VNI > MA50
+    down_day = dates[-1]   # VNI <= MA50
+
+    up_slice = out[out["date"] == up_day].set_index("ticker")
+    assert bool(up_slice.loc["LDR1", "vni_above_ma50"]) is True
+    assert pd.isna(up_slice.loc["BEAR", "quiet_leader_score"])
+    assert pd.notna(up_slice.loc["LDR1", "quiet_leader_score"])
+    # Tightest & lowest-volatility leader outranks noisiest Stage-2 stock
+    assert up_slice.loc["LDR1", "quiet_leader_score"] > up_slice.loc["LDR6", "quiet_leader_score"]
+    # Exactly Top-5 get trading_top5_signal when VNI > MA50
+    assert int(up_slice["trading_top5_signal"].sum()) == 5
+    assert bool(up_slice.loc["LDR1", "trading_top5_signal"]) is True
+    assert bool(up_slice.loc["BEAR", "trading_top5_signal"]) is False
+
+    # On final day: CHASE fails anti-chase gate AND VNI <= MA50 locks all Top-5 signals fail-closed
+    down_slice = out[out["date"] == down_day].set_index("ticker")
+    assert bool(down_slice.loc["LDR1", "vni_above_ma50"]) is False
+    assert pd.isna(down_slice.loc["CHASE", "quiet_leader_score"])
+    assert pd.isna(down_slice.loc["BEAR", "quiet_leader_score"])
+    assert pd.notna(down_slice.loc["LDR1", "quiet_leader_score"])
+    assert int(down_slice["trading_top5_signal"].sum()) == 0
+
+    # Fail closed when VNI data is missing or validated_trading_signals is empty
+    no_vni = compute_quiet_leader_signals(vsa_df, vni_df=None, validated_trading_signals=VALIDATED_TRADING_OOS_SIGNALS)
+    assert int(no_vni["trading_top5_signal"].sum()) == 0
+    assert bool(no_vni["vni_above_ma50"].any()) is False
+
+    unvalidated = compute_quiet_leader_signals(vsa_df, vni_df=vni_df, validated_trading_signals=frozenset())
+    assert int(unvalidated["trading_top5_signal"].sum()) == 0
+    # VSA v2 candle mo_mua remains locked untouched
+    assert bool(out["mo_mua_v2"].any()) is False

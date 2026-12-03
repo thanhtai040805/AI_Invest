@@ -355,4 +355,68 @@ test('mapSuperStockRow enforces payload-level vsa_v2_mode so missing VSA rows ne
   assert.equal(missingVsaRow.mo_mua, false);
   assert.equal(missingVsaRow.vsa_score, 0);
   assert.equal(missingVsaRow.bottom_score, null);
+  assert.equal(missingVsaRow.trading_score, null);
+  assert.equal(missingVsaRow.trading_top5_signal, false);
+  assert.equal(missingVsaRow.vni_above_ma50, false);
+});
+
+test('mapSuperStockRow maps OOS-validated R2 Quiet Leader fields and fail-closes trading_top5_signal when VNI <= MA50', () => {
+  const base = {
+    symbol: 'BAF',
+    latest_close: 30.95,
+    latest_close_adj: 30.95,
+    latest_change_pct: 1.15,
+    latest_vol: 1_500_000,
+    vol_ma10: 1_400_000,
+    vol_ma20: 1_450_000,
+    rsi_14: 61,
+    mfi_14: 68,
+    ma20: 30.1,
+    vsa_v2_mode: true,
+    vsa_v2_present: true,
+    vsa_v2_signal_tier: 'descriptive',
+    vsa_v2_quiet_leader_score: 87.41,
+    vsa_v2_pos_60d: 84.04,
+    vsa_v2_buyforce_20d: 71.41,
+    vsa_v2_atr5_to_atr20: 0.877,
+    vsa_v2_atr_20: 1.762,
+    vsa_v2_ret_5d: 1.45,
+  };
+
+  // Market regime OFF (VNI <= MA50): trading_top5_signal MUST fail closed even if raw flag is true
+  const regimeOff = mapSuperStockRow({
+    ...base,
+    vsa_v2_vni_above_ma50: false,
+    vsa_v2_trading_top5_signal: true,
+  });
+  assert.equal(regimeOff.bottom_score, null);
+  assert.equal(regimeOff.mo_mua, false);
+  assert.equal(regimeOff.trading_score, 87.4);
+  assert.equal(regimeOff.pos_60d, 84);
+  assert.equal(regimeOff.buyforce_20d, 71.4);
+  assert.equal(regimeOff.atr5_to_atr20, 0.88);
+  assert.equal(regimeOff.atr_20, 1.76);
+  assert.equal(regimeOff.vni_above_ma50, false);
+  assert.equal(regimeOff.trading_top5_signal, false);
+
+  // Market regime ON (VNI > MA50): Top-5 signal unlocks cleanly while VSA mo_mua & bottom_score remain locked
+  const regimeOn = mapSuperStockRow({
+    ...base,
+    vsa_v2_vni_above_ma50: true,
+    vsa_v2_trading_top5_signal: true,
+  });
+  assert.equal(regimeOn.vni_above_ma50, true);
+  assert.equal(regimeOn.trading_top5_signal, true);
+  assert.equal(regimeOn.mo_mua, false);
+  assert.equal(regimeOn.bottom_score, null);
+
+  // Ineligible (null quiet_leader_score): trading_top5_signal MUST stay false even when regime is ON
+  const ineligible = mapSuperStockRow({
+    ...base,
+    vsa_v2_quiet_leader_score: null,
+    vsa_v2_vni_above_ma50: true,
+    vsa_v2_trading_top5_signal: true,
+  });
+  assert.equal(ineligible.trading_score, null);
+  assert.equal(ineligible.trading_top5_signal, false);
 });

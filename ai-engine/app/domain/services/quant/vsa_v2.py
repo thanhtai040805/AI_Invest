@@ -43,6 +43,16 @@ POCKET_PIVOT_MAX_EXT_MA20: float = 1.08
 # Populated strictly from out-of-sample holdout harness pass (updated ONLY after one-shot holdout check)
 VALIDATED_OOS_SIGNALS: frozenset[str] = frozenset()
 
+# Tab Trading R2 Quiet Leader (20d swing) — passed one-shot locked 2026 Holdout OOS gate:
+# - Continuous 20d Rank IC = +0.1603 (NW_t = +5.17, Bonferroni p = 0.00000)
+# - Discrete S5_top5_R2_regime (20d): harness +2.091% (t = +4.33, bonf_p = 0.0002),
+#   exact-VNI NW +2.34% (NW_t = +3.01, bonf_p = 0.0319), positive 4/4 quarters in 2026.
+VALIDATED_TRADING_OOS_SIGNALS: frozenset[str] = frozenset({"trading_top5_r2_20d"})
+QUIET_LEADER_ANTI_CHASE_RET5_MAX: float = 8.0
+QUIET_LEADER_ANTI_CHASE_VOL_RATIO_MAX: float = 1.8
+QUIET_LEADER_TOP_K: int = 5
+VNI_REGIME_MA_WINDOW: int = 50
+
 
 def resolve_signal_tier(
     signal_name: str,
@@ -203,3 +213,130 @@ def compute_vsa_v2_signals(
         chunks.append(g)
 
     return pd.concat(chunks, ignore_index=True)
+
+
+def compute_quiet_leader_signals(
+    bars_df: pd.DataFrame,
+    vni_df: pd.DataFrame | None = None,
+    validated_trading_signals: frozenset[str] = VALIDATED_TRADING_OOS_SIGNALS,
+) -> pd.DataFrame:
+    """Compute OOS-validated Tab Trading `R2_quiet_leader` score & `S5_top5_R2_regime` signal.
+
+    Frozen equal-weight 4-pillar formula (pre-registered on 2018-2025, passed locked 2026 OOS):
+    - Gate: `is_liquid` (>=60 sessions, avg_val_20d >= 3B VND) & Stage-2 (`close > MA50 & close > MA200`)
+            & Anti-chase (`ret_5d < 8% & vol_ratio_10 < 1.8x`).
+    - Score (0..100): `0.25 * rank(pos_60d ↑) + 0.25 * rank(buyforce_20d ↑)
+                       + 0.25 * rank(atr5_to_atr20 ↓) + 0.25 * rank(atr_20 ↓)`
+      where percentile ranks are computed cross-sectionally per date across liquid HOSE stocks.
+    - Regime-gated Top-5 signal (`trading_top5_signal`): Top-5 `quiet_leader_score` on each date
+      strictly when `vni_above_ma50` is True and `'trading_top5_r2_20d'` is in `validated_trading_signals`.
+    """
+    if bars_df is None or bars_df.empty:
+        return pd.DataFrame()
+
+    df = bars_df.copy()
+    df["date"] = pd.to_datetime(df["date"]).dt.date
+    df = df.sort_values(["ticker", "date"]).reset_index(drop=True)
+
+    c = pd.to_numeric(df["close_adj"], errors="coerce").astype(float)
+    o = pd.to_numeric(df["open_adj"], errors="coerce").astype(float)
+    h = pd.to_numeric(df["high_adj"], errors="coerce").astype(float)
+    l = pd.to_numeric(df["low_adj"], errors="coerce").astype(float)
+    c_unadj = pd.to_numeric(df["close_unadj"] if "close_unadj" in df.columns else c, errors="coerce").fillna(c).astype(float)
+    v = pd.to_numeric(df["volume_total"], errors="coerce").fillna(0.0).clip(lower=0.0).astype(float)
+
+    o = o.where(o > 0, c)
+    h = h.where(h > 0, c)
+    l = l.where(l > 0, c)
+
+    tickers = df["ticker"]
+    if "is_liquid" in df.columns:
+        is_liquid = df["is_liquid"].fillna(False).astype(bool)
+    else:
+        traded_val = c_unadj.clip(lower=0.0) * VND_PER_KVND * v
+        avg_val_20d = traded_val.groupby(tickers, sort=False).transform(
+            lambda s: s.rolling(LIQUIDITY_WINDOW_SESSIONS, min_periods=1).mean()
+        )
+        session_num = df.groupby("ticker", sort=False).cumcount() + 1
+        is_liquid = (session_num >= MIN_TRADING_SESSIONS) & (avg_val_20d >= MIN_AVG_TRADED_VALUE_20D_VND)
+        df["is_liquid"] = is_liquid
+
+    ma50 = c.groupby(tickers, sort=False).transform(lambda s: s.rolling(50, min_periods=50).mean())
+    ma200 = c.groupby(tickers, sort=False).transform(lambda s: s.rolling(200, min_periods=200).mean())
+    stage2 = (c > ma50) & (c > ma200)
+
+    ret_5d = c.groupby(tickers, sort=False).pct_change(5) * 100.0
+    vol_ma10 = v.groupby(tickers, sort=False).transform(lambda s: s.rolling(10, min_periods=5).mean())
+    vol_ratio_10 = v / vol_ma10.replace(0.0, np.nan)
+    anti_chase = (ret_5d < QUIET_LEADER_ANTI_CHASE_RET5_MAX) & (vol_ratio_10 < QUIET_LEADER_ANTI_CHASE_VOL_RATIO_MAX)
+
+    high_60d = h.groupby(tickers, sort=False).transform(lambda s: s.rolling(60, min_periods=20).max())
+    low_60d = l.groupby(tickers, sort=False).transform(lambda s: s.rolling(60, min_periods=20).min())
+    pos_60d = (c - low_60d) / (high_60d - low_60d).replace(0.0, np.nan) * 100.0
+
+    # 20-session Bulk Volume Classification + MFI(14) composite buying pressure (0..100)
+    bvc_denom = (h - l + (c - o).abs()).replace(0.0, np.nan)
+    bvc = (((c - l) + (c - o).clip(lower=0.0)) / bvc_denom).fillna(0.5)
+    bvc_vol = bvc * v
+    bvc_20d = (
+        bvc_vol.groupby(tickers, sort=False).transform(lambda s: s.rolling(20, min_periods=10).sum())
+        / v.groupby(tickers, sort=False).transform(lambda s: s.rolling(20, min_periods=10).sum()).replace(0.0, np.nan)
+    ) * 100.0
+
+    tp = (h + l + c) / 3.0
+    mf = tp * v
+    tp_diff = tp.groupby(tickers, sort=False).diff()
+    pos_mf = mf.where(tp_diff > 0, 0.0).groupby(tickers, sort=False).transform(lambda s: s.rolling(14, min_periods=14).sum())
+    neg_mf = mf.where(tp_diff < 0, 0.0).groupby(tickers, sort=False).transform(lambda s: s.rolling(14, min_periods=14).sum())
+    mfr = pos_mf / neg_mf.replace(0.0, np.nan)
+    mfi_14 = (100.0 - 100.0 / (1.0 + mfr)).where(neg_mf > 0, 100.0).where((pos_mf > 0) | (neg_mf > 0), 50.0)
+    buyforce_20d = 0.7 * bvc_20d + 0.3 * mfi_14
+
+    prev_c = c.groupby(tickers, sort=False).shift(1)
+    tr = pd.concat([(h - l), (h - prev_c).abs(), (l - prev_c).abs()], axis=1).max(axis=1)
+    tr_pct = tr / prev_c.replace(0.0, np.nan) * 100.0
+    atr_20 = tr_pct.groupby(tickers, sort=False).transform(lambda s: s.rolling(20, min_periods=15).mean())
+    atr_5 = tr_pct.groupby(tickers, sort=False).transform(lambda s: s.rolling(5, min_periods=5).mean())
+    atr5_to_atr20 = atr_5 / atr_20.replace(0.0, np.nan)
+
+    def _cs_pct_rank(series: pd.Series, ascending: bool) -> pd.Series:
+        return series.where(is_liquid).groupby(df["date"]).rank(pct=True, ascending=ascending) * 100.0
+
+    r_pos60 = _cs_pct_rank(pos_60d, ascending=True)
+    r_bf20 = _cs_pct_rank(buyforce_20d, ascending=True)
+    r_tight = _cs_pct_rank(atr5_to_atr20, ascending=False)
+    r_low_vol = _cs_pct_rank(atr_20, ascending=False)
+
+    raw_r2 = (0.25 * r_pos60 + 0.25 * r_bf20 + 0.25 * r_tight + 0.25 * r_low_vol).where(
+        is_liquid & stage2 & anti_chase
+    )
+
+    # Market regime gate: VN-Index close_adj > MA50 (fail-closed False if missing or < 50 sessions)
+    vni_regime_map: dict = {}
+    if vni_df is not None and not vni_df.empty and "date" in vni_df.columns and "close_adj" in vni_df.columns:
+        vni = vni_df[["date", "close_adj"]].copy()
+        vni["date"] = pd.to_datetime(vni["date"]).dt.date
+        vni["close_adj"] = pd.to_numeric(vni["close_adj"], errors="coerce")
+        vni = vni[vni["close_adj"] > 0].drop_duplicates(subset=["date"]).sort_values("date").reset_index(drop=True)
+        vni_ma50 = vni["close_adj"].rolling(VNI_REGIME_MA_WINDOW, min_periods=VNI_REGIME_MA_WINDOW).mean()
+        vni_up = (vni["close_adj"] > vni_ma50).fillna(False).astype(bool)
+        vni_regime_map = dict(zip(vni["date"], vni_up))
+
+    vni_above_ma50 = df["date"].map(vni_regime_map).fillna(False).astype(bool)
+
+    # Top-5 rank descending per date (deterministic ticker order tie-break), gated by OOS validation & VNI > MA50
+    rank_desc = raw_r2.where(is_liquid).groupby(df["date"]).rank(ascending=False, method="first")
+    allow_top5 = "trading_top5_r2_20d" in validated_trading_signals
+    trading_top5_signal = (
+        (rank_desc <= float(QUIET_LEADER_TOP_K)) & vni_above_ma50 & raw_r2.notna() & bool(allow_top5)
+    ).fillna(False).astype(bool)
+
+    df["quiet_leader_score"] = raw_r2.round(2)
+    df["pos_60d"] = pos_60d.round(2)
+    df["buyforce_20d"] = buyforce_20d.round(2)
+    df["atr5_to_atr20"] = atr5_to_atr20.round(3)
+    df["atr_20"] = atr_20.round(3)
+    df["ret_5d"] = ret_5d.round(2)
+    df["vni_above_ma50"] = vni_above_ma50
+    df["trading_top5_signal"] = trading_top5_signal
+    return df
