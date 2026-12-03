@@ -82,10 +82,15 @@ function extractOhlcList(res: unknown): RawInputCandle[] | null {
   return null
 }
 
+export const FAST_DAILY_CANDLE_LIMIT = 450
+export const DEEP_DAILY_CANDLE_LIMIT = 5000
+export const FAST_INTRADAY_CANDLE_LIMIT = 600
+
 export async function fetchTimeframeCandles(
   symbol: string,
   timeframe: TvTimeframe,
-  seedDailyCandles: RawInputCandle[] = []
+  seedDailyCandles: RawInputCandle[] = [],
+  options?: { deepHistory?: boolean }
 ): Promise<TvCandle[]> {
   const cleanSym = symbol.trim().toUpperCase()
   const isIndex = isIndexSymbol(cleanSym)
@@ -104,7 +109,20 @@ export async function fetchTimeframeCandles(
     timeframe === "4H" ||
     timeframe === "1D"
   const apiInterval = isAggregatedMacro || !isSupportedApiTf ? "1D" : timeframe
-  const requestLimit = apiInterval === "1D" ? 5000 : 1500
+  const needsDeepDaily =
+    Boolean(options?.deepHistory) ||
+    timeframe === "1M" ||
+    timeframe === "3M" ||
+    timeframe === "6M" ||
+    timeframe === "12M"
+  const requestLimit =
+    apiInterval === "1D"
+      ? needsDeepDaily
+        ? DEEP_DAILY_CANDLE_LIMIT
+        : FAST_DAILY_CANDLE_LIMIT
+      : options?.deepHistory
+        ? 1500
+        : FAST_INTRADAY_CANDLE_LIMIT
 
   try {
     const res = await stockApi.ohlcv(cleanSym, {
@@ -114,7 +132,9 @@ export async function fetchTimeframeCandles(
     let list: RawInputCandle[] = extractOhlcList(res) ?? seedDailyCandles
 
     if (apiInterval !== "1D" && list.length < 30) {
-      const dailyRes = await stockApi.ohlcv(cleanSym, { limit: 5000, interval: "1D" }).catch(() => null)
+      const dailyRes = await stockApi
+        .ohlcv(cleanSym, { limit: FAST_DAILY_CANDLE_LIMIT, interval: "1D" })
+        .catch(() => null)
       const dailyList = extractOhlcList(dailyRes)
       if (dailyList && dailyList.length > list.length) {
         list = dailyList

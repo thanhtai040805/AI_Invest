@@ -409,6 +409,10 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
     y: 0,
     inside: false,
   })
+  const mouseRafRef = useRef<number | null>(null)
+  const pendingMouseRef = useRef<{ x: number; y: number; inside: boolean } | null>(null)
+  const [deepLoadedKey, setDeepLoadedKey] = useState<string>("")
+  const deepLoadingRef = useRef<string>("")
   const [isDraggingOrderLine, setIsDraggingOrderLine] = useState(false)
   const [isZoomMode, setIsZoomMode] = useState(false)
   const [zoomBox, setZoomBox] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(
@@ -534,12 +538,19 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
   // Fetch Multi-Timeframe Candles when activeSymbol or timeframe changes
   useEffect(() => {
     let cancelled = false
+    const wantDeepImmediately =
+      activeDateRangeRef.current === "5Y" || activeDateRangeRef.current === "ALL"
 
-    fetchTimeframeCandles(activeSymbol, timeframe, matchingSeedRef.current)
+    fetchTimeframeCandles(activeSymbol, timeframe, matchingSeedRef.current, {
+      deepHistory: wantDeepImmediately,
+    })
       .then((res) => {
         if (cancelled) return
         if (res.length > 0) {
           setCandleState({ key: chartKey, candles: res })
+          if (wantDeepImmediately || res.length < 380) {
+            setDeepLoadedKey(chartKey)
+          }
           const styledRes = transformSeriesForChartStyle(res, chartStyleRef.current)
           const vpRange = computeRangeViewport(
             styledRes,
@@ -574,6 +585,70 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
       cancelled = true
     }
   }, [activeSymbol, timeframe, chartKey, compact])
+
+  // Progressive background deep-history hydration (5000 bars) when panning left or selecting 5Y / ALL
+  useEffect(() => {
+    if (timeframe !== "1D" && timeframe !== "1W") return
+    if (candleState.key !== chartKey || candleState.candles.length === 0) return
+    if (deepLoadedKey === chartKey || deepLoadingRef.current === chartKey) return
+    const needsDeep =
+      activeDateRange === "5Y" ||
+      activeDateRange === "ALL" ||
+      (candleState.candles.length >= 380 && viewport.startIndex < 35)
+    if (!needsDeep) return
+
+    let cancelled = false
+    deepLoadingRef.current = chartKey
+
+    fetchTimeframeCandles(activeSymbol, timeframe, matchingSeedRef.current, {
+      deepHistory: true,
+    })
+      .then((deepRes) => {
+        if (cancelled) return
+        setDeepLoadedKey(chartKey)
+        setCandleState((prev) => {
+          if (prev.key !== chartKey || deepRes.length <= prev.candles.length) return prev
+          const prepended = deepRes.length - prev.candles.length
+          if (activeDateRange === "5Y" || activeDateRange === "ALL") {
+            const styledRes = transformSeriesForChartStyle(deepRes, chartStyleRef.current)
+            const vpRange = computeRangeViewport(
+              styledRes,
+              activeDateRange,
+              rightOffsetRef.current,
+              timeframe,
+              compact
+            )
+            setViewport((vp) => ({ ...vp, ...vpRange, autoScale: true }))
+          } else {
+            setViewport((vp) => ({
+              ...vp,
+              startIndex: vp.startIndex + prepended,
+              endIndex: vp.endIndex + prepended,
+            }))
+          }
+          return { key: chartKey, candles: deepRes }
+        })
+      })
+      .finally(() => {
+        if (deepLoadingRef.current === chartKey) {
+          deepLoadingRef.current = ""
+        }
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [
+    timeframe,
+    candleState.key,
+    candleState.candles.length,
+    chartKey,
+    deepLoadedKey,
+    activeDateRange,
+    viewport.startIndex,
+    activeSymbol,
+    compact,
+  ])
 
   // Sync matchingSeed if parent updates 1D candles in real time (never overwrite deep history or cross-symbol)
   useEffect(() => {
@@ -850,6 +925,93 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
     [computedIndicators, isEmbeddedCompact]
   )
 
+  // Stabilize parent inline `trading` object literal so unrelated parent re-renders
+  // (e.g. order ticket typing or 1s portfolio ticks) do not invalidate metrics & full canvas redraws
+  const openOrdersList = trading?.openOrders
+  const openOrdersSig = useMemo(
+    () =>
+      openOrdersList
+        ?.map((o) => `${o.id}:${o.side}:${o.orderType}:${o.price}:${o.quantity}:${o.status}`)
+        .join("|") ?? "",
+    [openOrdersList]
+  )
+  const hasTrading = Boolean(trading)
+  const tSymbol = trading?.symbol ?? ""
+  const tStockName = trading?.stockName
+  const tExchange = trading?.exchange
+  const tCurrentPrice = trading?.currentPrice ?? 0
+  const tRefPrice = trading?.refPrice ?? 0
+  const tCeilingPrice = trading?.ceilingPrice ?? 0
+  const tFloorPrice = trading?.floorPrice ?? 0
+  const tIsLive = Boolean(trading?.isLive)
+  const tOrderSide = trading?.orderSide ?? "BUY"
+  const tOrderType = trading?.orderType
+  const tOrderPrice = trading?.orderPrice ?? 0
+  const tHasDraftOrder = trading?.hasDraftOrder
+  const tOrderQuantity = trading?.orderQuantity
+  const tBestBidPrice = trading?.bestBidPrice
+  const tBestAskPrice = trading?.bestAskPrice
+  const tPositionAvgPrice = trading?.positionAvgPrice
+  const tPositionQuantity = trading?.positionQuantity
+  const hasClearOrder = Boolean(trading?.onClearOrderPrice)
+
+  // Pure visual overlay snapshot (zero refs) so metrics & canvas redraws only run when chart visuals change
+  const stableTrading = useMemo<TvTradingOverlay | undefined>(() => {
+    if (!hasTrading) return undefined
+    return {
+      symbol: tSymbol,
+      stockName: tStockName,
+      exchange: tExchange,
+      currentPrice: tCurrentPrice,
+      refPrice: tRefPrice,
+      ceilingPrice: tCeilingPrice,
+      floorPrice: tFloorPrice,
+      isLive: tIsLive,
+      orderSide: tOrderSide,
+      orderType: tOrderType,
+      orderPrice: tOrderPrice,
+      hasDraftOrder: tHasDraftOrder,
+      orderQuantity: tOrderQuantity,
+      bestBidPrice: tBestBidPrice,
+      bestAskPrice: tBestAskPrice,
+      positionAvgPrice: tPositionAvgPrice,
+      positionQuantity: tPositionQuantity,
+      openOrders: openOrdersList,
+      onPickPriceFromChart: () => {},
+      onClearOrderPrice: hasClearOrder ? () => {} : undefined,
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    hasTrading,
+    tSymbol,
+    tStockName,
+    tExchange,
+    tCurrentPrice,
+    tRefPrice,
+    tCeilingPrice,
+    tFloorPrice,
+    tIsLive,
+    tOrderSide,
+    tOrderType,
+    tOrderPrice,
+    tHasDraftOrder,
+    tOrderQuantity,
+    tBestBidPrice,
+    tBestAskPrice,
+    tPositionAvgPrice,
+    tPositionQuantity,
+    openOrdersSig,
+    hasClearOrder,
+  ])
+
+  useEffect(() => {
+    return () => {
+      if (mouseRafRef.current !== null) {
+        window.cancelAnimationFrame(mouseRafRef.current)
+      }
+    }
+  }, [])
+
   // Compute Layout & Coordinate Metrics
   const metrics: RenderFrameMetrics = useMemo(() => {
     return computeChartMetrics(
@@ -861,7 +1023,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
       settings,
       overlayIndicators,
       subPaneIndicators,
-      trading,
+      stableTrading,
       effectivePrecision
     )
   }, [
@@ -872,7 +1034,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
     settings,
     overlayIndicators,
     subPaneIndicators,
-    trading,
+    stableTrading,
     effectivePrecision,
   ])
 
@@ -961,7 +1123,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
       draftDrawing,
       selectedDrawingId,
       hoveredDrawingId,
-      trading,
+      trading: stableTrading,
       replay,
       mousePos,
       isDraggingOrderLine,
@@ -985,7 +1147,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
     draftDrawing,
     selectedDrawingId,
     hoveredDrawingId,
-    trading,
+    stableTrading,
     replay,
     mousePos,
     isDraggingOrderLine,
@@ -1505,13 +1667,27 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
     ]
   )
 
-  // Canvas Mouse Move
+  // Canvas Mouse Move (coalesced via requestAnimationFrame to eliminate 200Hz React render jank)
   const handleMouseMove = useCallback(
     (e: React.MouseEvent<HTMLCanvasElement>) => {
       const rect = e.currentTarget.getBoundingClientRect()
       const x = e.clientX - rect.left
       const y = e.clientY - rect.top
-      setMousePos({ x, y, inside: true })
+      pendingMouseRef.current = { x, y, inside: true }
+      if (mouseRafRef.current === null) {
+        mouseRafRef.current = window.requestAnimationFrame(() => {
+          mouseRafRef.current = null
+          const next = pendingMouseRef.current
+          if (!next) return
+          setMousePos((prev) =>
+            prev.inside === next.inside &&
+            Math.abs(prev.x - next.x) < 0.5 &&
+            Math.abs(prev.y - next.y) < 0.5
+              ? prev
+              : next
+          )
+        })
+      }
 
       // Box-Zoom Selection Rectangle Drag
       if (dragRef.current.mode === "zoom_box") {
@@ -2398,7 +2574,12 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
             onMouseMove={handleMouseMove}
             onMouseUp={handleMouseUp}
             onMouseLeave={() => {
-              setMousePos((m) => ({ ...m, inside: false }))
+              if (mouseRafRef.current !== null) {
+                window.cancelAnimationFrame(mouseRafRef.current)
+                mouseRafRef.current = null
+              }
+              pendingMouseRef.current = null
+              setMousePos((m) => (m.inside ? { ...m, inside: false } : m))
               handleMouseUp()
             }}
             onDoubleClick={handleDoubleClick}

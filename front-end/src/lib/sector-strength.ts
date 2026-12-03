@@ -174,3 +174,123 @@ export function computeSectorStrengthSeries({
     liveAppended: shouldAppendLive,
   }
 }
+
+export function resolveDefaultSelectedSectors(
+  rankedSeries: ReadonlyArray<{ sector: string }>,
+  topCount = 5,
+  bottomCount = 3,
+): string[] {
+  if (rankedSeries.length <= topCount + bottomCount) {
+    return rankedSeries.map((item) => item.sector)
+  }
+  const picked = new Set<string>()
+  for (let i = 0; i < Math.min(topCount, rankedSeries.length); i++) {
+    picked.add(rankedSeries[i].sector)
+  }
+  for (let i = Math.max(0, rankedSeries.length - bottomCount); i < rankedSeries.length; i++) {
+    picked.add(rankedSeries[i].sector)
+  }
+  return Array.from(picked)
+}
+
+function quantileSorted(sortedAsc: number[], q: number): number {
+  if (sortedAsc.length === 0) return 0
+  if (sortedAsc.length === 1) return sortedAsc[0]
+  const pos = (sortedAsc.length - 1) * q
+  const lo = Math.floor(pos)
+  const hi = Math.ceil(pos)
+  if (lo === hi) return sortedAsc[lo]
+  return sortedAsc[lo] + (sortedAsc[hi] - sortedAsc[lo]) * (pos - lo)
+}
+
+export interface ClampedSectorOutlier {
+  sector: string
+  label: string
+  latestRs: number
+}
+
+export interface SectorRsAxisBounds {
+  minVal: number
+  maxVal: number
+  gridLevels: number[]
+  clampedOutliers: ClampedSectorOutlier[]
+}
+
+export function computeSectorRsAxisBounds(
+  visibleSeries: ReadonlyArray<{
+    sector: string
+    label?: string
+    latestRs: number
+    rsSeries: number[]
+  }>,
+  allowOutlierClamp = true,
+): SectorRsAxisBounds {
+  const finiteSeries = visibleSeries
+    .map((s) => {
+      const vals = s.rsSeries.filter((v) => Number.isFinite(v))
+      return {
+        sector: s.sector,
+        label: s.label || s.sector,
+        latestRs: s.latestRs,
+        vals,
+        min: vals.length ? Math.min(...vals) : 0,
+        max: vals.length ? Math.max(...vals) : 0,
+      }
+    })
+    .filter((s) => s.vals.length > 0)
+
+  if (finiteSeries.length === 0) {
+    return { minVal: -10, maxVal: 10, gridLevels: [8, 4, -4, -8], clampedOutliers: [] }
+  }
+
+  let coreLo = Math.min(0, ...finiteSeries.map((s) => s.min))
+  let coreHi = Math.max(0, ...finiteSeries.map((s) => s.max))
+  const clampedOutliers: ClampedSectorOutlier[] = []
+
+  if (allowOutlierClamp && finiteSeries.length >= 4) {
+    const sortedMins = finiteSeries.map((s) => s.min).sort((a, b) => a - b)
+    const sortedMaxs = finiteSeries.map((s) => s.max).sort((a, b) => a - b)
+    const qLow = Math.min(0, quantileSorted(sortedMins, 0.15))
+    const qHigh = Math.max(0, quantileSorted(sortedMaxs, 0.85))
+    const coreSpan = Math.max(6, qHigh - qLow)
+    const lowerFence = qLow - Math.max(8, coreSpan * 1.35)
+    const upperFence = qHigh + Math.max(8, coreSpan * 1.35)
+
+    const inliers = finiteSeries.filter((s) => s.min >= lowerFence && s.max <= upperFence)
+    if (inliers.length >= 3 && inliers.length < finiteSeries.length) {
+      const inlierLo = Math.min(0, ...inliers.map((s) => s.min))
+      const inlierHi = Math.max(0, ...inliers.map((s) => s.max))
+      const extraHeadroom = Math.max(1.8, (inlierHi - inlierLo) * 0.14)
+      let nextLo = inlierLo
+      let nextHi = inlierHi
+      for (const s of finiteSeries) {
+        if (s.min < lowerFence || s.max > upperFence) {
+          clampedOutliers.push({
+            sector: s.sector,
+            label: s.label,
+            latestRs: s.latestRs,
+          })
+          if (s.min < lowerFence) nextLo = Math.min(nextLo, inlierLo - extraHeadroom)
+          if (s.max > upperFence) nextHi = Math.max(nextHi, inlierHi + extraHeadroom)
+        }
+      }
+      coreLo = nextLo
+      coreHi = nextHi
+    }
+  }
+
+  const pad = Math.max((coreHi - coreLo) * 0.1, 1.5)
+  const minV = coreLo - pad
+  const maxV = coreHi + pad
+  const step = (maxV - minV) / 4
+  const gridLevels = [minV + step * 3.5, minV + step * 2.5, minV + step * 1.5, minV + step * 0.5].map(
+    (v) => Number(v.toFixed(1)),
+  )
+
+  return {
+    minVal: minV,
+    maxVal: maxV,
+    gridLevels,
+    clampedOutliers,
+  }
+}

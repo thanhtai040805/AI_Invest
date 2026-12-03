@@ -1,6 +1,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { computeSectorStrengthSeries } = require('../src/lib/sector-strength.ts');
+const {
+  computeSectorStrengthSeries,
+  resolveDefaultSelectedSectors,
+  computeSectorRsAxisBounds,
+} = require('../src/lib/sector-strength.ts');
 const { computeTradingSession, formatVnDateIso, isFreshSessionTick, resolveLiveSessionDate, isVnTradingDay } = require('../src/lib/trading-session.ts');
 
 test('computeSectorStrengthSeries slices N+1 dates to compound exactly N daily returns (no off-by-one)', () => {
@@ -165,4 +169,46 @@ test('isVnTradingDay matches PROD non-trading weekdays observed in 2025-2026', (
   for (const day of ['2026-04-28', '2026-09-03', '2026-02-23']) {
     assert.equal(isVnTradingDay(new Date(`${day}T03:00:00Z`)), true, day)
   }
+})
+
+test('resolveDefaultSelectedSectors picks Top 5 leaders + Bottom 3 laggards from 22 ranked themes', () => {
+  const ranked22 = Array.from({ length: 22 }, (_, i) => ({ sector: `SEC_${i + 1}`, rank: i + 1 }))
+  const picked = resolveDefaultSelectedSectors(ranked22, 5, 3)
+  assert.deepEqual(picked, [
+    'SEC_1', 'SEC_2', 'SEC_3', 'SEC_4', 'SEC_5',
+    'SEC_20', 'SEC_21', 'SEC_22',
+  ])
+
+  const shortList = Array.from({ length: 6 }, (_, i) => ({ sector: `S_${i + 1}`, rank: i + 1 }))
+  assert.deepEqual(resolveDefaultSelectedSectors(shortList, 5, 3), ['S_1', 'S_2', 'S_3', 'S_4', 'S_5', 'S_6'])
+})
+
+test('computeSectorRsAxisBounds prevents a single -50.8% outlier from squashing 21 normal sectors', () => {
+  const normalRates = [6.2, 6.1, 3.7, 2.4, 1.7, 0.1, -0.1, -0.6, -0.8, -1.3, -1.4, -2.0, -2.7, -2.8, -3.2, -4.0, -4.6, -4.7, -4.9, -5.5, -6.0]
+  const series = [
+    ...normalRates.map((r, i) => ({
+      sector: `THEME_${i + 1}`,
+      label: `Ngành ${i + 1}`,
+      latestRs: r,
+      rsSeries: [0, r * 0.5, r],
+    })),
+    {
+      sector: 'PHARMA',
+      label: 'Y tế & Dược phẩm',
+      latestRs: -50.8,
+      rsSeries: [0, -20.0, -50.8],
+    },
+  ]
+
+  const robust = computeSectorRsAxisBounds(series, true)
+  assert.equal(robust.clampedOutliers.length, 1)
+  assert.equal(robust.clampedOutliers[0].sector, 'PHARMA')
+  // Core [-6.0, +6.2] must get healthy resolution instead of minVal = -56
+  assert.ok(robust.minVal > -16, `Expected robust minVal > -16, got ${robust.minVal}`)
+  assert.ok(robust.maxVal < 16, `Expected robust maxVal < 16, got ${robust.maxVal}`)
+
+  // Full-range mode (allowOutlierClamp = false) includes full -50.8%
+  const full = computeSectorRsAxisBounds(series, false)
+  assert.equal(full.clampedOutliers.length, 0)
+  assert.ok(full.minVal <= -50.8)
 })

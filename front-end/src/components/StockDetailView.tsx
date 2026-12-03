@@ -1,8 +1,10 @@
 "use client"
 
-import React, { useEffect, useMemo, useState } from "react"
+import React, { useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
+import { acquireBodyScrollLock } from "@/lib/scroll-lock"
 import {
+  FAST_DAILY_CANDLE_LIMIT,
   TradingViewChart,
   isIndexSymbol,
   resolveSeriesPriceScale,
@@ -234,20 +236,26 @@ export function StockDetailContent({
   const resource = useResource(
     async () => {
       const targetSym = symbol
-      const [quoteRes, profileRes, vsaRes, ohlcvRes, newsRes, snapshotRes] = await Promise.all([
+      const [quoteRes, profileRes, vsaRes, ohlcvRes, newsRes] = await Promise.all([
         stockApi.quote(targetSym).catch(() => null),
         stockApi.profile(targetSym).catch(() => null),
         marketApi.superStocks(targetSym).catch(() => null),
-        stockApi.ohlcv(targetSym, { limit: 5000, interval: "1D" }).catch(() => null),
+        stockApi.ohlcv(targetSym, { limit: FAST_DAILY_CANDLE_LIMIT, interval: "1D" }).catch(() => null),
         stockApi.news(targetSym).catch(() => null),
-        marketApi.snapshot().catch(() => null),
       ])
-      if (!quoteRes && !ohlcvRes && !snapshotRes) {
+      if (!quoteRes && !ohlcvRes) {
         throw new Error(`Không tải được dữ liệu thị trường cho mã ${targetSym}.`)
       }
       return {
         symbol: targetSym,
-        payload: [quoteRes, profileRes, vsaRes, ohlcvRes, newsRes, snapshotRes],
+        payload: [quoteRes, profileRes, vsaRes, ohlcvRes, newsRes, null] as [
+          ApiStockQuote | null,
+          ApiStockProfile | null,
+          SuperStocksPayload | null,
+          ApiOhlcvCandle[] | { data?: ApiOhlcvCandle[] } | null,
+          ApiNewsArticle[] | { news?: ApiNewsArticle[] } | null,
+          ApiMarketSnapshot | null,
+        ],
       }
     },
     [symbol]
@@ -265,13 +273,29 @@ export function StockDetailContent({
     ApiMarketSnapshot | null,
   ]
 
+  // Hydrate foreign flow & session value asynchronously without blocking modal/chart render
+  const [bgSnapshotRes, setBgSnapshotRes] = useState<ApiMarketSnapshot | null>(null)
+  useEffect(() => {
+    let active = true
+    marketApi
+      .snapshot()
+      .then((res) => {
+        if (active && res) setBgSnapshotRes(res as ApiMarketSnapshot)
+      })
+      .catch(() => undefined)
+    return () => {
+      active = false
+    }
+  }, [symbol])
+
   const vsaItem: SuperStockItem | null =
     Array.isArray(vsaRes?.items) && vsaRes.items.length > 0 ? vsaRes.items[0] : null
 
+  const effectiveSnapshotRes = snapshotRes ?? bgSnapshotRes
   const snapshotStock = useMemo(() => {
-    const list = Array.isArray(snapshotRes?.stocks) ? snapshotRes.stocks : []
+    const list = Array.isArray(effectiveSnapshotRes?.stocks) ? effectiveSnapshotRes.stocks : []
     return list.find((st) => String(st.symbol ?? "").toUpperCase() === symbol)
-  }, [snapshotRes, symbol])
+  }, [effectiveSnapshotRes, symbol])
 
   const candles = useMemo(() => {
     const rawList = Array.isArray(ohlcvRes)
@@ -681,10 +705,10 @@ export function StockDetailContent({
         isSymbolSwitching ? "opacity-75" : "opacity-100"
       }`}
     >
-      {/* 1. COMPACT 2-ROW HEADER CHUẨN TERMINAL HOSE */}
+      {/* 1. COMPACT TERMINAL HEADER CHUẨN HOSE (KHÔNG RỚT NÚT ĐÓNG / ĐẶT LỆNH) */}
       <div className="bg-surface border-b border-line">
-        {/* Band 1: Định danh + Thị giá + Thông số phiên chính + Thao tác */}
-        <div className="px-4 py-2.5 bg-paper/45 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        {/* Band 1: Định danh + Thị giá bên trái | Cụm Thao tác & Đóng ghim cứng bên phải */}
+        <div className="px-4 py-2.5 bg-paper/45 flex items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
             <span
               className={`font-mono text-[20px] font-bold tracking-tight leading-none ${TONE_TEXT_CLASS[tone]}`}
@@ -692,7 +716,7 @@ export function StockDetailContent({
               {symbol}
             </span>
             <span className="font-mono text-[11px] font-semibold text-secondary">(HOSE)</span>
-            <span className="text-[13px] font-semibold text-ink truncate max-w-[210px]">
+            <span className="text-[13px] font-semibold text-ink truncate max-w-[220px]">
               {s.name && s.name.toUpperCase() !== symbol ? s.name : `Cổ phiếu ${symbol}`}
             </span>
             {isVn30 && (
@@ -732,7 +756,53 @@ export function StockDetailContent({
             </div>
           </div>
 
-          <div className="hidden xl:flex items-center gap-3.5 font-mono text-[11px] tnum">
+          <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+            {(onSelectPrev || onSelectNext) && (
+              <div className="hidden md:inline-flex items-center rounded-[6px] border border-line bg-surface p-0.5">
+                <button
+                  type="button"
+                  disabled={!prevSymbol}
+                  onClick={onSelectPrev}
+                  title={prevSymbol ? `Mã trước: ${prevSymbol} (Phím ←)` : "Đầu danh sách"}
+                  className="h-7 px-2 rounded-[4px] font-mono text-[11px] text-secondary hover:bg-soft hover:text-ink disabled:opacity-35 transition-colors whitespace-nowrap"
+                >
+                  ‹ {prevSymbol || "Trước"}
+                </button>
+                <button
+                  type="button"
+                  disabled={!nextSymbol}
+                  onClick={onSelectNext}
+                  title={nextSymbol ? `Mã tiếp: ${nextSymbol} (Phím →)` : "Cuối danh sách"}
+                  className="h-7 px-2 rounded-[4px] font-mono text-[11px] text-secondary hover:bg-soft hover:text-ink disabled:opacity-35 transition-colors whitespace-nowrap"
+                >
+                  {nextSymbol || "Tiếp"} ›
+                </button>
+              </div>
+            )}
+
+            <Link to={`/trade?symbol=${symbol}`} onClick={onClose}>
+              <Button variant="primary" size="sm" className="whitespace-nowrap">
+                Đặt lệnh {symbol} →
+              </Button>
+            </Link>
+
+            {isModal && onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Đóng cửa sổ chi tiết cổ phiếu (Esc)"
+                title="Đóng (Esc)"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] border border-line bg-surface text-[14px] text-secondary hover:bg-ink hover:text-surface transition-colors"
+              >
+                ✕
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Band 1B: Dải Thông số Phiên HOSE (TC · Trần · Sàn · Biên độ · KL · GTGD · ĐTNN) */}
+        <div className="px-4 py-1.5 bg-paper/20 border-t border-line/60 hidden sm:flex flex-wrap items-center justify-between gap-x-4 gap-y-1 font-mono text-[11px] tnum">
+          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1">
             <span>
               <span className="font-sans text-muted mr-1">TC</span>
               <strong className="text-ref">{ref ? fmt(ref) : "—"}</strong>
@@ -755,6 +825,8 @@ export function StockDetailContent({
                 {analytics.highPrice > 0 ? fmt(analytics.highPrice) : "—"}
               </strong>
             </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1">
             <span>
               <span className="font-sans text-muted mr-1">KL</span>
               <strong className="text-ink">{formatShareVol(analytics.rawVol)}</strong>
@@ -782,49 +854,6 @@ export function StockDetailContent({
                 {analytics.foreignBillion.toFixed(2).replace(".", ",")} tỷ
               </strong>
             </span>
-          </div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            {(onSelectPrev || onSelectNext) && (
-              <div className="inline-flex items-center rounded-[6px] border border-line bg-surface p-0.5">
-                <button
-                  type="button"
-                  disabled={!prevSymbol}
-                  onClick={onSelectPrev}
-                  title={prevSymbol ? `Mã trước: ${prevSymbol} (Phím ←)` : "Đầu danh sách"}
-                  className="h-7 px-2 rounded-[4px] font-mono text-[11px] text-secondary hover:bg-soft hover:text-ink disabled:opacity-35 transition-colors"
-                >
-                  ‹ {prevSymbol || "Trước"}
-                </button>
-                <button
-                  type="button"
-                  disabled={!nextSymbol}
-                  onClick={onSelectNext}
-                  title={nextSymbol ? `Mã tiếp: ${nextSymbol} (Phím →)` : "Cuối danh sách"}
-                  className="h-7 px-2 rounded-[4px] font-mono text-[11px] text-secondary hover:bg-soft hover:text-ink disabled:opacity-35 transition-colors"
-                >
-                  {nextSymbol || "Tiếp"} ›
-                </button>
-              </div>
-            )}
-
-            <Link to={`/trade?symbol=${symbol}`} onClick={onClose}>
-              <Button variant="primary" size="sm">
-                Đặt lệnh {symbol} →
-              </Button>
-            </Link>
-
-            {isModal && onClose && (
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Đóng cửa sổ chi tiết cổ phiếu (Esc)"
-                title="Đóng (Esc)"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-[6px] border border-line bg-surface text-[14px] text-secondary hover:bg-ink hover:text-surface transition-colors"
-              >
-                ✕
-              </button>
-            )}
           </div>
         </div>
 
@@ -1785,10 +1814,14 @@ export function StockDetailModal({
   onSelectNext,
   ...props
 }: StockDetailModalProps) {
+  const callbacksRef = useRef({ onClose, onSelectPrev, onSelectNext })
+  useEffect(() => {
+    callbacksRef.current = { onClose, onSelectPrev, onSelectNext }
+  })
+
   useEffect(() => {
     if (!open) return
-    const prevOverflow = document.body.style.overflow
-    document.body.style.overflow = "hidden"
+    const releaseScrollLock = acquireBodyScrollLock()
 
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null
@@ -1800,22 +1833,22 @@ export function StockDetailModal({
 
       if (e.key === "Escape") {
         e.preventDefault()
-        onClose()
-      } else if (!isInput && e.key === "ArrowLeft" && onSelectPrev) {
+        callbacksRef.current.onClose()
+      } else if (!isInput && e.key === "ArrowLeft" && callbacksRef.current.onSelectPrev) {
         e.preventDefault()
-        onSelectPrev()
-      } else if (!isInput && e.key === "ArrowRight" && onSelectNext) {
+        callbacksRef.current.onSelectPrev()
+      } else if (!isInput && e.key === "ArrowRight" && callbacksRef.current.onSelectNext) {
         e.preventDefault()
-        onSelectNext()
+        callbacksRef.current.onSelectNext()
       }
     }
 
     window.addEventListener("keydown", onKeyDown)
     return () => {
-      document.body.style.overflow = prevOverflow
+      releaseScrollLock()
       window.removeEventListener("keydown", onKeyDown)
     }
-  }, [open, onClose, onSelectPrev, onSelectNext])
+  }, [open])
 
   if (!open || typeof document === "undefined") return null
 
