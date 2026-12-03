@@ -530,7 +530,12 @@ export function StockDetailContent({
       stepPrices.sort((a, b) => b - a)
     }
 
-    const buyRatioPct = Math.min(88, Math.max(12, Math.round(vsaItem?.avg_buyforce ?? 50)))
+    const rawBuyforce = Math.max(0, vsaItem?.avg_buyforce ?? 50)
+    const buySharePct =
+      vsaItem?.buyforce_method === "order_flow_42d"
+        ? (rawBuyforce / (100 + rawBuyforce)) * 100
+        : rawBuyforce
+    const buyRatioPct = Math.min(88, Math.max(12, Math.round(buySharePct)))
     const activeBuyShares = Math.round(rawVol * (buyRatioPct / 100))
     const activeSellShares = Math.max(0, Math.round(rawVol) - activeBuyShares)
 
@@ -1626,11 +1631,13 @@ export function StockDetailContent({
                   <span className="font-mono font-semibold text-ink tnum">
                     {vsaItem?.rsi != null ? vsaItem.rsi.toFixed(1).replace(".", ",") : "—"} ·{" "}
                     <span className="font-sans text-[11.5px] text-secondary">
-                      {(vsaItem?.rsi ?? 50) >= 70
-                        ? "Quá mua"
-                        : (vsaItem?.rsi ?? 50) <= 30
-                          ? "Quá bán"
-                          : "Trung tính – Tích cực"}
+                      {vsaItem?.rsi == null
+                        ? "Thiếu dữ liệu"
+                        : vsaItem.rsi >= 70
+                          ? "Quá mua"
+                          : vsaItem.rsi <= 30
+                            ? "Quá bán"
+                            : "Trung tính – Tích cực"}
                     </span>
                   </span>
                 </div>

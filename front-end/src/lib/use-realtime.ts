@@ -1,16 +1,23 @@
 "use client"
 
 import { useState, useEffect, useRef } from "react"
-import { getSocket, retainMarket, retainMarketOrderbooks, retainStock } from "./socket"
+import {
+  getSocket,
+  retainMarket,
+  retainMarketHeatmap,
+  retainMarketOrderbooks,
+  retainMarketSnapshot,
+  retainStock,
+} from "./socket"
 import type { Stock } from "@/types"
 import type { ApiMarketIndex, ApiMarketStock } from "@/types"
 
 interface PriceTick { price?: number; close?: number; ref?: number | null; prevClose?: number | null; ceiling?: number; floor?: number; change_pct?: number | null; changePercent?: number | null; volume?: number; matchVolume?: number; isSnapshot?: boolean }
 interface OrderBookTick { bids?: RealtimeOrderBookLevel[]; asks?: RealtimeOrderBookLevel[]; receivedAt?: number; source?: string; stale?: boolean; isSnapshot?: boolean }
 interface TradeTick { time?: string; price?: number; volume?: number; matchVolume?: number; side?: "BUY" | "SELL"; isSnapshot?: boolean }
-interface MarketIndicesTick { indices?: ApiMarketIndex[]; isSnapshot?: boolean }
+interface MarketIndicesTick { indices?: ApiMarketIndex[]; lastUpdate?: string; timestamp?: string; isSnapshot?: boolean }
 interface MarketSnapshotTick { stocks?: ApiMarketStock[]; total?: number; liveSymbols?: number; isSnapshot?: boolean }
-interface MarketHeatmapTick { sectors?: Array<Record<string, unknown>>; isSnapshot?: boolean }
+interface MarketHeatmapTick { sectors?: Array<Record<string, unknown>>; lastUpdate?: string; asOf?: string; isSnapshot?: boolean }
 interface MarketBreadthTick { advancers?: number; decliners?: number; unchanged?: number; available?: number; unknown?: number; total?: number; coverage?: number; isSnapshot?: boolean }
 interface MarketLiquidityTick { totalValueBillion?: number | null; lastUpdate?: string; source?: string; approximate?: boolean; stale?: boolean; isSnapshot?: boolean }
 interface MarketOrderBookTick extends RealtimeOrderBook {
@@ -314,6 +321,7 @@ export function useRealtimeMarket(
     vn30Pct?: number | null
     vn100Val?: string
     vn100Pct?: number | null
+    lastUpdate?: string | null
   },
   options?: {
     tape?: boolean
@@ -442,6 +450,7 @@ export function useRealtimeMarket(
           ? Number(vn100Item.value).toLocaleString("vi-VN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
           : prev?.vn100Val ?? "—",
         vn100Pct: vn100Item ? indexChange(vn100Item) : prev?.vn100Pct ?? null,
+        lastUpdate: data.lastUpdate ?? data.timestamp ?? prev?.lastUpdate ?? null,
       }))
     }
 
@@ -500,7 +509,10 @@ export function useRealtimeMarket(
           }, 1_000)
         : null
 
-    const releaseMarket = retainMarket()
+    const releases: Array<() => void> = []
+    if (wantTape) releases.push(retainMarket())
+    if (wantSnapshot) releases.push(retainMarketSnapshot())
+    if (wantHeatmap) releases.push(retainMarketHeatmap())
     socket.on("connect", onConnect)
     socket.on("disconnect", onDisconnect)
     if (wantTape) {
@@ -512,12 +524,12 @@ export function useRealtimeMarket(
     if (wantHeatmap) socket.on("market:heatmap", onHeatmap)
     if (socket.connected) {
       onConnect()
-    } else {
+    } else if (releases.length > 0) {
       socket.connect()
     }
 
     return () => {
-      releaseMarket()
+      for (const release of releases) release()
       socket.off("connect", onConnect)
       socket.off("disconnect", onDisconnect)
       if (wantTape) {

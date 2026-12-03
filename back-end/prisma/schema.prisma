@@ -418,6 +418,83 @@ model instrument_master {
   updated_at         DateTime? @default(now()) @db.Timestamptz(6)
 }
 
+model instrument_shares_history {
+  symbol             String
+  effective_date     DateTime @db.Date
+  shares_outstanding Decimal  @db.Decimal
+  source             String   @default("vietcap_iq")
+  updated_at         DateTime @default(now()) @db.Timestamptz(6)
+
+  @@id([symbol, effective_date])
+  @@index([symbol, effective_date(sort: Desc)], map: "idx_instrument_shares_history_sym_date")
+}
+
+model stock_themes {
+  symbol         String   @id
+  theme_code     String
+  theme_label_vi String
+  icb_code_lv4   String?
+  source         String   @default("vietcap_iq_icb4")
+  updated_at     DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([theme_code], map: "idx_stock_themes_code")
+}
+
+model theme_index_daily {
+  date           DateTime @db.Date
+  theme_code     String
+  theme_label_vi String
+  weighting      String
+  ret_1d         Float
+  level          Float
+  vni_ret_1d     Float?
+  n_members      Int
+  liquid_members Int
+  cap_coverage   Float
+  degraded       Boolean  @default(false)
+  updated_at     DateTime @default(now()) @db.Timestamptz(6)
+
+  @@id([date, theme_code, weighting])
+  @@index([weighting, date(sort: Desc)], map: "idx_theme_index_daily_w_date")
+}
+
+model vsa_signals_daily {
+  symbol         String
+  date           DateTime @db.Date
+  ru_nen         Boolean  @default(false)
+  test_cung      Boolean  @default(false)
+  dong_tien      Boolean  @default(false)
+  mo_mua         Boolean  @default(false)
+  vsa_score      Float    @default(0)
+  signal_tier    String   @default("descriptive")
+  is_liquid      Boolean  @default(false)
+  buyforce_ohlc  Float?
+  vol_ratio_ma20 Float?
+  close_adj      Float?
+  close_unadj    Float?
+  ma20           Float?
+  ma50           Float?
+  updated_at     DateTime @default(now()) @db.Timestamptz(6)
+
+  @@id([symbol, date])
+  @@index([date(sort: Desc)], map: "idx_vsa_signals_daily_date")
+}
+
+model daily_order_flow {
+  symbol          String
+  date            DateTime @db.Date
+  buy_active_vol  BigInt   @default(0)
+  sell_active_vol BigInt   @default(0)
+  unknown_vol     BigInt   @default(0)
+  buy_active_val  Float    @default(0)
+  sell_active_val Float    @default(0)
+  source          String   @default("dnse_trade_extra")
+  updated_at      DateTime @default(now()) @db.Timestamptz(6)
+
+  @@id([symbol, date])
+  @@index([date(sort: Desc)], map: "idx_daily_order_flow_date")
+}
+
 model job_states {
   job_name     String    @id
   status       String    @default("pending")

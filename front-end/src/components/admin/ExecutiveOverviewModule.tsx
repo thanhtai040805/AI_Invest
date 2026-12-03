@@ -20,6 +20,7 @@ import {
   type ExecutiveOverviewResponse,
 } from "@/lib/api/admin"
 import { COBALT_VIZ_SLOTS, CobaltLatencyChart } from "./AdminCharts"
+import { DataQualityCard } from "./DataQualityCard"
 import {
   CobaltButton,
   CobaltPanel,
@@ -1128,6 +1129,8 @@ export function ExecutiveOverviewModule({
               )}
             </CobaltPanel>
           )}
+
+          <DataQualityCard />
         </div>
       )}
     </PanelDataBoundary>

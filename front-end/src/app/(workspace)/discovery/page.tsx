@@ -306,6 +306,7 @@ export default function Discovery() {
             loading={superStocksResource.loading}
             initialSector={initialSector}
             controlledStrategy={mode}
+            onSwitchStrategy={(next) => setMode(next)}
           />
         )
       ) : (

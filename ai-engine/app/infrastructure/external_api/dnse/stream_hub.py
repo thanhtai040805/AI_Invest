@@ -45,6 +45,7 @@ from app.infrastructure.external_api.dnse.models import (
     validate_payload,
 )
 from app.infrastructure.external_api.sector_heatmap import build_sector_heatmap
+from app.domain.services.quant.order_flow import OrderFlowAccumulator, classify_order_flow_side
 
 DNSE_CONNECTION_LIMIT = 10
 RESERVED_DNSE_CONNECTIONS = 2
@@ -97,6 +98,8 @@ class DnseStreamHub:
         self._total_trades_received = 0
         self._last_message_at: Optional[float] = None
         self._validation_rejects = 0
+        self._order_flow = OrderFlowAccumulator()
+        self._last_order_flow_flush_at: float = 0.0
 
     @property
     def mode(self) -> str:
@@ -309,6 +312,14 @@ class DnseStreamHub:
                     del self._requested_ohlc[resolution]
             self._refresh_symbols_locked()
 
+    @staticmethod
+    def _positive_float(value: Any) -> float:
+        try:
+            parsed = float(value)
+        except (TypeError, ValueError):
+            return 0.0
+        return parsed if math.isfinite(parsed) and parsed > 0 else 0.0
+
     def set_market_universe(self, stocks: List[Dict[str, Any]]) -> None:
         """Subscribe the database stock universe to trade ticks for market-wide data."""
         stocks = [stock for stock in stocks if str(stock.get("exchange") or "").upper() == "HOSE"]
@@ -322,7 +333,8 @@ class DnseStreamHub:
                     "exchange": str(stock.get("exchange") or ""),
                     "industry": str(stock.get("industry") or ""),
                     "sector": str(stock.get("sector") or stock.get("industry") or "Khác"),
-                    "marketCap": float(stock.get("market_cap") or 0),
+                    "marketCap": self._positive_float(stock.get("market_cap")),
+                    "sharesOutstanding": self._positive_float(stock.get("shares_outstanding")),
                     "refPrice": to_vnd_price(stock.get("ref_price")),
                     "ceiling": to_vnd_price(stock.get("ceiling")),
                     "floor": to_vnd_price(stock.get("floor")),
@@ -339,9 +351,13 @@ class DnseStreamHub:
                 reference_price = reference_price if reference_price > 0 else None
                 price = close_price * 1000
                 change_pct = ((price - reference_price) / reference_price * 100) if reference_price else None
+                meta = self._stock_metadata[symbol]
+                shares = meta["sharesOutstanding"]
+                market_cap = round(shares * price) if (shares > 0 and price > 0) else meta["marketCap"]
                 self._market_baseline[symbol] = {
-                    **self._stock_metadata[symbol],
+                    **meta,
                     "symbol": symbol,
+                    "marketCap": market_cap,
                     "price": price,
                     "ref": reference_price,
                     "ceiling": to_vnd_price(stock.get("ceiling")),
@@ -386,6 +402,18 @@ class DnseStreamHub:
                 kept = set((requested_first + others)[:quote_budget])
                 quote_overflow = desired["quotes"] - kept
                 desired["quotes"] = kept
+
+            # Use remaining upstream stream capacity for `trade_extra` (active buy/sell order flow),
+            # prioritized by requested symbols and largest market cap so liquid stocks are always covered.
+            used_streams = INDEX_STREAMS + sum(len(symbols) for symbols in desired.values())
+            extra_budget = max(0, MAX_UPSTREAM_CONNECTIONS * DNSE_STREAM_LIMIT - used_streams)
+            if extra_budget > 0 and self._universe_symbols:
+                req = sorted(self._universe_symbols & set(self._requested_symbols))
+                rem = sorted(
+                    self._universe_symbols - set(req),
+                    key=lambda s: (-float(self._stock_metadata.get(s, {}).get("marketCap") or 0), s),
+                )
+                desired["trade_extra"] = set((req + rem)[:extra_budget])
 
         previous = self._connection_subscriptions
         shards = [{kind: set() for kind in desired} for _ in range(max(1, len(previous)))]
@@ -451,9 +479,11 @@ class DnseStreamHub:
                 with conn.cursor() as cur:
                     cur.execute("""
                         SELECT s.symbol, s.name, s.exchange, s.industry, s.sector, s.market_cap,
+                               im.shares_outstanding,
                                s.ref_price, s.ceiling, s.floor, latest.open, latest.close,
                                daily.volume_total
                         FROM stocks s
+                        LEFT JOIN instrument_master im ON im.symbol = s.symbol
                         LEFT JOIN LATERAL (
                             SELECT open, close, date
                             FROM market_data_daily_calculation
@@ -549,7 +579,8 @@ class DnseStreamHub:
             with self._lock:
                 if sym in self._universe_symbols:
                     raw_price = data.get("price")
-                    raw_reference = self._stock_metadata.get(sym, {}).get("refPrice")
+                    meta = self._stock_metadata.get(sym, {})
+                    raw_reference = meta.get("refPrice")
                     try:
                         price = float(raw_price)
                         reference = float(raw_reference)
@@ -559,9 +590,16 @@ class DnseStreamHub:
                     price = price if math.isfinite(price) and price > 0 else None
                     change = price - reference if price is not None and reference is not None else None
                     change_pct = change / reference * 100 if change is not None and reference is not None else None
+                    shares = self._positive_float(meta.get("sharesOutstanding"))
+                    replayed_mcap = (
+                        round(shares * price)
+                        if (shares > 0 and price is not None)
+                        else self._positive_float(data.get("marketCap")) or self._positive_float(meta.get("marketCap"))
+                    )
                     self._quotes[sym] = {
                         **data,
                         "price": price,
+                        "marketCap": replayed_mcap,
                         "change": change,
                         "changePercent": change_pct,
                         "change_pct": change_pct,
@@ -591,12 +629,16 @@ class DnseStreamHub:
             reference_status = "inconsistent"
         change = price - prev_close if prev_close else None
         pct = change / prev_close * 100 if prev_close else None
+        shares = self._positive_float(metadata.get("sharesOutstanding"))
+        fallback_mcap = self._positive_float(metadata.get("marketCap"))
+        market_cap = round(shares * price) if (shares > 0 and price > 0) else fallback_mcap
         return {
             "symbol": sym,
             "name": metadata.get("name", sym),
             "exchange": metadata.get("exchange", ""),
             "industry": metadata.get("industry", ""),
             "sector": metadata.get("sector", "Khác"),
+            "marketCap": market_cap,
             "price": price,
             "change": change,
             "changePercent": pct,
@@ -890,15 +932,28 @@ class DnseStreamHub:
     def _on_trade_extra(self, data: Any) -> None:
         self._last_message_at = time.time()
         self._health_tracker.record_message("trade_extra")
-        sym = str(getattr(data, "symbol", "").upper())
+        sym = str(getattr(data, "symbol", "") or "").upper()
         if not sym:
             return
+        price_vnd = to_vnd_price(getattr(data, "price", 0))
+        qty = int(getattr(data, "quantity", None) or getattr(data, "volume", 0) or 0)
+        raw_side = getattr(data, "side", None)
+        if raw_side is None:
+            raw_side = getattr(data, "match_type", "")
+        side_label = classify_order_flow_side(raw_side)
+        raw_time = getattr(data, "time", None)
+        try:
+            trade_date = datetime.fromisoformat(str(raw_time)[:10]).date() if raw_time else datetime.now(TZ_VN).date()
+        except ValueError:
+            trade_date = datetime.now(TZ_VN).date()
+
         payload = {
             "symbol": sym,
-            "price": to_vnd_price(getattr(data, "price", 0)),
-            "volume": int(getattr(data, "volume", 0) or 0),
+            "price": price_vnd,
+            "volume": qty,
             "orderId": getattr(data, "order_id", "") or "",
-            "matchType": getattr(data, "match_type", "") or "",
+            "matchType": side_label.upper() if side_label != "unknown" else str(raw_side or ""),
+            "side": side_label,
             "receivedAt": getattr(data, "receivedAt", None),
             "lastUpdate": datetime.now(timezone.utc).isoformat(),
         }
@@ -906,9 +961,48 @@ class DnseStreamHub:
         if validated is None:
             self._validation_rejects += 1
             return
+        with self._lock:
+            book = self._orderbooks.get(sym)
+            bids = list(book.get("bids") or []) if isinstance(book, dict) else []
+            asks = list(book.get("asks") or []) if isinstance(book, dict) else []
+        bid_prices = [
+            self._positive_float(b.get("price"))
+            for b in bids
+            if isinstance(b, dict) and self._positive_float(b.get("volume")) > 0
+        ]
+        ask_prices = [
+            self._positive_float(a.get("price"))
+            for a in asks
+            if isinstance(a, dict) and self._positive_float(a.get("volume")) > 0
+        ]
+        best_bid = max((p for p in bid_prices if p > 0), default=None)
+        best_ask = min((p for p in ask_prices if p > 0), default=None)
+        self._order_flow.record(
+            sym,
+            qty,
+            price_vnd,
+            raw_side,
+            trade_date,
+            best_bid=best_bid,
+            best_ask=best_ask,
+        )
         set_cache(f"stock:{sym}:trade_extra", payload, 2)
         push_to_list(f"trade_extra:{sym}", payload, max_len=100, ttl=300)
         publish_json(f"trade_extra:{sym}", payload)
+
+    def _maybe_flush_order_flow(self, force: bool = False) -> None:
+        now = time.time()
+        if not force and (now - self._last_order_flow_flush_at) < 60.0:
+            return
+        self._last_order_flow_flush_at = now
+        try:
+            self._order_flow.flush_to_db()
+        except Exception as exc:
+            print(f"[DNSE Stream] Order-flow DB flush warning: {exc}")
+        try:
+            self._order_flow.flush_side_diag_to_redis()
+        except Exception as exc:
+            print(f"[DNSE Stream] Order-flow side-diag Redis flush warning: {exc}")
 
     def _on_trade(self, data: Any) -> None:
         self._last_message_at = time.time()
@@ -938,7 +1032,7 @@ class DnseStreamHub:
         if self._market_flush_handle is not None:
             return
         try:
-            self._market_flush_handle = asyncio.get_running_loop().call_later(0.5, self._flush_market)
+            self._market_flush_handle = asyncio.get_running_loop().call_later(1.0, self._flush_market)
         except RuntimeError:
             self._flush_market()
 
@@ -1022,6 +1116,8 @@ class DnseStreamHub:
             board = self._settings.board_id
             if kind == "trades":
                 return f"tick.{board}.{encoding}"
+            if kind == "trade_extra":
+                return f"tick_extra.{board}.{encoding}"
             if kind == "quotes":
                 return f"top_price.{board}.{encoding}"
             if kind == "foreign":
@@ -1085,6 +1181,7 @@ class DnseStreamHub:
                         for event, kind, handler in (
                             ("quote", "quotes", self._on_quote),
                             ("trade", "trades", self._on_trade),
+                            ("trade_extra", "trade_extra", self._on_trade_extra),
                             ("foreign", "foreign", self._on_foreign_trading),
                             ("security_definition", "sec_def", self._on_sec_def),
                             ("ohlc", "ohlc", self._on_ohlc),
@@ -1136,6 +1233,8 @@ class DnseStreamHub:
                             ordered = sorted(added)
                             if kind == "trades":
                                 await client.subscribe_trades(ordered, encoding=self._settings.encoding, board_id=self._settings.board_id)
+                            elif kind == "trade_extra":
+                                await client.subscribe_trade_extra(ordered, encoding=self._settings.encoding, board_id=self._settings.board_id)
                             elif kind == "quotes":
                                 await client.subscribe_quotes(ordered, encoding=self._settings.encoding, board_id=self._settings.board_id)
                             elif kind == "foreign":
@@ -1160,8 +1259,13 @@ class DnseStreamHub:
                                 for symbol in symbols:
                                     self._sent_assignments.setdefault(symbol, {})[kind] = connection
 
+                    await asyncio.to_thread(self._maybe_flush_order_flow, False)
                     await asyncio.sleep(1)
             finally:
+                try:
+                    await asyncio.to_thread(self._maybe_flush_order_flow, True)
+                except BaseException as exc:
+                    print(f"[DNSE Stream] Final order-flow flush skipped: {exc}")
                 self._connected = False
                 with self._lock:
                     self._sent_subscriptions = []
@@ -1191,6 +1295,7 @@ class DnseStreamHub:
             if loaded_session_date != today:
                 with self._lock:
                     self._quotes.clear()
+                    self._orderbooks.clear()
                     self._foreign.clear()
                     self._sec_def.clear()
                     self._ohlc.clear()

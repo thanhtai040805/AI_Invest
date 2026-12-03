@@ -97,7 +97,12 @@ export const marketApi = {
   snapshot: () => clientCached("market:snapshot", 10_000, () => apiClient.get("/market/snapshot").then(r => r.data)),
   orderbooks: () => clientCached("market:orderbooks", 5_000, () => apiClient.get("/market/orderbooks").then(r => r.data)),
   heatmap: () => clientCached("market:heatmap", 20_000, () => apiClient.get("/market/heatmap").then(r => r.data)),
-  sectorStrength: () => clientCached("market:sector-strength", 60_000, () => apiClient.get("/market/sector-strength").then(r => r.data)),
+  sectorStrength: (params?: { weighting?: "cap_25" | "equal" }) => {
+    const weighting = params?.weighting === "equal" ? "equal" : "cap_25"
+    return clientCached(`market:sector-strength:${weighting}`, 60_000, () =>
+      apiClient.get("/market/sector-strength", { params: { weighting } }).then(r => r.data),
+    )
+  },
   superStocks: (symbol?: string) => clientCached(`market:super-stocks:${symbol ? symbol.toUpperCase() : "ALL"}`, 20_000, () => apiClient.get("/market/super-stocks", { params: symbol ? { symbol } : undefined }).then(r => r.data)),
   news: (symbol?: string) => clientCached(`market:news:${symbol ?? "ALL"}`, 30_000, () => apiClient.get("/market/news", { params: { symbol } }).then(r => r.data)),
   search: (q: string) => apiClient.get("/market/search", { params: { q } }).then(r => r.data),

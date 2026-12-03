@@ -1,6 +1,8 @@
 from math import isfinite
 from typing import Any
 
+CAP_WEIGHT_MIN_COVERAGE = 0.95
+
 
 def _number(value: Any) -> float:
     try:
@@ -18,7 +20,8 @@ def build_sector_heatmap(stocks: list[dict[str, Any]], include_live_count: bool 
         sector = sectors.setdefault(name, {
             "changeValue": 0.0, "changeSum": 0.0, "changeCount": 0,
             "count": 0, "totalVolume": 0, "marketCap": 0.0, "marketCapCount": 0,
-            "changeMarketCap": 0.0, "foreignFlow": 0.0, "foreignCount": 0, "liveCount": 0,
+            "changeMarketCap": 0.0, "changeMarketCapCount": 0,
+            "foreignFlow": 0.0, "foreignCount": 0, "liveCount": 0,
         })
         market_cap = max(_number(stock.get("marketCap") or stock.get("market_cap")), 0.0)
         sector["count"] += 1
@@ -57,19 +60,41 @@ def build_sector_heatmap(stocks: list[dict[str, Any]], include_live_count: bool 
         sector["changeSum"] += change
         sector["changeCount"] += 1
         sector["changeMarketCap"] += market_cap
+        if market_cap > 0:
+            sector["changeMarketCapCount"] += 1
 
     result = []
     for name, sector in sectors.items():
         weight = sector["marketCap"]
-        change = sector["changeValue"] / sector["changeMarketCap"] if sector["changeMarketCap"] > 0 else (
-            sector["changeSum"] / sector["changeCount"] if sector["changeCount"] else None
+        cap_coverage = (
+            sector["changeMarketCapCount"] / sector["changeCount"]
+            if sector["changeCount"]
+            else (sector["marketCapCount"] / sector["count"] if sector["count"] else 0.0)
         )
+        use_cap_weight = (
+            sector["changeCount"] > 0
+            and cap_coverage >= CAP_WEIGHT_MIN_COVERAGE
+            and sector["changeMarketCap"] > 0
+        )
+        if use_cap_weight:
+            change = sector["changeValue"] / sector["changeMarketCap"]
+            weighting = "cap"
+        elif sector["changeCount"]:
+            change = sector["changeSum"] / sector["changeCount"]
+            weighting = "equal"
+        else:
+            change = None
+            weighting = "equal"
+
         item = {
             "name": name,
             "change": round(change, 2) if change is not None else None,
             "weight": weight,
             "count": sector["count"],
             "marketCapCount": sector["marketCapCount"],
+            "weighting": weighting,
+            "capCoverage": round(cap_coverage, 4),
+            "degraded": not use_cap_weight,
             "foreign_flow": sector["foreignFlow"] if sector["foreignCount"] else None,
             "totalVolume": sector["totalVolume"],
             "color": "bg-secondary" if change is None or change >= 0 else "bg-error",
