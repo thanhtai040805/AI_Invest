@@ -100,6 +100,9 @@ export {
 
 // Datafeed & HOSE Tick Helpers
 export {
+  FAST_DAILY_CANDLE_LIMIT,
+  DEEP_DAILY_CANDLE_LIMIT,
+  FAST_INTRADAY_CANDLE_LIMIT,
   fetchTimeframeCandles,
   normalizeRawCandles,
   isIndexSymbol,

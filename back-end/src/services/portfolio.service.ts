@@ -269,6 +269,10 @@ function enrichOrderRecord(
   };
 }
 
+export function isStrictT2Enabled(): boolean {
+  return process.env.STRICT_T2_SETTLEMENT !== 'false';
+}
+
 export function computeT2CutoffDate(now = new Date()): Date {
   const VN_OFFSET_MS = 7 * 3_600_000;
   const vnNow = new Date(now.getTime() + VN_OFFSET_MS);
@@ -288,6 +292,45 @@ export function computeT2CutoffDate(now = new Date()): Date {
     cursor.setUTCDate(cursor.getUTCDate() + 1);
   }
   return new Date(cursor.getTime() - VN_OFFSET_MS);
+}
+
+async function computeUnsettledBuySharesForSymbol(
+  tx: {
+    order: { findMany: typeof prisma.order.findMany };
+    $queryRawUnsafe: typeof prisma.$queryRawUnsafe;
+  },
+  userId: string,
+  symbol: string,
+  ctxMap: Map<string, OrderDecisionContext>,
+  now = new Date(),
+): Promise<number> {
+  if (!isStrictT2Enabled()) return 0;
+  const targetSym = symbol.toUpperCase();
+  const t2Cutoff = computeT2CutoffDate(now);
+  const [recentBuys, execMap] = await Promise.all([
+    tx.order.findMany({
+      where: { userId, symbol: targetSym, side: 'BUY' },
+      orderBy: { createdAt: 'desc' },
+      take: 200,
+    }),
+    fetchExecutionTimesByUser(tx, userId),
+  ]);
+  let unsettled = 0;
+  for (const ord of recentBuys as Array<Record<string, any>>) {
+    if (String(ord.symbol ?? '').toUpperCase() !== targetSym) continue;
+    if (String(ord.side ?? '').toUpperCase() !== 'BUY') continue;
+    const enriched = enrichOrderRecord(
+      ord,
+      ctxMap.get(String(ord.id)),
+      execMap.get(String(ord.id)),
+    );
+    if (enriched.filledQuantity <= 0) continue;
+    const effectiveTs = new Date(enriched.executedAt ?? enriched.createdAt);
+    if (!Number.isNaN(effectiveTs.getTime()) && effectiveTs >= t2Cutoff) {
+      unsettled += enriched.filledQuantity;
+    }
+  }
+  return unsettled;
 }
 
 export async function ensureRestingOrdersHydrated(): Promise<void> {
@@ -609,7 +652,7 @@ export async function getSnapshot(userId: string) {
       AND close_unadj>0 ORDER BY date`, state.history[0].date, state.history.at(-1)!.date) : Promise.resolve([]),
   ]);
   const quoteBySymbol = new Map(quotes);
-  const strictT2 = process.env.STRICT_T2_SETTLEMENT === 'true';
+  const strictT2 = isStrictT2Enabled();
 
   const positions: PositionView[] = state.positions.map(pos => {
     const close = daily.find(p => p.ticker === pos.symbol);
@@ -900,8 +943,22 @@ export async function placeOrder(
           });
         }
       } else {
-        const availableShares = (existing?.quantity ?? 0) - existingLockedShares;
+        const unsettledT2Shares = existing
+          ? Math.min(
+              existing.quantity,
+              await computeUnsettledBuySharesForSymbol(tx, userId, symbol, openCtxMap),
+            )
+          : 0;
+        const availableShares = Math.max(
+          0,
+          (existing?.quantity ?? 0) - existingLockedShares - unsettledT2Shares,
+        );
         if (!existing || availableShares < input.quantity) {
+          if (existing && existing.quantity - existingLockedShares >= input.quantity && unsettledT2Shares > 0) {
+            throw new PortfolioError(
+              `Cổ phiếu ${symbol} đang chờ về tài khoản theo chu kỳ VSDC T+2 (${availableShares.toLocaleString('vi-VN')} CP khả dụng · ${unsettledT2Shares.toLocaleString('vi-VN')} CP chờ về T+2).`,
+            );
+          }
           throw new PortfolioError('Insufficient shares to sell');
         }
         if (filledQty > 0) {
@@ -1104,9 +1161,23 @@ export async function amendOrder(
         for (const o of otherOpenOrders) {
           if (o.side !== 'SELL' || o.symbol.toUpperCase() !== symbol) continue;
           const oCtx = openCtxMap.get(o.id) ?? {};
-          otherLockedShares += Number(oCtx.lockedShares ?? 0);
+          const oRem = Math.max(0, Number(oCtx.remainingQuantity ?? o.quantity - Number(oCtx.filledQuantity ?? 0)));
+          otherLockedShares +=
+            oCtx.lockedShares != null && Number(oCtx.lockedShares) > 0 ? Number(oCtx.lockedShares) : oRem;
         }
-        if (!pos || pos.quantity - otherLockedShares < newRemaining) {
+        const unsettledT2Shares = pos
+          ? Math.min(
+              pos.quantity,
+              await computeUnsettledBuySharesForSymbol(tx, userId, symbol, openCtxMap),
+            )
+          : 0;
+        const sellableAfterLocks = (pos?.quantity ?? 0) - otherLockedShares - unsettledT2Shares;
+        if (!pos || sellableAfterLocks < newRemaining) {
+          if (pos && pos.quantity - otherLockedShares >= newRemaining && unsettledT2Shares > 0) {
+            throw new PortfolioError(
+              `Số dư khả dụng không đủ do có ${unsettledT2Shares.toLocaleString('vi-VN')} CP ${symbol} đang chờ về T+2.`,
+            );
+          }
           throw new PortfolioError('Số dư cổ phiếu khả dụng không đủ để sửa khối lượng bán.');
         }
       }

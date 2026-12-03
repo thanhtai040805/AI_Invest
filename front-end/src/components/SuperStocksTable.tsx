@@ -1,6 +1,7 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
+import { createPortal } from "react-dom"
 import { Button, CustomSelect, Panel, Pill, Tabs, type SelectOption } from "@/components/ui"
 import { Link } from "@/lib/router"
 import { formatSectorName } from "@/lib/sector-weights"
@@ -92,27 +93,53 @@ function VsaHeaderTip({
   formula: string
   detail: string
 }) {
+  const triggerRef = useRef<HTMLDivElement>(null)
+  const [coords, setCoords] = useState<{ left: number; top: number } | null>(null)
+
+  const openTip = () => {
+    const el = triggerRef.current
+    if (!el || typeof window === "undefined") return
+    const rect = el.getBoundingClientRect()
+    const tipW = 260
+    const rawLeft = rect.left + rect.width / 2 - tipW / 2
+    const clampedLeft = Math.max(12, Math.min(window.innerWidth - tipW - 12, rawLeft))
+    setCoords({ left: clampedLeft, top: rect.bottom + 6 })
+  }
+
   return (
-    <div className="group/htip relative inline-flex items-center justify-center gap-1 cursor-help">
+    <div
+      ref={triggerRef}
+      onMouseEnter={openTip}
+      onMouseLeave={() => setCoords(null)}
+      onFocus={openTip}
+      onBlur={() => setCoords(null)}
+      className="group/htip relative inline-flex items-center justify-center gap-1 cursor-help whitespace-nowrap"
+    >
       <span>{label}</span>
       <span
         aria-hidden
-        className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full border border-line-strong font-mono text-[9px] font-semibold text-muted transition-colors group-hover/htip:border-ink group-hover/htip:bg-ink group-hover/htip:text-paper"
+        className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border border-line-strong font-mono text-[9px] font-semibold text-muted transition-colors group-hover/htip:border-ink group-hover/htip:bg-ink group-hover/htip:text-paper"
       >
         ?
       </span>
-      <div
-        role="tooltip"
-        className="pointer-events-none invisible opacity-0 translate-y-1 scale-[0.985] [transition:opacity_120ms_ease-out_0ms,transform_120ms_var(--ease-out-expo)_0ms,visibility_0s_linear_120ms] group-hover/htip:visible group-hover/htip:opacity-100 group-hover/htip:translate-y-0 group-hover/htip:scale-100 group-hover/htip:[transition:opacity_140ms_ease-out_80ms,transform_140ms_var(--ease-out-expo)_80ms,visibility_0s_linear_0ms] absolute top-full left-1/2 -translate-x-1/2 mt-1.5 z-20 w-[260px] rounded-[8px] border border-line-strong bg-surface p-3 text-left normal-case tracking-normal shadow-[0_10px_28px_rgba(24,32,29,0.14)]"
-      >
-        <div className="text-[11.5px] font-semibold text-ink">{title}</div>
-        <div className="mt-1 inline-block rounded-[4px] bg-soft px-1.5 py-0.5 font-mono text-[10px] font-medium text-mineral">
-          {formula}
-        </div>
-        <p className="mt-1.5 text-[11px] leading-relaxed text-secondary font-normal">
-          {detail}
-        </p>
-      </div>
+      {coords &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            role="tooltip"
+            style={{ left: coords.left, top: coords.top }}
+            className="popover-enter pointer-events-none fixed z-[80] w-[260px] rounded-[8px] border border-line-strong bg-surface p-3 text-left normal-case tracking-normal shadow-[0_10px_28px_rgba(24,32,29,0.14)]"
+          >
+            <div className="text-[11.5px] font-semibold text-ink">{title}</div>
+            <div className="mt-1 inline-block rounded-[4px] bg-soft px-1.5 py-0.5 font-mono text-[10px] font-medium text-mineral">
+              {formula}
+            </div>
+            <p className="mt-1.5 text-[11px] leading-relaxed text-secondary font-normal">
+              {detail}
+            </p>
+          </div>,
+          document.body,
+        )}
     </div>
   )
 }
@@ -137,6 +164,9 @@ function VsaMetricCell({
   kind?: "ru_nen" | "test_cung" | "dong_tien"
   placeBelow?: boolean
 }) {
+  const cellRef = useRef<HTMLDivElement>(null)
+  const [tipPos, setTipPos] = useState<{ left: number; top: number; below: boolean } | null>(null)
+
   if (!ok) {
     return (
       <span className="font-mono text-[11px] text-line-strong select-none" aria-label="Chưa kích hoạt">
@@ -145,7 +175,8 @@ function VsaMetricCell({
     )
   }
 
-  const text = meta || fallbackLabel
+  const rawText = meta || fallbackLabel
+  const text = rawText.replace(/\s*\(VSA v2\)\s*$/i, "").trim() || rawText
   const parts = text.split(" · ")
   const primary = parts[0]
   const secondary = parts[1]
@@ -160,8 +191,22 @@ function VsaMetricCell({
           ? "2 phiên trước (T-2)"
           : secondary ? `${secondary.replace("T-", "")} phiên trước (${secondary})` : "10 phiên gần nhất"
 
+  const showCellTip = () => {
+    if (!kind || typeof window === "undefined" || !cellRef.current) return
+    const rect = cellRef.current.getBoundingClientRect()
+    const tipW = 245
+    const left = Math.max(12, Math.min(window.innerWidth - tipW - 12, rect.left + rect.width / 2 - tipW / 2))
+    const below = placeBelow || rect.top < 160
+    setTipPos({ left, top: below ? rect.bottom + 6 : rect.top - 6, below })
+  }
+
   return (
-    <div className="group/cell relative inline-flex items-center justify-center">
+    <div
+      ref={cellRef}
+      onMouseEnter={showCellTip}
+      onMouseLeave={() => setTipPos(null)}
+      className="group/cell relative inline-flex items-center justify-center"
+    >
       <div
         className="inline-flex items-center gap-1.5 rounded-[5px] border px-2 py-0.5 font-mono text-[11px] whitespace-nowrap tnum cursor-help transition-colors"
         style={{
@@ -194,45 +239,52 @@ function VsaMetricCell({
         )}
       </div>
 
-      {kind && (
-        <div
-          role="tooltip"
-          className={`pointer-events-none invisible opacity-0 translate-y-1 scale-[0.985] [transition:opacity_120ms_ease-out_0ms,transform_120ms_var(--ease-out-expo)_0ms,visibility_0s_linear_120ms] group-hover/cell:visible group-hover/cell:opacity-100 group-hover/cell:translate-y-0 group-hover/cell:scale-100 group-hover/cell:[transition:opacity_140ms_ease-out_80ms,transform_140ms_var(--ease-out-expo)_80ms,visibility_0s_linear_0ms] absolute left-1/2 -translate-x-1/2 z-20 w-[245px] rounded-[8px] border border-line-strong bg-surface p-2.5 text-left normal-case tracking-normal shadow-[0_10px_28px_rgba(24,32,29,0.14)] ${
-            placeBelow ? "top-full mt-1.5" : "bottom-full mb-1.5"
-          }`}
-        >
-          {kind === "ru_nen" && (
-            <>
-              <div className="text-[11px] font-semibold text-teal">
-                Rũ nến (Shakeout · {lagText})
-              </div>
-              <p className="mt-1 text-[10.5px] leading-relaxed text-secondary">
-                Bóng nến dưới rút chân dài bằng <strong className="font-mono text-ink">{wickVal}</strong> tổng biên độ cây nến <span className="font-mono text-[10px]">(min(O,C)-L)/(H-L)</span>, quét thủng đáy hỗ trợ 5–10 phiên rồi kéo đóng cửa lên ≥60% biên độ.
-              </p>
-            </>
-          )}
-          {kind === "test_cung" && (
-            <>
-              <div className="text-[11px] font-semibold text-mineral">
-                Test cung (No Supply · {lagText})
-              </div>
-              <p className="mt-1 text-[10.5px] leading-relaxed text-secondary">
-                Khối lượng khớp phiên test chỉ bằng <strong className="font-mono text-ink">{maVal}</strong> trung bình 10 phiên (ngưỡng cạn cung ≤68% MA10) với biên độ hẹp ≤1.85% và rút chân đỡ giá ≥40%. % càng thấp càng cạn cung.
-              </p>
-            </>
-          )}
-          {kind === "dong_tien" && (
-            <>
-              <div className="text-[11px] font-semibold text-gain">
-                Dòng tiền lớn (Active Flow)
-              </div>
-              <p className="mt-1 text-[10.5px] leading-relaxed text-secondary">
-                Khối lượng phiên Pocket Pivot (trong nền 10 phiên) gấp <strong className="font-mono text-ink">{primary}</strong> lần MA10 (ngưỡng ≥1.45x MA10), đi kèm <strong className="font-mono text-ink">{secondary}</strong> xác nhận dòng tiền tổ chức.
-              </p>
-            </>
-          )}
-        </div>
-      )}
+      {kind &&
+        tipPos &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            role="tooltip"
+            style={{
+              left: tipPos.left,
+              top: tipPos.top,
+              transform: tipPos.below ? "none" : "translateY(-100%)",
+            }}
+            className="popover-enter pointer-events-none fixed z-[80] w-[245px] rounded-[8px] border border-line-strong bg-surface p-2.5 text-left normal-case tracking-normal shadow-[0_10px_28px_rgba(24,32,29,0.14)]"
+          >
+            {kind === "ru_nen" && (
+              <>
+                <div className="text-[11px] font-semibold text-teal">
+                  Rũ nến (Shakeout · {lagText})
+                </div>
+                <p className="mt-1 text-[10.5px] leading-relaxed text-secondary">
+                  Bóng nến dưới rút chân dài bằng <strong className="font-mono text-ink">{wickVal}</strong> tổng biên độ cây nến <span className="font-mono text-[10px]">(min(O,C)-L)/(H-L)</span>, quét thủng đáy hỗ trợ 5–10 phiên rồi kéo đóng cửa lên ≥60% biên độ.
+                </p>
+              </>
+            )}
+            {kind === "test_cung" && (
+              <>
+                <div className="text-[11px] font-semibold text-mineral">
+                  Test cung (No Supply · {lagText})
+                </div>
+                <p className="mt-1 text-[10.5px] leading-relaxed text-secondary">
+                  Khối lượng khớp phiên test chỉ bằng <strong className="font-mono text-ink">{maVal}</strong> trung bình 10 phiên (ngưỡng cạn cung ≤68% MA10) với biên độ hẹp ≤1.85% và rút chân đỡ giá ≥40%. % càng thấp càng cạn cung.
+                </p>
+              </>
+            )}
+            {kind === "dong_tien" && (
+              <>
+                <div className="text-[11px] font-semibold text-gain">
+                  Dòng tiền lớn (Active Flow)
+                </div>
+                <p className="mt-1 text-[10.5px] leading-relaxed text-secondary">
+                  Khối lượng phiên Pocket Pivot (trong nền 10 phiên) gấp <strong className="font-mono text-ink">{primary}</strong> lần MA10 (ngưỡng ≥1.45x MA10){secondary ? <>, đi kèm <strong className="font-mono text-ink">{secondary}</strong></> : null} xác nhận dòng tiền tổ chức.
+                </p>
+              </>
+            )}
+          </div>,
+          document.body,
+        )}
     </div>
   )
 }
@@ -292,8 +344,8 @@ function BuyforceCell({ value, method }: { value: number; method?: string }) {
         : "bg-muted/60"
 
   return (
-    <div className="flex items-center gap-2.5 min-w-[120px]">
-      <span className="w-10 text-right font-mono text-[12px] font-medium text-ink tnum">
+    <div className="flex items-center gap-2 min-w-[104px]">
+      <span className="w-9 text-right font-mono text-[12px] font-medium text-ink tnum">
         {value}%
       </span>
       <div className="flex-1 h-1.5 rounded-full bg-soft overflow-hidden">
@@ -846,12 +898,12 @@ export function SuperStocksTable({
             Không có cổ phiếu nào khớp với tiêu chí lọc hiện tại.
           </div>
         ) : strategy === "sieu_pham" ? (
-          <div className="overflow-x-auto xl:overflow-visible bg-surface">
-            <table className="w-full min-w-[940px] text-[12px] border-separate border-spacing-0">
-              <thead className="xl:sticky xl:top-12 z-10 bg-soft">
-                <tr className="text-[10px] uppercase tracking-wider text-secondary">
-                  <th className="px-5 py-2.5 text-left font-semibold border-b border-line">Mã / Ngành</th>
-                  <th className="px-3 py-2.5 text-left font-semibold w-[17%] border-b border-line">
+          <div className="overflow-x-auto overscroll-x-contain rounded-b-[10px] bg-surface">
+            <table className="w-full min-w-[960px] text-[12px] border-separate border-spacing-0">
+              <thead className="bg-soft">
+                <tr className="text-[10px] uppercase tracking-wider text-secondary whitespace-nowrap">
+                  <th className="pl-4 pr-3 py-2.5 text-left font-semibold border-b border-line">Mã / Ngành</th>
+                  <th className="px-2.5 py-2.5 text-left font-semibold border-b border-line">
                     <VsaHeaderTip
                       label={data?.buyforceMethod === "order_flow_42d" ? "Lực mua chủ động (42P)" : "Lực mua ước tính (OHLC)"}
                       title={
@@ -871,7 +923,7 @@ export function SuperStocksTable({
                       }
                     />
                   </th>
-                  <th className="px-3 py-2.5 text-center font-semibold border-b border-line">
+                  <th className="px-2.5 py-2.5 text-center font-semibold border-b border-line">
                     <VsaHeaderTip
                       label="Rũ nến (% Rút)"
                       title="Rũ nến · Mẫu hình nến rút chân (10 phiên)"
@@ -879,7 +931,7 @@ export function SuperStocksTable({
                       detail="Mô tả nến có bóng dưới dài quét đáy 5–10 phiên (biên độ ≥ 2.0%) và đóng cửa ≥ 60%. Chỉ là bộ lọc mô tả hình thái nến, chưa xác nhận hiệu lực dự báo."
                     />
                   </th>
-                  <th className="px-3 py-2.5 text-center font-semibold border-b border-line">
+                  <th className="px-2.5 py-2.5 text-center font-semibold border-b border-line">
                     <VsaHeaderTip
                       label="Test cung (% MA10)"
                       title="Test cung · Mẫu hình nến cạn thanh khoản (10 phiên)"
@@ -887,7 +939,7 @@ export function SuperStocksTable({
                       detail="Mô tả phiên biên độ hẹp (≤ 1.85%), bóng dưới ≥ 40%, đóng cửa ≥ 50% và khối lượng ≤ 68% MA10. Chỉ là đặc điểm nến mô tả, chưa xác nhận hiệu lực dự báo."
                     />
                   </th>
-                  <th className="px-3 py-2.5 text-center font-semibold border-b border-line">
+                  <th className="px-2.5 py-2.5 text-center font-semibold border-b border-line">
                     <VsaHeaderTip
                       label="Dòng tiền (Vol · MFI)"
                       title="Dòng tiền · Phiên tăng kèm đột biến KL (10 phiên)"
@@ -895,16 +947,16 @@ export function SuperStocksTable({
                       detail="Mô tả nến tăng (≥ 0.8%, đóng cửa ≥ 60% biên độ) kèm khối lượng ≥ 1.45 lần MA10 trong 10 phiên. Chỉ là bộ lọc mô tả nến, chưa xác nhận hiệu lực dự báo."
                     />
                   </th>
-                  <th className="px-3 py-2.5 text-right font-semibold border-b border-line">Tiền áp đảo (20P)</th>
-                  <th className="px-3 py-2.5 text-right font-semibold border-b border-line">KL mua tối đa</th>
-                  <th className="px-3 py-2.5 text-center font-semibold border-b border-line">Trạng thái / Giá</th>
-                  <th className="px-5 py-2.5 text-right font-semibold border-b border-line">KL khớp dự kiến</th>
+                  <th className="px-2.5 py-2.5 text-right font-semibold border-b border-line">Tiền áp đảo (20P)</th>
+                  <th className="px-2.5 py-2.5 text-right font-semibold border-b border-line">KL mua tối đa</th>
+                  <th className="px-2.5 py-2.5 text-center font-semibold border-b border-line">Trạng thái / Giá</th>
+                  <th className="pl-2.5 pr-4 py-2.5 text-right font-semibold border-b border-line">KL khớp dự kiến</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
                 {pagedItems.map((row, rowIdx) => (
                   <tr key={row.code} className="hover:bg-soft/45 transition-colors">
-                    <td className="px-5 py-2.5">
+                    <td className="pl-4 pr-3 py-2.5 whitespace-nowrap">
                       <Link
                         to={`/stock/${encodeURIComponent(row.code)}`}
                         className="group inline-flex flex-col"
@@ -931,15 +983,15 @@ export function SuperStocksTable({
                             dongTien={row.dong_tien}
                           />
                         </div>
-                        <span className="text-[11px] text-muted truncate max-w-[165px]">
+                        <span className="text-[11px] text-muted truncate max-w-[150px]">
                           {formatSectorName(row.sector)}
                         </span>
                       </Link>
                     </td>
-                    <td className="px-3 py-2.5">
+                    <td className="px-2.5 py-2.5">
                       <BuyforceCell value={row.avg_buyforce} method={row.buyforce_method} />
                     </td>
-                    <td className="px-3 py-2.5 text-center">
+                    <td className="px-2.5 py-2.5 text-center whitespace-nowrap">
                       <VsaMetricCell
                         ok={row.ru_nen}
                         meta={row.ru_nen_meta}
@@ -949,7 +1001,7 @@ export function SuperStocksTable({
                         placeBelow={rowIdx < 2}
                       />
                     </td>
-                    <td className="px-3 py-2.5 text-center">
+                    <td className="px-2.5 py-2.5 text-center whitespace-nowrap">
                       <VsaMetricCell
                         ok={row.test_cung}
                         meta={row.test_cung_meta}
@@ -959,7 +1011,7 @@ export function SuperStocksTable({
                         placeBelow={rowIdx < 2}
                       />
                     </td>
-                    <td className="px-3 py-2.5 text-center">
+                    <td className="px-2.5 py-2.5 text-center whitespace-nowrap">
                       <VsaMetricCell
                         ok={row.dong_tien}
                         meta={row.dong_tien_meta}
@@ -969,22 +1021,22 @@ export function SuperStocksTable({
                         placeBelow={rowIdx < 2}
                       />
                     </td>
-                    <td className="px-3 py-2.5 text-right font-mono font-medium text-ink tnum">
+                    <td className="px-2.5 py-2.5 text-right font-mono font-medium text-ink tnum whitespace-nowrap">
                       <span className={row.tien_ap_dao >= 55 ? "text-gain font-semibold" : "text-secondary"}>
                         {row.tien_ap_dao}%
                       </span>
                     </td>
-                    <td className="px-3 py-2.5 text-right font-mono text-secondary tnum">
+                    <td className="px-2.5 py-2.5 text-right font-mono text-secondary tnum whitespace-nowrap">
                       {row.max_buy.toLocaleString("vi-VN")}
                     </td>
-                    <td className="px-3 py-2.5 text-center">
+                    <td className="px-2.5 py-2.5 text-center whitespace-nowrap">
                       <ExpectedBuyBadge
                         moMua={row.mo_mua}
                         close={row.close}
                         indicatorsMissing={Boolean(row.indicators_missing)}
                       />
                     </td>
-                    <td className="px-5 py-2.5 text-right">
+                    <td className="pl-2.5 pr-4 py-2.5 text-right whitespace-nowrap">
                       <ExpectedVolCell
                         vol={row.predict_vol}
                         trendUp={row.trend_up}
@@ -997,10 +1049,10 @@ export function SuperStocksTable({
             </table>
           </div>
         ) : (
-          <div className="overflow-x-auto xl:overflow-visible bg-surface">
+          <div className="overflow-x-auto overscroll-x-contain rounded-b-[10px] bg-surface">
             <table className="w-full min-w-[880px] text-[12px] border-separate border-spacing-0">
-              <thead className="xl:sticky xl:top-12 z-10 bg-soft">
-                <tr className="text-[10px] uppercase tracking-wider text-secondary">
+              <thead className="bg-soft">
+                <tr className="text-[10px] uppercase tracking-wider text-secondary whitespace-nowrap">
                   <th className="px-5 py-2.5 text-left font-semibold border-b border-line">Mã / Ngành</th>
                   <th className="px-3 py-2.5 text-left font-semibold w-[20%] border-b border-line">
                     <VsaHeaderTip

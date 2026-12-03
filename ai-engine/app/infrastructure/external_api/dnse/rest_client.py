@@ -88,7 +88,18 @@ class DnseRestClient:
                 to_dt = None
 
         if from_dt is None:
-            from_dt = now - timedelta(days=30)
+            norm_iv = str(interval or "1D").strip()
+            if norm_iv in ("1", "1m", "3", "3m"):
+                lookback_days = 7
+            elif norm_iv in ("5", "5m", "15", "15m"):
+                lookback_days = 18
+            elif norm_iv in ("30", "30m"):
+                lookback_days = 30
+            elif norm_iv in ("1H", "1h", "4H", "4h"):
+                lookback_days = 60
+            else:
+                lookback_days = 365
+            from_dt = now - timedelta(days=lookback_days)
         if to_dt is None:
             to_dt = now
 

@@ -40,6 +40,10 @@ interface NormalizedOrder {
   side: "BUY" | "SELL"
   orderType: string
   quantity: number
+  orderQuantity: number
+  filledQuantity: number
+  remainingQuantity: number
+  lockedCash: number
   price: number
   totalValue: number
   status: string
@@ -342,6 +346,13 @@ function normalizeOrdersAndRoundTrips(rawOrders: Record<string, unknown>[]): {
     const createdAt = String(raw.createdAt ?? raw.date ?? "")
     const executedAt = raw.executedAt ? String(raw.executedAt) : null
     const effectiveDate = executedAt || createdAt
+    const remainingQty =
+      raw.remainingQuantity != null
+        ? Math.max(0, Number(raw.remainingQuantity))
+        : status === "PENDING" || status === "PARTIALLY_FILLED"
+          ? Math.max(0, quantity - filledQty)
+          : 0
+    const lockedCash = Number(raw.lockedCash ?? 0)
     const norm: NormalizedOrder = {
       id: String(raw.id ?? `${symbol}-${i}`),
       symbol,
@@ -351,6 +362,10 @@ function normalizeOrdersAndRoundTrips(rawOrders: Record<string, unknown>[]): {
       side,
       orderType,
       quantity: filledQty > 0 ? filledQty : quantity,
+      orderQuantity: quantity,
+      filledQuantity: filledQty,
+      remainingQuantity: remainingQty,
+      lockedCash: Number.isFinite(lockedCash) && lockedCash > 0 ? lockedCash : 0,
       price,
       totalValue: (filledQty > 0 ? filledQty : quantity) * price,
       status,
@@ -2209,6 +2224,8 @@ function PersonalOrderModal({
   const heldPosition = positions.find(p => p.symbol.toUpperCase() === cleanSym)
   const heldQty = heldPosition?.quantity ?? 0
   const sellableQty = heldPosition?.sellableQuantity ?? heldQty
+  const pendingT2Qty = heldPosition?.pendingT2Quantity ?? 0
+  const lockedSellQty = heldPosition?.lockedQuantity ?? 0
 
   const parsedQty = Math.max(0, Math.floor(Number(quantity) || 0))
   const parsedPrice = Math.max(0, Math.round(Number(priceStr) || 0))
@@ -2245,6 +2262,18 @@ function PersonalOrderModal({
     }
     if (orderType === "LO" && parsedPrice <= 0) {
       setFeedback({ tone: "loss", text: "Vui lòng nhập mức giá đặt hợp lệ (VND/cp)." })
+      return
+    }
+    if (side === "SELL" && parsedQty > sellableQty) {
+      setFeedback({
+        tone: "loss",
+        text:
+          heldQty <= 0
+            ? `Tài khoản hiện không nắm giữ ${cleanSym} để bán.`
+            : pendingT2Qty > 0
+              ? `Cổ phiếu ${cleanSym} đang chờ về VSDC T+2 (${fmt(sellableQty)} cp khả dụng · ${fmt(pendingT2Qty)} cp chờ về T+2${lockedSellQty > 0 ? ` · ${fmt(lockedSellQty)} cp chờ bán` : ""}).`
+              : `Khối lượng bán vượt số dư khả dụng (${fmt(sellableQty)} cp khả dụng).`,
+      })
       return
     }
     setSubmitting(true)
@@ -2715,6 +2744,8 @@ export default function Portfolio() {
   const rawSummaryObj = summary as unknown as Record<string, unknown>
   const navVnd = n(summary.nav)
   const cashVnd = n(summary.cash) ?? 0
+  const lockedCashVnd = Math.max(0, n(summary.lockedCash) ?? 0)
+  const buyingPowerVnd = Math.max(0, n(summary.buyingPower) ?? cashVnd - lockedCashVnd)
   const marketValueVnd = n(rawSummaryObj.marketValue) ?? (navVnd !== null ? Math.max(0, navVnd - cashVnd) : null)
   const totalCostVnd = n(summary.totalCost)
   const realizedPnl = n(summary.realizedPnl)
@@ -2724,6 +2755,14 @@ export default function Portfolio() {
   const dailyPnL = n(summary.dailyPnL)
   const dailyPnLPercent = n(summary.dailyPnLPercent)
   const feesPaid = n(rawSummaryObj.fees)
+  const openOrders = normalizedOrders.filter(
+    o => o.status === "PENDING" || o.status === "PARTIALLY_FILLED",
+  )
+  const filledOrdersCount = normalizedOrders.filter(o => o.filledQuantity > 0).length
+  const totalPendingT2Shares = snapshot.positions.reduce(
+    (sum, p) => sum + Math.max(0, p.pendingT2Quantity ?? 0),
+    0,
+  )
 
   const sharpe = n(snapshot.risks?.sharpe)
   const alpha = n(snapshot.risks?.alpha)
@@ -2786,7 +2825,7 @@ export default function Portfolio() {
   return (
     <Page
       title="Danh mục Cá nhân"
-      meta={`${snapshot.positions.length} vị thế mở · ${normalizedOrders.length} lệnh khớp`}
+      meta={`${snapshot.positions.length} vị thế mở · ${filledOrdersCount} lệnh khớp${openOrders.length > 0 ? ` · ${openOrders.length} lệnh chờ khớp` : ""}`}
       fetching={snapshotResource.fetching}
       actions={
         <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
@@ -3035,12 +3074,16 @@ export default function Portfolio() {
 
               <div className="mt-3.5 grid grid-cols-3 gap-2.5">
                 <div className="rounded-lg border border-line/80 bg-canvas/50 px-3 py-2">
-                  <div className="text-[10.5px] text-muted">Tiền mặt khả dụng</div>
+                  <div className="text-[10.5px] text-muted">Sức mua khả dụng</div>
                   <div className="tnum mt-0.5 font-mono text-[14px] font-bold text-ink">
-                    {shortVnd(cashVnd)}
+                    {shortVnd(buyingPowerVnd)}
                   </div>
-                  <div className="text-[10px] text-secondary">
-                    {navVnd && navVnd > 0 ? `${((cashVnd / navVnd) * 100).toFixed(1)}% NAV` : "Sẵn sàng đặt lệnh"}
+                  <div className="text-[10px] text-secondary truncate">
+                    {lockedCashVnd > 0
+                      ? `Phong tỏa: ${shortVnd(lockedCashVnd)}`
+                      : navVnd && navVnd > 0
+                        ? `${((buyingPowerVnd / navVnd) * 100).toFixed(1)}% NAV`
+                        : "Sẵn sàng đặt lệnh"}
                   </div>
                 </div>
 
@@ -3049,7 +3092,7 @@ export default function Portfolio() {
                   <div className="tnum mt-0.5 font-mono text-[14px] font-bold text-ink">
                     {totalCostVnd !== null ? shortVnd(totalCostVnd) : "0 ₫"}
                   </div>
-                  <div className="text-[10px] text-secondary">
+                  <div className="text-[10px] text-secondary truncate">
                     Thị giá: {marketValueVnd !== null ? shortVnd(marketValueVnd) : "0 ₫"}
                   </div>
                 </div>
@@ -3067,22 +3110,116 @@ export default function Portfolio() {
                   >
                     {unrealizedPnl !== null ? shortVnd(unrealizedPnl, true) : "0 ₫"}
                   </div>
-                  <div className="text-[10px] text-secondary">
-                    {snapshot.positions.length > 0 ? "Cập nhật theo giá khớp" : "Không có vị thế mở"}
+                  <div className="text-[10px] text-secondary truncate">
+                    {totalPendingT2Shares > 0
+                      ? `Chờ về T+2: ${fmt(totalPendingT2Shares)} cp`
+                      : snapshot.positions.length > 0
+                        ? "Cập nhật theo giá khớp"
+                        : "Không có vị thế mở"}
                   </div>
                 </div>
               </div>
 
-              {snapshot.positions.length > 0 ? (
-                <div className="mt-3.5 flex items-center justify-between gap-2 rounded-lg border border-line bg-canvas/50 px-3.5 py-2.5 text-xs">
-                  <span className="font-medium text-ink">
-                    Đang nắm giữ <strong className="tnum font-mono">{snapshot.positions.length}</strong> vị thế mở
-                  </span>
-                  <span className="text-[11px] text-secondary">
-                    Quản lý chi tiết &amp; đặt lệnh tại Sổ cái bên dưới ↓
-                  </span>
+              {/* Thanh phân bổ tỷ trọng tài sản thực tế */}
+              {navVnd && navVnd > 0 && (snapshot.positions.length > 0 || lockedCashVnd > 0) && (
+                <div className="mt-3">
+                  <div className="h-2 w-full rounded-full bg-soft overflow-hidden flex gap-0.5">
+                    {buyingPowerVnd > 0 && (
+                      <div
+                        title={`Sức mua khả dụng: ${fmtVnd(buyingPowerVnd)}`}
+                        className="h-full bg-line-strong"
+                        style={{ width: `${Math.max(2, (buyingPowerVnd / navVnd) * 100)}%` }}
+                      />
+                    )}
+                    {lockedCashVnd > 0 && (
+                      <div
+                        title={`Tiền phong tỏa chờ khớp: ${fmtVnd(lockedCashVnd)}`}
+                        className="h-full bg-gold"
+                        style={{ width: `${Math.max(2, (lockedCashVnd / navVnd) * 100)}%` }}
+                      />
+                    )}
+                    {snapshot.positions.map((pos, idx) => {
+                      const val = pos.marketValue ?? pos.costBasis ?? pos.avgPrice * pos.quantity
+                      const pct = Math.max(2, (val / navVnd) * 100)
+                      return (
+                        <div
+                          key={pos.symbol}
+                          title={`${pos.symbol}: ${fmtVnd(val)} (${pct.toFixed(1)}% NAV)`}
+                          className="h-full"
+                          style={{
+                            width: `${pct}%`,
+                            backgroundColor: EDITORIAL_SECTOR_COLORS[idx % EDITORIAL_SECTOR_COLORS.length],
+                          }}
+                        />
+                      )
+                    })}
+                  </div>
                 </div>
-              ) : (
+              )}
+
+              {snapshot.positions.length > 0 ? (
+                <div className="mt-3 space-y-1.5 max-h-[176px] overflow-y-auto overscroll-contain pr-0.5">
+                  {snapshot.positions.map((pos, idx) => {
+                    const sellable = pos.sellableQuantity ?? pos.quantity
+                    const pendingT2 = pos.pendingT2Quantity ?? 0
+                    const lockedSell = pos.lockedQuantity ?? 0
+                    const isWin = (pos.pnl ?? 0) >= 0
+                    return (
+                      <div
+                        key={pos.symbol}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-line/80 bg-surface px-3 py-2 text-xs hover:bg-soft/45 transition-colors"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className="h-2 w-2 rounded-full shrink-0"
+                              style={{
+                                backgroundColor:
+                                  EDITORIAL_SECTOR_COLORS[idx % EDITORIAL_SECTOR_COLORS.length],
+                              }}
+                            />
+                            <span className="font-mono font-bold text-ink">{pos.symbol}</span>
+                            <span className="tnum font-mono text-[11px] text-secondary">
+                              {fmt(pos.quantity)} cp
+                            </span>
+                            {pendingT2 > 0 ? (
+                              <span className="rounded border border-warning/35 bg-warning/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-warning tnum">
+                                Chờ về T+2: {fmt(pendingT2)} cp
+                              </span>
+                            ) : (
+                              <span className="rounded border border-line bg-canvas px-1.5 py-0.5 font-mono text-[10px] text-secondary tnum">
+                                Khả dụng: {fmt(sellable)} cp
+                              </span>
+                            )}
+                            {pendingT2 > 0 && sellable > 0 && (
+                              <span className="rounded border border-line bg-canvas px-1.5 py-0.5 font-mono text-[10px] text-secondary tnum">
+                                Khả dụng: {fmt(sellable)} cp
+                              </span>
+                            )}
+                            {lockedSell > 0 && (
+                              <span className="rounded border border-line-strong bg-soft px-1.5 py-0.5 font-mono text-[10px] text-secondary tnum">
+                                Chờ bán: {fmt(lockedSell)} cp
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0 font-mono tnum">
+                          <div className="text-[12px] font-semibold text-ink">
+                            {shortVnd(pos.marketValue ?? pos.costBasis)}
+                          </div>
+                          <div
+                            className={`text-[10.5px] font-semibold ${
+                              isWin ? "text-gain" : "text-loss"
+                            }`}
+                          >
+                            {signedPct(pos.pnlPercent)}
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              ) : openOrders.length === 0 ? (
                 <div className="mt-3.5 rounded-lg border border-dashed border-line bg-canvas/40 p-4">
                   <div className="text-xs font-semibold text-ink">
                     Tài khoản hiện không nắm giữ cổ phiếu nào (100% Tiền mặt: {fmtVnd(cashVnd)})
@@ -3111,6 +3248,51 @@ export default function Portfolio() {
                     </Link>
                   </div>
                 </div>
+              ) : null}
+
+              {/* Hiển thị ngay Lệnh đang chờ khớp trên sàn (chưa thành cổ phiếu sở hữu) */}
+              {openOrders.length > 0 && (
+                <div className="mt-2.5 rounded-lg border border-warning/35 bg-warning/[0.06] p-2.5 text-xs">
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <span className="font-semibold text-ink">
+                      Lệnh đang chờ khớp trên sàn ({openOrders.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setLedgerTab("orders")}
+                      className="text-[11px] font-medium text-mineral hover:underline"
+                    >
+                      Xem sổ lệnh ↓
+                    </button>
+                  </div>
+                  <div className="space-y-1 max-h-[86px] overflow-y-auto overscroll-contain">
+                    {openOrders.slice(0, 4).map(ord => (
+                      <div
+                        key={ord.id}
+                        className="flex items-center justify-between gap-2 rounded border border-line/70 bg-surface px-2.5 py-1 text-[11.5px] font-mono tnum"
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                              ord.side === "BUY"
+                                ? "bg-mineral/12 text-mineral"
+                                : "bg-loss/12 text-loss"
+                            }`}
+                          >
+                            {ord.side === "BUY" ? "MUA" : "BÁN"}
+                          </span>
+                          <span className="font-bold text-ink">{ord.symbol}</span>
+                          <span className="text-secondary">
+                            {fmt(ord.remainingQuantity || ord.orderQuantity)} cp @ {fmtVnd(ord.price)}
+                          </span>
+                        </div>
+                        <span className="text-[10.5px] font-sans font-medium text-warning shrink-0">
+                          {ord.lockedCash > 0 ? `Phong tỏa ${shortVnd(ord.lockedCash)}` : "Chờ khớp"}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               )}
             </div>
 
@@ -3118,8 +3300,8 @@ export default function Portfolio() {
               <span>
                 Định giá theo thị giá khớp gần nhất ({summary.stalePrices.length === 0 ? "Realtime" : "Đóng cửa"})
               </span>
-              <span className="shrink-0 font-mono font-semibold text-ink">
-                Sức mua: {fmtVnd(cashVnd)}
+              <span className="shrink-0 font-mono font-semibold text-ink tnum">
+                Sức mua khả dụng: {fmtVnd(buyingPowerVnd)}
               </span>
             </div>
           </Panel>
@@ -3367,12 +3549,39 @@ export default function Portfolio() {
           {/* TAB 1: Open Positions */}
           {ledgerTab === "positions" && (
             <div className="max-h-[460px] overflow-auto bg-surface overscroll-contain">
+              {openOrders.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-warning/[0.06] px-5 py-2 text-xs">
+                  <span className="text-ink">
+                    Đang có <strong className="font-mono tnum">{openOrders.length}</strong> lệnh chờ khớp trên sổ lệnh LIVE
+                    {lockedCashVnd > 0 ? (
+                      <>
+                        {" "}
+                        · Tiền phong tỏa <strong className="font-mono tnum text-warning">{fmtVnd(lockedCashVnd)}</strong>
+                      </>
+                    ) : null}
+                    . Lệnh chỉ chuyển thành vị thế nắm giữ sau khi khớp đối ứng; cổ phiếu vừa khớp sẽ hiển thị ngay với nhãn <strong className="text-warning">Chờ về T+2</strong>.
+                  </span>
+                  <div className="flex items-center gap-3 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setLedgerTab("orders")}
+                      className="font-medium text-mineral hover:underline"
+                    >
+                      Xem lệnh chờ khớp →
+                    </button>
+                    <Link to="/trade" className="font-medium text-ink hover:underline">
+                      Sửa / Hủy tại Khớp lệnh →
+                    </Link>
+                  </div>
+                </div>
+              )}
               {filteredPositions.length > 0 ? (
-                <table className="w-full min-w-[860px] text-[13px]">
+                <table className="w-full min-w-[940px] text-[13px]">
                   <thead className="sticky top-0 z-10 bg-surface">
-                    <tr className="border-b border-line bg-canvas/50 text-[10.5px] font-semibold tracking-wider text-muted uppercase">
+                    <tr className="border-b border-line bg-canvas/50 text-[10.5px] font-semibold tracking-wider text-muted uppercase whitespace-nowrap">
                       <th className="py-2.5 pl-5 text-left">Mã CP &amp; Ngành</th>
-                      <th className="px-3 py-2.5 text-right">Khối lượng</th>
+                      <th className="px-3 py-2.5 text-right">Tổng KL</th>
+                      <th className="px-3 py-2.5 text-right">Khả dụng / Chờ T+2</th>
                       <th className="px-3 py-2.5 text-right">Giá vốn TB</th>
                       <th className="px-3 py-2.5 text-right">Thị giá</th>
                       <th className="px-3 py-2.5 text-right">Giá trị thị trường</th>
@@ -3387,6 +3596,10 @@ export default function Portfolio() {
                         pos.costBasis !== null && pos.quantity > 0 ? pos.costBasis / pos.quantity : pos.avgPrice
                       const isPosWin = (pos.pnl ?? 0) >= 0
                       const secLabel = formatSectorName(resolveSectorCode(pos.symbol, pos.sector))
+                      const sellableQty = pos.sellableQuantity ?? pos.quantity
+                      const pendingT2Qty = pos.pendingT2Quantity ?? 0
+                      const lockedSellQty = pos.lockedQuantity ?? 0
+                      const canSell = sellableQty >= 100
                       return (
                         <tr key={pos.symbol} className="hover:bg-soft/45 whitespace-nowrap">
                           <td className="py-3 pl-5">
@@ -3397,7 +3610,29 @@ export default function Portfolio() {
                               </span>
                             </div>
                           </td>
-                          <td className="tnum px-3 py-3 text-right font-mono text-ink">{fmt(pos.quantity)} cp</td>
+                          <td className="tnum px-3 py-3 text-right font-mono font-semibold text-ink">
+                            {fmt(pos.quantity)} cp
+                          </td>
+                          <td className="tnum px-3 py-3 text-right font-mono text-xs">
+                            <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                              <span className={sellableQty > 0 ? "text-ink font-medium" : "text-muted"}>
+                                {fmt(sellableQty)} KD
+                              </span>
+                              {pendingT2Qty > 0 && (
+                                <span
+                                  title="Cổ phiếu vừa mua đang trong chu kỳ thanh toán bù trừ VSDC T+2, chưa thể đặt bán"
+                                  className="rounded border border-warning/35 bg-warning/10 px-1.5 py-0.5 text-[10.5px] font-semibold text-warning"
+                                >
+                                  Chờ T+2: {fmt(pendingT2Qty)}
+                                </span>
+                              )}
+                              {lockedSellQty > 0 && (
+                                <span className="rounded border border-line-strong bg-soft px-1.5 py-0.5 text-[10.5px] text-secondary">
+                                  Chờ bán: {fmt(lockedSellQty)}
+                                </span>
+                              )}
+                            </div>
+                          </td>
                           <td className="tnum px-3 py-3 text-right font-mono text-secondary">{fmtVnd(entryPrice)}</td>
                           <td className="tnum px-3 py-3 text-right font-mono text-ink">{fmtVnd(pos.currentPrice)}</td>
                           <td className="tnum px-3 py-3 text-right font-mono text-ink">{fmtVnd(pos.marketValue)}</td>
@@ -3429,6 +3664,14 @@ export default function Portfolio() {
                               </button>
                               <button
                                 type="button"
+                                disabled={!canSell}
+                                title={
+                                  !canSell
+                                    ? pendingT2Qty > 0
+                                      ? `Chưa thể bán: ${fmt(pendingT2Qty)} cp đang chờ về VSDC T+2`
+                                      : "Không còn số dư cổ phiếu khả dụng để bán"
+                                    : `Đặt lệnh bán ${pos.symbol} (tối đa ${fmt(sellableQty)} cp khả dụng)`
+                                }
                                 onClick={() =>
                                   setOrderModalState({
                                     open: true,
@@ -3437,9 +3680,13 @@ export default function Portfolio() {
                                     price: pos.currentPrice ?? entryPrice,
                                   })
                                 }
-                                className="rounded border border-loss/35 bg-loss/10 px-2.5 py-1 text-xs font-medium text-loss hover:bg-loss/20"
+                                className={`rounded border px-2.5 py-1 text-xs font-medium transition-colors ${
+                                  canSell
+                                    ? "border-loss/35 bg-loss/10 text-loss hover:bg-loss/20"
+                                    : "border-line bg-soft text-muted cursor-not-allowed opacity-65"
+                                }`}
                               >
-                                Bán
+                                {canSell ? "Bán" : pendingT2Qty > 0 ? "Chờ T+2" : "Đang khóa"}
                               </button>
                             </div>
                           </td>
@@ -3452,7 +3699,7 @@ export default function Portfolio() {
                 <div className="flex flex-col items-center justify-between gap-4 p-6 text-center sm:flex-row sm:text-left">
                   <div>
                     <div className="text-sm font-semibold text-ink">
-                      Danh mục hiện không có vị thế cổ phiếu đang mở (Số dư tiền mặt: {fmtVnd(cashVnd)})
+                      Danh mục hiện chưa có vị thế cổ phiếu khớp (Sức mua khả dụng: {fmtVnd(buyingPowerVnd)})
                     </div>
                     <p className="mt-0.5 text-xs text-secondary">
                       {closedTrades.length > 0 ? (
@@ -3705,7 +3952,7 @@ export default function Portfolio() {
           initialPrice={orderModalState.price}
           personalSymbols={personalSymbols}
           positions={snapshot.positions}
-          cashVnd={cashVnd}
+          cashVnd={buyingPowerVnd}
           onClose={() => setOrderModalState(prev => ({ ...prev, open: false }))}
           onOrderSuccess={async () => {
             await snapshotResource.reload()

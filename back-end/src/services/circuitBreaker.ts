@@ -68,6 +68,11 @@ export class CircuitBreaker {
     this.failures = 0;
     if (this.state === 'HALF_OPEN') {
       this.successes++;
+      if (this.successes >= this.options.halfOpenMaxAttempts) {
+        this.state = 'CLOSED';
+        this.successes = 0;
+        console.log('[CircuitBreaker] State: HALF_OPEN → CLOSED (recovered)');
+      }
     }
   }
 

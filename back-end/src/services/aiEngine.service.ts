@@ -5,6 +5,7 @@ import { CircuitBreaker } from './circuitBreaker';
 class AIEngineService {
   private client: AxiosInstance;
   private circuitBreaker: CircuitBreaker;
+  private historyBreaker: CircuitBreaker;
 
   constructor() {
     this.client = axios.create({
@@ -17,8 +18,16 @@ class AIEngineService {
     });
 
     this.circuitBreaker = new CircuitBreaker({
-      failureThreshold: 2,
-      recoveryTimeoutMs: 60_000,
+      failureThreshold: 4,
+      recoveryTimeoutMs: 20_000,
+      halfOpenMaxAttempts: 1,
+    });
+
+    // Isolate historical/chart/analytical calls so a slow OHLCV or fundamentals fetch
+    // never trips the real-time market quote/orderbook/snapshot circuit breaker.
+    this.historyBreaker = new CircuitBreaker({
+      failureThreshold: 5,
+      recoveryTimeoutMs: 12_000,
       halfOpenMaxAttempts: 1,
     });
   }
@@ -84,8 +93,11 @@ class AIEngineService {
   }
 
   async getOHLCV(symbol: string, params: { interval?: string; start?: string; end?: string; limit?: number }) {
-    return this.circuitBreaker.execute(async () => {
-      const { data } = await this.client.get(`/api/stock/${symbol}/ohlcv`, { params });
+    return this.historyBreaker.execute(async () => {
+      const { data } = await this.client.get(`/api/stock/${symbol}/ohlcv`, {
+        params,
+        timeout: 2_500,
+      });
       return data;
     });
   }

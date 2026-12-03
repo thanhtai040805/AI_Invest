@@ -4,7 +4,12 @@ import { useMemo, useRef, useState } from "react"
 import { Panel, PercentChange } from "@/components/ui"
 import { Link } from "@/lib/router"
 import { SECTOR_COLOR_PALETTE, formatSectorName } from "@/lib/sector-weights"
-import { computeSectorStrengthSeries, type RelativeStrengthFormula } from "@/lib/sector-strength"
+import {
+  computeSectorRsAxisBounds,
+  computeSectorStrengthSeries,
+  resolveDefaultSelectedSectors,
+  type RelativeStrengthFormula,
+} from "@/lib/sector-strength"
 import { formatVnDateIso, computeTradingSession, resolveLiveSessionDate } from "@/lib/trading-session"
 import { useRealtimeMarket } from "@/lib/use-realtime"
 
@@ -79,6 +84,7 @@ export function SectorStrengthChart({
   const setTimeframe = onTimeframeChange ?? setInternalTimeframe
   const isControlledTimeframe = controlledTimeframe !== undefined
   const [selectedSectorsState, setSelectedSectorsState] = useState<string[] | null>(null)
+  const [clampOutliers, setClampOutliers] = useState<boolean>(true)
   const [hoveredSector, setHoveredSector] = useState<string | null>(null)
   const [hoveredDateIdx, setHoveredDateIdx] = useState<number | null>(null)
   const [popupPos, setPopupPos] = useState<{ x: number; y: number }>({ x: 24, y: 24 })
@@ -101,15 +107,6 @@ export function SectorStrengthChart({
     const list = Array.isArray(data?.sectors) ? data!.sectors! : []
     return list.filter((s) => s.sector && s.sector !== "OTHER_INDUSTRIALS" && s.count > 0)
   }, [data])
-
-  const allSectorCodes = useMemo(() => rawSectors.map((s) => s.sector), [rawSectors])
-  const selectedSectors = selectedSectorsState ?? allSectorCodes
-  const setSelectedSectors = (next: string[] | ((prev: string[]) => string[])) => {
-    setSelectedSectorsState((prev) => {
-      const base = prev ?? allSectorCodes
-      return typeof next === "function" ? next(base) : next
-    })
-  }
 
   const windowSize = TIMEFRAMES[timeframe] ?? 20
   const liveHeatmapTs = liveHeatmap?.lastUpdate ?? liveHeatmap?.asOf ?? null
@@ -180,6 +177,18 @@ export function SectorStrengthChart({
     return withCov.reduce((acc, s) => acc + (s.capCoverage ?? 0), 0) / withCov.length
   }, [computed.series])
 
+  const defaultFocusSectors = useMemo(
+    () => resolveDefaultSelectedSectors(computed.series, 5, 3),
+    [computed.series],
+  )
+  const selectedSectors = selectedSectorsState ?? defaultFocusSectors
+  const setSelectedSectors = (next: string[] | ((prev: string[]) => string[])) => {
+    setSelectedSectorsState((prev) => {
+      const base = prev ?? defaultFocusSectors
+      return typeof next === "function" ? next(base) : next
+    })
+  }
+
   const visibleSeries = useMemo(
     () => computed.series.filter((s) => selectedSectors.includes(s.sector)),
     [computed.series, selectedSectors],
@@ -187,7 +196,12 @@ export function SectorStrengthChart({
 
   const allSelected = rawSectors.length > 0 && selectedSectors.length === rawSectors.length
   const noneSelected = selectedSectors.length === 0
+  const isDefaultFocus =
+    selectedSectorsState === null ||
+    (selectedSectors.length === defaultFocusSectors.length &&
+      defaultFocusSectors.every((c) => selectedSectors.includes(c)))
 
+  const selectFocus = () => setSelectedSectorsState(null)
   const selectAll = () => setSelectedSectors(rawSectors.map((s) => s.sector))
   const clearAll = () => setSelectedSectors([])
   const toggleSector = (sectorCode: string) => {
@@ -206,21 +220,14 @@ export function SectorStrengthChart({
   const PLOT_W = SVG_W - PAD_L - PAD_R
   const PLOT_H = SVG_H - PAD_T - PAD_B
 
-  const { minVal, maxVal, gridLevels } = useMemo(() => {
-    const vals = visibleSeries.flatMap((s) => s.rsSeries)
-    vals.push(0) // include VN-Index baseline 0%
-    if (vals.length <= 1) return { minVal: -10, maxVal: 10, gridLevels: [-8, -4, 0, 4, 8] }
-    const lo = Math.min(...vals)
-    const hi = Math.max(...vals)
-    const pad = Math.max((hi - lo) * 0.1, 1.5)
-    const minV = lo - pad
-    const maxV = hi + pad
-    const step = (maxV - minV) / 4
-    const levels = [minV + step * 3.5, minV + step * 2.5, minV + step * 1.5, minV + step * 0.5].map((v) =>
-      Number(v.toFixed(1)),
-    )
-    return { minVal: minV, maxVal: maxV, gridLevels: levels }
-  }, [visibleSeries])
+  const { minVal, maxVal, gridLevels, clampedOutliers } = useMemo(
+    () => computeSectorRsAxisBounds(visibleSeries, clampOutliers),
+    [visibleSeries, clampOutliers],
+  )
+  const clampedSet = useMemo(
+    () => new Set(clampedOutliers.map((o) => o.sector)),
+    [clampedOutliers],
+  )
 
   const xAt = (idx: number, len: number) => {
     if (len <= 1) return PAD_L
@@ -229,7 +236,8 @@ export function SectorStrengthChart({
 
   const yAt = (val: number) => {
     const range = maxVal - minVal || 1
-    return PAD_T + PLOT_H - ((val - minVal) / range) * PLOT_H
+    const clamped = Math.max(minVal, Math.min(maxVal, val))
+    return PAD_T + PLOT_H - ((clamped - minVal) / range) * PLOT_H
   }
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -300,8 +308,18 @@ export function SectorStrengthChart({
           <div className="inline-flex rounded-[6px] border border-line overflow-hidden text-[12px] font-medium">
             <button
               type="button"
+              onClick={selectFocus}
+              title="Hiển thị Top 5 nhóm dẫn dắt và Top 3 nhóm suy yếu để biểu đồ rõ nét"
+              className={`h-7 px-2.5 transition-colors whitespace-nowrap ${
+                isDefaultFocus && !allSelected ? "bg-ink text-paper" : "bg-surface text-secondary hover:bg-soft"
+              }`}
+            >
+              Top 5 &amp; Đáy 3
+            </button>
+            <button
+              type="button"
               onClick={selectAll}
-              className={`h-7 px-2.5 transition-colors ${
+              className={`h-7 px-2.5 border-l border-line transition-colors whitespace-nowrap ${
                 allSelected ? "bg-ink text-paper" : "bg-surface text-secondary hover:bg-soft"
               }`}
             >
@@ -310,7 +328,7 @@ export function SectorStrengthChart({
             <button
               type="button"
               onClick={clearAll}
-              className={`h-7 px-2.5 border-l border-line transition-colors ${
+              className={`h-7 px-2.5 border-l border-line transition-colors whitespace-nowrap ${
                 noneSelected ? "bg-ink text-paper" : "bg-surface text-secondary hover:bg-soft"
               }`}
             >
@@ -318,11 +336,29 @@ export function SectorStrengthChart({
             </button>
           </div>
           <span className="text-[12px] text-secondary">
-            Đang hiển thị <strong className="font-mono text-ink">{selectedSectors.length}</strong>/{rawSectors.length || 17} ngành
+            Đang hiển thị <strong className="font-mono text-ink">{selectedSectors.length}</strong>/{rawSectors.length || 22} ngành
             {computed.dates[computed.dates.length - 1]
               ? ` · Cập nhật ${formatDateVi(computed.dates[computed.dates.length - 1])}`
               : ""}
           </span>
+          {(clampedOutliers.length > 0 || !clampOutliers) && visibleSeries.length >= 4 && (
+            <button
+              type="button"
+              onClick={() => setClampOutliers((v) => !v)}
+              title={
+                clampOutliers
+                  ? "Một số ngành biến động đột biến đang được kẹp biên để giữ độ chi tiết cho nhóm ngành chính. Bấm để mở toàn bộ trục Y."
+                  : "Đang mở toàn bộ biên độ trục Y. Bấm để quay về trục Y tối ưu cho đa số ngành."
+              }
+              className="inline-flex items-center gap-1.5 rounded-[5px] border border-line-strong bg-soft/85 px-2 py-0.5 text-[11px] font-medium text-ink hover:bg-raised transition-colors whitespace-nowrap"
+            >
+              <span>
+                {clampOutliers
+                  ? `Kẹp biên ${clampedOutliers.map((o) => `${o.label} (${o.latestRs >= 0 ? "+" : ""}${o.latestRs.toFixed(1)}%)`).join(", ")} · Mở toàn trục`
+                  : "Đang mở toàn trục Y · Thu gọn trục chuẩn"}
+              </span>
+            </button>
+          )}
           {isDegradedEqualWeight && (
             <span
               title={`Độ phủ vốn hóa bình quân: ${Math.round(avgCapCoverage * 100)}% (cần ≥ 95% để dùng trọng số vốn hóa). Hệ thống đang dùng trung bình đều để tránh 1 mã chi phối cả ngành.`}
@@ -366,13 +402,13 @@ export function SectorStrengthChart({
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-[310px_minmax(0,1fr)] gap-4 items-stretch">
-          {/* Left Ranked List (Top 1 -> Top 17) — fixed width with zero horizontal clipping */}
-          <div className="lg:border-r border-line lg:pr-3 flex flex-col justify-between">
-            <div className="flex items-center justify-between px-2 pb-1.5 mb-1 border-b border-line text-[10px] font-semibold uppercase tracking-wider text-muted">
+          {/* Left Ranked List (22 themes) — locked to chart height with smooth vertical scroll */}
+          <div className="lg:border-r border-line lg:pr-3 flex flex-col max-h-[280px] lg:max-h-none lg:h-[440px]">
+            <div className="flex items-center justify-between px-2 pb-1.5 mb-1 border-b border-line text-[10px] font-semibold uppercase tracking-wider text-muted shrink-0">
               <span>Hạng · Nhóm ngành</span>
               <span className="text-right">RS ({timeframe})</span>
             </div>
-            <div className="divide-y divide-line/50">
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain pr-1 divide-y divide-line/50">
               {computed.series.map((item) => {
                 const isSelected = selectedSectors.includes(item.sector)
                 const isHovered = hoveredSector === item.sector
@@ -482,6 +518,7 @@ export function SectorStrengthChart({
               {visibleSeries.map((s) => {
                 const isHighlighted = hoveredSector === s.sector
                 const dimmed = hoveredSector !== null && !isHighlighted
+                const isOutlierClamped = clampedSet.has(s.sector)
                 const points = s.rsSeries
                   .map((val, idx) => `${xAt(idx, s.rsSeries.length).toFixed(1)},${yAt(val).toFixed(1)}`)
                   .join(" ")
@@ -491,8 +528,9 @@ export function SectorStrengthChart({
                       points={points}
                       fill="none"
                       stroke={s.color}
-                      strokeWidth={isHighlighted ? "2.6" : "1.5"}
+                      strokeWidth={isHighlighted ? "2.6" : "1.6"}
                       strokeOpacity={dimmed ? 0.18 : 0.92}
+                      strokeDasharray={isOutlierClamped ? "4 3" : undefined}
                       strokeLinejoin="round"
                       strokeLinecap="round"
                       vectorEffect="non-scaling-stroke"
