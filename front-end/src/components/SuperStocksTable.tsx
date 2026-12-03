@@ -1315,7 +1315,7 @@ export function SuperStocksTable({
                     />
                   </th>
                   <th className="px-3 py-2.5 text-center font-semibold border-b border-line">Trạng thái 20P / Giá</th>
-                  <th className="px-5 py-2.5 text-right font-semibold border-b border-line">KL khớp dự kiến</th>
+                  <th className="pl-2.5 pr-4 py-2.5 text-right font-semibold border-b border-line">KL khớp dự kiến</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
@@ -1325,7 +1325,7 @@ export function SuperStocksTable({
                   const isTight = row.atr5_to_atr20 != null && row.atr5_to_atr20 <= 0.85
                   return (
                     <tr key={row.code} className="hover:bg-soft/45 transition-colors">
-                      <td className="px-5 py-2.5">
+                      <td className="pl-4 pr-3 py-2.5 whitespace-nowrap">
                         <div className="flex items-center gap-2.5">
                           <span
                             className={`inline-flex h-5 min-w-[24px] items-center justify-center rounded-[4px] px-1 font-mono text-[10.5px] font-semibold tnum ${
@@ -1359,7 +1359,7 @@ export function SuperStocksTable({
                                 {row.changePct.toFixed(2)}%
                               </span>
                             </div>
-                            <span className="text-[11px] text-muted truncate max-w-[165px]">
+                            <span className="text-[11px] text-muted truncate max-w-[155px]">
                               {formatSectorName(row.sector)}
                             </span>
                           </Link>
@@ -1368,7 +1368,7 @@ export function SuperStocksTable({
                       <td className="px-3 py-2.5">
                         <QuietLeaderScoreCell value={row.trading_score} />
                       </td>
-                      <td className="px-3 py-2.5 text-right font-mono text-[12px] tnum">
+                      <td className="px-3 py-2.5 text-right font-mono text-[12px] tnum whitespace-nowrap">
                         {row.pos_60d != null ? (
                           <span className={row.pos_60d >= 80 ? "text-mineral font-semibold" : "text-ink"}>
                             {row.pos_60d.toFixed(1)}%
@@ -1378,12 +1378,16 @@ export function SuperStocksTable({
                         )}
                       </td>
                       <td className="px-3 py-2.5">
-                        <BuyforceCell
-                          value={Math.round(row.buyforce_20d ?? row.avg_buyforce)}
-                          method="ohlc_bvc_mfi_estimate"
-                        />
+                        {row.buyforce_20d != null ? (
+                          <BuyforceCell
+                            value={Math.round(row.buyforce_20d)}
+                            method="ohlc_bvc_mfi_estimate"
+                          />
+                        ) : (
+                          <span className="font-mono text-[11.5px] text-muted">—</span>
+                        )}
                       </td>
-                      <td className="px-3 py-2.5 text-right font-mono text-[12px] tnum">
+                      <td className="px-3 py-2.5 text-right font-mono text-[12px] tnum whitespace-nowrap">
                         {row.atr5_to_atr20 != null ? (
                           <span className={isTight ? "text-teal font-semibold" : "text-secondary"}>
                             {row.atr5_to_atr20.toFixed(2)}x
@@ -1392,17 +1396,17 @@ export function SuperStocksTable({
                           <span className="text-muted">—</span>
                         )}
                       </td>
-                      <td className="px-3 py-2.5 text-right font-mono text-[12px] text-secondary tnum">
+                      <td className="px-3 py-2.5 text-right font-mono text-[12px] text-secondary tnum whitespace-nowrap">
                         {row.atr_20 != null ? `${row.atr_20.toFixed(2)}%` : "—"}
                       </td>
-                      <td className="px-3 py-2.5 text-center">
+                      <td className="px-3 py-2.5 text-center whitespace-nowrap">
                         <TradingStatusBadge
                           top5Signal={Boolean(row.trading_top5_signal)}
                           marketRegimeUp={marketRegimeUp}
                           close={row.close}
                         />
                       </td>
-                      <td className="px-5 py-2.5 text-right">
+                      <td className="pl-2.5 pr-4 py-2.5 text-right whitespace-nowrap">
                         <ExpectedVolCell
                           vol={row.predict_vol}
                           trendUp={row.trend_up}
