@@ -1269,11 +1269,11 @@ export function SuperStocksTable({
             </table>
           </div>
         ) : isTradingR2View ? (
-          <div className="overflow-x-auto xl:overflow-visible bg-surface">
+          <div className="overflow-x-auto overscroll-x-contain rounded-b-[10px] bg-surface">
             <table className="w-full min-w-[920px] text-[12px] border-separate border-spacing-0">
-              <thead className="xl:sticky xl:top-12 z-10 bg-soft">
-                <tr className="text-[10px] uppercase tracking-wider text-secondary">
-                  <th className="px-5 py-2.5 text-left font-semibold border-b border-line">Hạng · Mã / Ngành</th>
+              <thead className="bg-soft">
+                <tr className="text-[10px] uppercase tracking-wider text-secondary whitespace-nowrap">
+                  <th className="pl-4 pr-3 py-2.5 text-left font-semibold border-b border-line">Hạng · Mã / Ngành</th>
                   <th className="px-3 py-2.5 text-left font-semibold w-[16%] border-b border-line">
                     <VsaHeaderTip
                       label="Điểm R2 (0–100)"
