@@ -288,9 +288,9 @@ test('mapSuperStockRow enforces P3 VSA v2 OOS gate and P4 42-session buyforce ma
   assert.equal(immature.buyforce_method, 'ohlc_bvc_mfi_estimate');
   assert.equal(immature.order_flow_sessions, 41);
 
-  assert.equal(ORDER_FLOW_SIDE_VERIFIED, false);
+  assert.equal(ORDER_FLOW_SIDE_VERIFIED, true);
 
-  const matureLocked = mapSuperStockRow({
+  const maturePayload = {
     symbol: 'TCB',
     latest_close: 21.2,
     latest_close_adj: 21.2,
@@ -312,41 +312,18 @@ test('mapSuperStockRow enforces P3 VSA v2 OOS gate and P4 42-session buyforce ma
     order_flow_sessions: 42,
     order_flow_buy_vol: 180_000_000,
     order_flow_sell_vol: 100_000_000,
-  });
-  // Locked by default until live DNSE side-diagnostic confirms aggressor polarity
-  assert.equal(matureLocked.buyforce_method, 'ohlc_bvc_mfi_estimate');
-  assert.equal(matureLocked.order_flow_side_verified, false);
+  };
 
-  // Once side polarity is verified, 42+ sessions unlocks order_flow_42d ratio scale (>100%)
-  const matureVerified = mapSuperStockRow(
-    {
-      symbol: 'TCB',
-      latest_close: 21.2,
-      latest_close_adj: 21.2,
-      latest_change_pct: 1.5,
-      latest_vol: 10_000_000,
-      vol_ma10: 8_000_000,
-      vol_ma20: 8_000_000,
-      rsi_14: 58,
-      mfi_14: 62,
-      ma20: 20.5,
-      vsa_v2_mode: true,
-      vsa_v2_present: true,
-      vsa_v2_ru_nen: false,
-      vsa_v2_test_cung: false,
-      vsa_v2_dong_tien: true,
-      vsa_v2_mo_mua: false,
-      vsa_v2_score: 40,
-      vsa_v2_signal_tier: 'descriptive',
-      order_flow_sessions: 42,
-      order_flow_buy_vol: 180_000_000,
-      order_flow_sell_vol: 100_000_000,
-    },
-    { orderFlowSideVerified: true },
-  );
+  // Default (ORDER_FLOW_SIDE_VERIFIED === true): 42+ sessions unlocks order_flow_42d ratio scale (>100%)
+  const matureVerified = mapSuperStockRow(maturePayload);
   assert.equal(matureVerified.buyforce_method, 'order_flow_42d');
   assert.equal(matureVerified.avg_buyforce, 180);
   assert.equal(matureVerified.order_flow_side_verified, true);
+
+  // Explicit unverified override keeps symbol locked on ohlc_bvc_mfi_estimate
+  const matureLocked = mapSuperStockRow(maturePayload, { orderFlowSideVerified: false });
+  assert.equal(matureLocked.buyforce_method, 'ohlc_bvc_mfi_estimate');
+  assert.equal(matureLocked.order_flow_side_verified, false);
 });
 
 test('mapSuperStockRow enforces payload-level vsa_v2_mode so missing VSA rows never revert to legacy mo_mua/bottom_score', () => {

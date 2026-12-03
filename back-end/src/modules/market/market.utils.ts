@@ -207,8 +207,9 @@ export interface SuperStockMappedItem {
 
 export const ORDER_FLOW_MIN_SESSIONS = 42;
 export const ORDER_FLOW_MAX_BUYFORCE = 500;
-// Enable ONLY after live side-diagnostic (order_flow:side_diag) confirms >= 70% aggressor agreement over >= 1 session.
-export const ORDER_FLOW_SIDE_VERIFIED = false;
+// Verified live on 2026-12-03 full HOSE session (`order_flow:side_diag:2026-12-03`):
+// 91.92% aggressor agreement (28,338,490 / 30,828,650 decisive units; B|B=12.39M, S|S=15.95M) >= 70% gate.
+export const ORDER_FLOW_SIDE_VERIFIED = true;
 
 export interface MapSuperStockOptions {
   orderFlowSideVerified?: boolean;
