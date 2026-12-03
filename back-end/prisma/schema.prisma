@@ -459,22 +459,30 @@ model theme_index_daily {
 }
 
 model vsa_signals_daily {
-  symbol         String
-  date           DateTime @db.Date
-  ru_nen         Boolean  @default(false)
-  test_cung      Boolean  @default(false)
-  dong_tien      Boolean  @default(false)
-  mo_mua         Boolean  @default(false)
-  vsa_score      Float    @default(0)
-  signal_tier    String   @default("descriptive")
-  is_liquid      Boolean  @default(false)
-  buyforce_ohlc  Float?
-  vol_ratio_ma20 Float?
-  close_adj      Float?
-  close_unadj    Float?
-  ma20           Float?
-  ma50           Float?
-  updated_at     DateTime @default(now()) @db.Timestamptz(6)
+  symbol              String
+  date                DateTime @db.Date
+  ru_nen              Boolean  @default(false)
+  test_cung           Boolean  @default(false)
+  dong_tien           Boolean  @default(false)
+  mo_mua              Boolean  @default(false)
+  vsa_score           Float    @default(0)
+  signal_tier         String   @default("descriptive")
+  is_liquid           Boolean  @default(false)
+  buyforce_ohlc       Float?
+  vol_ratio_ma20      Float?
+  close_adj           Float?
+  close_unadj         Float?
+  ma20                Float?
+  ma50                Float?
+  quiet_leader_score  Float?
+  pos_60d             Float?
+  buyforce_20d        Float?
+  atr5_to_atr20       Float?
+  atr_20              Float?
+  ret_5d              Float?
+  vni_above_ma50      Boolean  @default(false)
+  trading_top5_signal Boolean  @default(false)
+  updated_at          DateTime @default(now()) @db.Timestamptz(6)
 
   @@id([symbol, date])
   @@index([date(sort: Desc)], map: "idx_vsa_signals_daily_date")

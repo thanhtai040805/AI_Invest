@@ -782,7 +782,7 @@ async function dbSectorStrength(requestedWeighting: 'cap_25' | 'equal' = 'cap_25
 
 async function dbSuperStocks(filterSymbol?: string) {
   const symKey = filterSymbol ? filterSymbol.trim().toUpperCase() : 'ALL';
-  const basePayload = await cached(`market:super-stocks:v6:${symKey}`, 120, async () => {
+  const basePayload = await cached(`market:super-stocks:v7:${symKey}`, 120, async () => {
     const rows = await prisma.$queryRaw<Array<Record<string, unknown>>>`
       WITH date_range AS (
         SELECT date
@@ -821,7 +821,7 @@ async function dbSuperStocks(filterSymbol?: string) {
                COALESCE(d.volume_total, 0)::float8 AS vol
         FROM market_data_daily d
         CROSS JOIN bounds b
-        JOIN stocks s ON s.symbol = d.ticker AND s.exchange = 'HOSE'
+        JOIN stocks s ON s.symbol = d.ticker AND s.exchange IN ('HOSE', 'HSX')
         WHERE d.date >= b.min_date
           AND d.close_adj > 0
           AND (${filterSymbol ?? null}::text IS NULL OR d.ticker = ${filterSymbol ?? null})
@@ -850,6 +850,7 @@ async function dbSuperStocks(filterSymbol?: string) {
                MAX(vol_ma10_calc) AS vol_ma10,
                MAX(vol_ma10_excl_calc) AS vol_ma10_excl,
                MAX(vol_ma20_calc) AS vol_ma20,
+               AVG(close_unadj * 1000.0 * vol) FILTER (WHERE rn <= 20) AS avg_val_20d,
                MAX(close_pos) FILTER (WHERE rn = 1) AS latest_close_pos,
                SUM(vol * bvc_buy_ratio) FILTER (WHERE rn <= 10) / NULLIF(SUM(vol) FILTER (WHERE rn <= 10), 0) AS active_buy_ratio_10d,
                SUM(vol) FILTER (WHERE rn <= 20 AND c > COALESCE(prev_c, o)) AS up_vol_20d,
@@ -967,7 +968,7 @@ async function dbSuperStocks(filterSymbol?: string) {
              (t.indicators->>'volume_ratio')::float8 AS vol_ratio,
              b.max_date AS as_of
       FROM agg a
-      JOIN stocks s ON s.symbol = a.ticker AND s.exchange = 'HOSE'
+      JOIN stocks s ON s.symbol = a.ticker AND s.exchange IN ('HOSE', 'HSX')
       CROSS JOIN bounds b
       LEFT JOIN LATERAL (
         SELECT indicators
@@ -976,7 +977,11 @@ async function dbSuperStocks(filterSymbol?: string) {
         LIMIT 1
       ) t ON TRUE
       WHERE a.latest_close > 0
-        AND (${filterSymbol ?? null}::text IS NOT NULL OR COALESCE(a.vol_ma10, a.vol_ma20) >= 50000)
+        AND (
+          ${filterSymbol ?? null}::text IS NOT NULL
+          OR COALESCE(a.vol_ma10, a.vol_ma20) >= 50000
+          OR COALESCE(a.avg_val_20d, 0) >= 3000000000
+        )
     `;
 
     let vsaQueryFailed = false;
@@ -990,9 +995,25 @@ async function dbSuperStocks(filterSymbol?: string) {
         mo_mua: boolean;
         vsa_score: number;
         signal_tier: string;
+        quiet_leader_score: number | null;
+        pos_60d: number | null;
+        buyforce_20d: number | null;
+        atr5_to_atr20: number | null;
+        atr_20: number | null;
+        ret_5d: number | null;
+        vni_above_ma50: boolean;
+        trading_top5_signal: boolean;
       }>>`
         SELECT v.symbol, v.date, v.ru_nen, v.test_cung, v.dong_tien, v.mo_mua,
-               v.vsa_score::float8 AS vsa_score, v.signal_tier
+               v.vsa_score::float8 AS vsa_score, v.signal_tier,
+               v.quiet_leader_score::float8 AS quiet_leader_score,
+               v.pos_60d::float8 AS pos_60d,
+               v.buyforce_20d::float8 AS buyforce_20d,
+               v.atr5_to_atr20::float8 AS atr5_to_atr20,
+               v.atr_20::float8 AS atr_20,
+               v.ret_5d::float8 AS ret_5d,
+               v.vni_above_ma50,
+               v.trading_top5_signal
         FROM vsa_signals_daily v
         WHERE v.date = (SELECT MAX(date) FROM vsa_signals_daily)
       `.catch((err) => {
@@ -1049,6 +1070,15 @@ async function dbSuperStocks(filterSymbol?: string) {
         vsa_v2_mo_mua: vsa?.mo_mua ?? false,
         vsa_v2_score: vsa?.vsa_score ?? 0,
         vsa_v2_signal_tier: vsa?.signal_tier ?? 'descriptive',
+        vsa_v2_quiet_leader_score: vsa?.quiet_leader_score ?? null,
+        vsa_v2_pos_60d: vsa?.pos_60d ?? null,
+        vsa_v2_buyforce_20d: vsa?.buyforce_20d ?? null,
+        vsa_v2_atr5_to_atr20: vsa?.atr5_to_atr20 ?? null,
+        vsa_v2_atr_20: vsa?.atr_20 ?? null,
+        vsa_v2_ret_5d: vsa?.ret_5d ?? null,
+        // Fail closed on stale VSA date: never carry T-1 bull regime or Top-5 buy badges onto a newer EOD date
+        vsa_v2_vni_above_ma50: !vsaStale && Boolean(vsa?.vni_above_ma50),
+        vsa_v2_trading_top5_signal: !vsaStale && Boolean(vsa?.trading_top5_signal),
         order_flow_sessions: flow?.sessions ?? 0,
         order_flow_buy_vol: flow?.buy_vol ?? 0,
         order_flow_sell_vol: flow?.sell_vol ?? 0,
@@ -1058,6 +1088,15 @@ async function dbSuperStocks(filterSymbol?: string) {
 
     const anyOrderFlow = items.some((it) => it.buyforce_method === 'order_flow_42d');
     const maxFlowSessions = items.reduce((m, it) => Math.max(m, it.order_flow_sessions), 0);
+    // Unlock Tab Trading R2 only when quiet-leader ETL columns are actually populated (fail closed before backfill)
+    const hasTradingData =
+      hasVsaV2 &&
+      !vsaQueryFailed &&
+      vsaRows.some((r) => r.atr_20 !== null || r.pos_60d !== null || r.quiet_leader_score !== null);
+    const marketRegimeUp =
+      hasTradingData && !vsaStale && vsaRows.every((r) => Boolean(r.vni_above_ma50));
+    const tradingEligibleCount = items.filter((it) => it.trading_score !== null).length;
+    const tradingTop5Count = items.filter((it) => it.trading_top5_signal).length;
 
     return {
       items,
@@ -1067,6 +1106,11 @@ async function dbSuperStocks(filterSymbol?: string) {
       vsaStale,
       vsaError: vsaQueryFailed,
       signalTier: items.some((it) => it.signal_tier === 'validated') ? 'validated' : 'descriptive',
+      tradingModel: hasTradingData ? 'quiet_leader_r2_20d' : 'locked',
+      tradingSignalTier: hasTradingData ? 'validated_oos_20d' : 'locked',
+      marketRegimeUp,
+      tradingEligibleCount,
+      tradingTop5Count,
       buyforceMethod: anyOrderFlow ? 'order_flow_42d' : 'ohlc_bvc_mfi_estimate',
       orderFlowSessions: maxFlowSessions,
       orderFlowRequiredSessions: 42,
