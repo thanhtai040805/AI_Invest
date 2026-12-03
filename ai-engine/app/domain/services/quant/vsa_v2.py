@@ -265,7 +265,8 @@ def compute_quiet_leader_signals(
     ma200 = c.groupby(tickers, sort=False).transform(lambda s: s.rolling(200, min_periods=200).mean())
     stage2 = (c > ma50) & (c > ma200)
 
-    ret_5d = c.groupby(tickers, sort=False).pct_change(5) * 100.0
+    c_lag5 = c.groupby(tickers, sort=False).shift(5)
+    ret_5d = (c / c_lag5.where(c_lag5 > 0) - 1.0) * 100.0
     vol_ma10 = v.groupby(tickers, sort=False).transform(lambda s: s.rolling(10, min_periods=5).mean())
     vol_ratio_10 = v / vol_ma10.replace(0.0, np.nan)
     anti_chase = (ret_5d < QUIET_LEADER_ANTI_CHASE_RET5_MAX) & (vol_ratio_10 < QUIET_LEADER_ANTI_CHASE_VOL_RATIO_MAX)
@@ -324,14 +325,15 @@ def compute_quiet_leader_signals(
 
     vni_above_ma50 = df["date"].map(vni_regime_map).fillna(False).astype(bool)
 
-    # Top-5 rank descending per date (deterministic ticker order tie-break), gated by OOS validation & VNI > MA50
-    rank_desc = raw_r2.where(is_liquid).groupby(df["date"]).rank(ascending=False, method="first")
+    # Rank on the exact 2-decimal stored score so DB score ordering and Top-5 flag never disagree
+    scored_r2 = raw_r2.round(2)
+    rank_desc = scored_r2.where(is_liquid).groupby(df["date"]).rank(ascending=False, method="first")
     allow_top5 = "trading_top5_r2_20d" in validated_trading_signals
     trading_top5_signal = (
-        (rank_desc <= float(QUIET_LEADER_TOP_K)) & vni_above_ma50 & raw_r2.notna() & bool(allow_top5)
+        (rank_desc <= float(QUIET_LEADER_TOP_K)) & vni_above_ma50 & scored_r2.notna() & bool(allow_top5)
     ).fillna(False).astype(bool)
 
-    df["quiet_leader_score"] = raw_r2.round(2)
+    df["quiet_leader_score"] = scored_r2
     df["pos_60d"] = pos_60d.round(2)
     df["buyforce_20d"] = buyforce_20d.round(2)
     df["atr5_to_atr20"] = atr5_to_atr20.round(3)

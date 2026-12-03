@@ -821,7 +821,7 @@ async function dbSuperStocks(filterSymbol?: string) {
                COALESCE(d.volume_total, 0)::float8 AS vol
         FROM market_data_daily d
         CROSS JOIN bounds b
-        JOIN stocks s ON s.symbol = d.ticker AND s.exchange = 'HOSE'
+        JOIN stocks s ON s.symbol = d.ticker AND s.exchange IN ('HOSE', 'HSX')
         WHERE d.date >= b.min_date
           AND d.close_adj > 0
           AND (${filterSymbol ?? null}::text IS NULL OR d.ticker = ${filterSymbol ?? null})
@@ -850,6 +850,7 @@ async function dbSuperStocks(filterSymbol?: string) {
                MAX(vol_ma10_calc) AS vol_ma10,
                MAX(vol_ma10_excl_calc) AS vol_ma10_excl,
                MAX(vol_ma20_calc) AS vol_ma20,
+               AVG(close_unadj * 1000.0 * vol) FILTER (WHERE rn <= 20) AS avg_val_20d,
                MAX(close_pos) FILTER (WHERE rn = 1) AS latest_close_pos,
                SUM(vol * bvc_buy_ratio) FILTER (WHERE rn <= 10) / NULLIF(SUM(vol) FILTER (WHERE rn <= 10), 0) AS active_buy_ratio_10d,
                SUM(vol) FILTER (WHERE rn <= 20 AND c > COALESCE(prev_c, o)) AS up_vol_20d,
@@ -967,7 +968,7 @@ async function dbSuperStocks(filterSymbol?: string) {
              (t.indicators->>'volume_ratio')::float8 AS vol_ratio,
              b.max_date AS as_of
       FROM agg a
-      JOIN stocks s ON s.symbol = a.ticker AND s.exchange = 'HOSE'
+      JOIN stocks s ON s.symbol = a.ticker AND s.exchange IN ('HOSE', 'HSX')
       CROSS JOIN bounds b
       LEFT JOIN LATERAL (
         SELECT indicators
@@ -979,7 +980,7 @@ async function dbSuperStocks(filterSymbol?: string) {
         AND (
           ${filterSymbol ?? null}::text IS NOT NULL
           OR COALESCE(a.vol_ma10, a.vol_ma20) >= 50000
-          OR (a.latest_close * 1000.0 * COALESCE(a.vol_ma20, a.vol_ma10, 0) >= 3000000000)
+          OR COALESCE(a.avg_val_20d, 0) >= 3000000000
         )
     `;
 

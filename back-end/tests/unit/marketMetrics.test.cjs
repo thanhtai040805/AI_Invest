@@ -391,7 +391,8 @@ test('mapSuperStockRow maps OOS-validated R2 Quiet Leader fields and fail-closes
   });
   assert.equal(regimeOff.bottom_score, null);
   assert.equal(regimeOff.mo_mua, false);
-  assert.equal(regimeOff.trading_score, 87.4);
+  // Preserves exact 2-decimal DB precision so Top-5 ordering cannot invert on 0.04 rounding ties
+  assert.equal(regimeOff.trading_score, 87.41);
   assert.equal(regimeOff.pos_60d, 84);
   assert.equal(regimeOff.buyforce_20d, 71.4);
   assert.equal(regimeOff.atr5_to_atr20, 0.88);

@@ -349,7 +349,7 @@ export function mapSuperStockRow(
 
   // OOS-validated Tab Trading R2 Quiet Leader (20d swing) + VN-Index > MA50 fail-closed gate
   const tradingScoreRaw = vsaMode && hasVsaRow ? parseFiniteNumber(row.vsa_v2_quiet_leader_score) : null;
-  const tradingScore = tradingScoreRaw !== null ? Number(tradingScoreRaw.toFixed(1)) : null;
+  const tradingScore = tradingScoreRaw !== null ? Number(tradingScoreRaw.toFixed(2)) : null;
   const pos60dRaw = vsaMode && hasVsaRow ? parseFiniteNumber(row.vsa_v2_pos_60d) : null;
   const buyforce20dRaw = vsaMode && hasVsaRow ? parseFiniteNumber(row.vsa_v2_buyforce_20d) : null;
   const atrRatioRaw = vsaMode && hasVsaRow ? parseFiniteNumber(row.vsa_v2_atr5_to_atr20) : null;

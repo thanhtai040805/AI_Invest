@@ -31,9 +31,9 @@ def sync_vsa_signals(
 ) -> dict[str, Any]:
     """Compute context-aware VSA v2 & OOS-validated Tab Trading R2 Quiet Leader signals into `vsa_signals_daily`."""
     target_date = trade_date or datetime.now(TZ_VN).date()
-    # >= 365 calendar days (~245 trading sessions) guarantees exact MA200 warm-up for all written dates
-    start_date = date(2019, 1, 1) if full_history else (target_date - timedelta(days=max(365, lookback_days)))
     write_cutoff = date(2020, 1, 1) if full_history else (target_date - timedelta(days=max(1, write_days)))
+    # Anchor >= 365 calendar days BEFORE write_cutoff so even large write_days get full MA200 warm-up
+    start_date = date(2019, 1, 1) if full_history else (write_cutoff - timedelta(days=max(365, lookback_days)))
 
     conn = get_db_conn()
     cur = conn.cursor()

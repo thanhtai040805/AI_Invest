@@ -654,16 +654,21 @@ export function SuperStocksTable({
   const isQuietLeaderReady = data?.tradingModel === "quiet_leader_r2_20d"
   const marketRegimeUp = Boolean(data?.marketRegimeUp)
   const isTradingR2View = strategy === "trading" && isQuietLeaderReady
+  const effectiveTradingFilter: "all" | "top5" = marketRegimeUp ? tradingFilter : "all"
 
   const tradingEligibleItems = useMemo(
     () =>
       [...allItems]
         .filter((it) => it.trading_score != null && Number.isFinite(it.trading_score))
         .sort((a, b) => {
+          if (marketRegimeUp) {
+            const sigDiff = Number(Boolean(b.trading_top5_signal)) - Number(Boolean(a.trading_top5_signal))
+            if (sigDiff !== 0) return sigDiff
+          }
           const diff = (b.trading_score ?? -1) - (a.trading_score ?? -1)
           return diff !== 0 ? diff : a.code.localeCompare(b.code)
         }),
-    [allItems],
+    [allItems, marketRegimeUp],
   )
 
   const tradingRankMap = useMemo(() => {
@@ -734,7 +739,7 @@ export function SuperStocksTable({
       return tradingEligibleItems.filter((item) => {
         if (sectorFilter && item.sector !== sectorFilter) return false
         if (q && !item.code.toUpperCase().includes(q) && !item.name.toUpperCase().includes(q)) return false
-        if (tradingFilter === "top5" && marketRegimeUp && !item.trading_top5_signal) return false
+        if (effectiveTradingFilter === "top5" && !item.trading_top5_signal) return false
         return true
       })
     }
@@ -758,7 +763,7 @@ export function SuperStocksTable({
       return [...list].sort((a, b) => (b.bottom_score ?? 0) - (a.bottom_score ?? 0))
     }
     return [...list].sort((a, b) => (b.vsa_score ?? 0) - (a.vsa_score ?? 0))
-  }, [allItems, tradingEligibleItems, isTradingR2View, marketRegimeUp, tradingFilter, sectorFilter, searchQuery, quickFilter, strategy])
+  }, [allItems, tradingEligibleItems, isTradingR2View, effectiveTradingFilter, sectorFilter, searchQuery, quickFilter, strategy])
 
   const totalPages = Math.max(1, Math.ceil(filteredItems.length / pageSize))
   const currentPage = Math.min(page, totalPages)
@@ -912,7 +917,7 @@ export function SuperStocksTable({
                   setPage(1)
                 }}
                 className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[5px] border transition-colors ${
-                  tradingFilter === "all"
+                  effectiveTradingFilter === "all"
                     ? "border-ink bg-ink text-paper font-medium"
                     : "border-line bg-surface text-secondary hover:border-line-strong hover:text-ink"
                 }`}
@@ -920,7 +925,7 @@ export function SuperStocksTable({
                 <span>Đạt cổng Stage 2</span>
                 <span
                   className={`font-mono text-[11px] tnum ${
-                    tradingFilter === "all" ? "text-paper/85" : "text-ink font-semibold"
+                    effectiveTradingFilter === "all" ? "text-paper/85" : "text-ink font-semibold"
                   }`}
                 >
                   {stats.tradingEligibleCount}
@@ -930,11 +935,11 @@ export function SuperStocksTable({
                 <button
                   type="button"
                   onClick={() => {
-                    setTradingFilter(tradingFilter === "top5" ? "all" : "top5")
+                    setTradingFilter(effectiveTradingFilter === "top5" ? "all" : "top5")
                     setPage(1)
                   }}
                   className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[5px] border transition-colors ${
-                    tradingFilter === "top5"
+                    effectiveTradingFilter === "top5"
                       ? "border-mineral bg-mineral text-paper font-medium"
                       : "border-mineral/30 bg-teal/[0.06] text-mineral hover:border-mineral"
                   }`}
@@ -942,7 +947,7 @@ export function SuperStocksTable({
                   <span>Đạt chuẩn OOS 20P</span>
                   <span
                     className={`font-mono text-[11px] tnum font-semibold ${
-                      tradingFilter === "top5" ? "text-paper" : "text-mineral"
+                      effectiveTradingFilter === "top5" ? "text-paper" : "text-mineral"
                     }`}
                   >
                     {stats.tradingTop5Count}
@@ -1030,7 +1035,7 @@ export function SuperStocksTable({
                   className="w-60"
                 />
               )}
-              {(sectorFilter || (!isTradingR2View && quickFilter !== "all") || (isTradingR2View && tradingFilter !== "all") || searchQuery) && (
+              {(sectorFilter || (!isTradingR2View && quickFilter !== "all") || (isTradingR2View && effectiveTradingFilter !== "all") || searchQuery) && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1322,6 +1327,7 @@ export function SuperStocksTable({
                 {pagedItems.map((row) => {
                   const rank = tradingRankMap.get(row.code) ?? null
                   const isTop5 = rank !== null && rank <= 5
+                  const isActiveTop5 = marketRegimeUp && Boolean(row.trading_top5_signal)
                   const isTight = row.atr5_to_atr20 != null && row.atr5_to_atr20 <= 0.85
                   return (
                     <tr key={row.code} className="hover:bg-soft/45 transition-colors">
@@ -1329,9 +1335,9 @@ export function SuperStocksTable({
                         <div className="flex items-center gap-2.5">
                           <span
                             className={`inline-flex h-5 min-w-[24px] items-center justify-center rounded-[4px] px-1 font-mono text-[10.5px] font-semibold tnum ${
-                              isTop5 && marketRegimeUp
+                              isActiveTop5
                                 ? "bg-teal/15 text-mineral border border-mineral/25"
-                                : isTop5
+                                : !marketRegimeUp && isTop5
                                   ? "bg-soft text-ink border border-line-strong"
                                   : "bg-soft/60 text-muted"
                             }`}
@@ -1378,7 +1384,7 @@ export function SuperStocksTable({
                         )}
                       </td>
                       <td className="px-3 py-2.5">
-                        {row.buyforce_20d != null ? (
+                        {row.buyforce_20d != null && Number.isFinite(row.buyforce_20d) ? (
                           <BuyforceCell
                             value={Math.round(row.buyforce_20d)}
                             method="ohlc_bvc_mfi_estimate"
