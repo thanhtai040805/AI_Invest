@@ -481,10 +481,12 @@ function TradingStatusBadge({
   marketRegimeUp: boolean
   close: number
 }) {
-  const formatted = close.toLocaleString("vi-VN", {
-    minimumFractionDigits: 1,
-    maximumFractionDigits: 2,
-  })
+  const formatted = Number.isFinite(close)
+    ? close.toLocaleString("vi-VN", {
+        minimumFractionDigits: 1,
+        maximumFractionDigits: 2,
+      })
+    : "—"
   if (top5Signal && marketRegimeUp) {
     return (
       <span
@@ -733,11 +735,16 @@ export function SuperStocksTable({
     }))
   }, [allItems.length, stats])
 
+  const effectiveSectorFilter = useMemo(() => {
+    if (!sectorFilter) return ""
+    return sectorOptions.some((opt) => opt.value === sectorFilter) ? sectorFilter : ""
+  }, [sectorFilter, sectorOptions])
+
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toUpperCase()
     if (isTradingR2View) {
       return tradingEligibleItems.filter((item) => {
-        if (sectorFilter && item.sector !== sectorFilter) return false
+        if (effectiveSectorFilter && item.sector !== effectiveSectorFilter) return false
         if (q && !item.code.toUpperCase().includes(q) && !item.name.toUpperCase().includes(q)) return false
         if (effectiveTradingFilter === "top5" && !item.trading_top5_signal) return false
         return true
@@ -745,7 +752,7 @@ export function SuperStocksTable({
     }
 
     const list = allItems.filter((item) => {
-      if (sectorFilter && item.sector !== sectorFilter) return false
+      if (effectiveSectorFilter && item.sector !== effectiveSectorFilter) return false
       if (q && !item.code.toUpperCase().includes(q) && !item.name.toUpperCase().includes(q)) return false
       if (quickFilter === "mo_mua" && !item.mo_mua) return false
       if (quickFilter === "tao_lap" && !(item.tao_lap_surge || (item.trend_up && (item.surge_pct_excl ?? item.average) >= 25 && item.tien_ap_dao >= 50 && item.changePct > 0))) return false
@@ -763,7 +770,7 @@ export function SuperStocksTable({
       return [...list].sort((a, b) => (b.bottom_score ?? 0) - (a.bottom_score ?? 0))
     }
     return [...list].sort((a, b) => (b.vsa_score ?? 0) - (a.vsa_score ?? 0))
-  }, [allItems, tradingEligibleItems, isTradingR2View, effectiveTradingFilter, sectorFilter, searchQuery, quickFilter, strategy])
+  }, [allItems, tradingEligibleItems, isTradingR2View, effectiveTradingFilter, effectiveSectorFilter, searchQuery, quickFilter, strategy])
 
   const totalPages = Math.max(1, Math.ceil(filteredItems.length / pageSize))
   const currentPage = Math.min(page, totalPages)
@@ -790,16 +797,26 @@ export function SuperStocksTable({
               <button
                 type="button"
                 onClick={() => {
-                  setQuickFilter(quickFilter === "tao_lap" ? "all" : "tao_lap")
+                  const isFilteringSurge = !isTradingR2View && quickFilter === "tao_lap"
+                  if (isTradingR2View) {
+                    if (onSwitchStrategy) {
+                      onSwitchStrategy("sieu_pham")
+                    } else {
+                      setStrategyTab(STRATEGY_TABS[0])
+                    }
+                    setQuickFilter("tao_lap")
+                  } else {
+                    setQuickFilter(isFilteringSurge ? "all" : "tao_lap")
+                  }
                   setPage(1)
                 }}
                 className={`h-6 px-2 rounded-[4px] border font-mono text-[11px] font-medium transition-colors ${
-                  quickFilter === "tao_lap"
+                  !isTradingR2View && quickFilter === "tao_lap"
                     ? "border-ink bg-ink text-paper"
                     : "border-line bg-surface text-secondary hover:border-line-strong hover:text-ink"
                 }`}
               >
-                {quickFilter === "tao_lap"
+                {!isTradingR2View && quickFilter === "tao_lap"
                   ? `Đang lọc ${allVolumeSurges.length} mã dưới bảng ✓`
                   : `Đưa cả ${allVolumeSurges.length} mã xuống bảng chi tiết ↓`}
               </button>
@@ -978,7 +995,9 @@ export function SuperStocksTable({
                   <span>
                     {marketRegimeUp
                       ? "VN-Index > MA50 · Chế độ Tích cực"
-                      : "VN-Index ≤ MA50 · Chế độ Phòng thủ"}
+                      : data?.vsaStale
+                        ? "Chờ đồng bộ EOD · Chế độ Phòng thủ"
+                        : "VN-Index ≤ MA50 · Chế độ Phòng thủ"}
                   </span>
                   <span className="rounded-[4px] border border-line bg-surface px-1.5 py-0.5 text-[10px] font-medium text-secondary">
                     Mô hình R2 Dẫn dắt Nén nền · Khung 20 phiên
@@ -987,7 +1006,9 @@ export function SuperStocksTable({
                 <p className="text-[11px] leading-relaxed text-secondary">
                   {marketRegimeUp
                     ? "Top-5 cổ phiếu điểm R2 cao nhất đạt cổng kiểm định ngoài mẫu OOS 2026 (khung nắm giữ 20 phiên, vượt trội VN-Index +2.09%, Bonferroni p = 0.0002; alpha tương đối, không phải lướt sóng T+3)."
-                    : "Thị trường chung dưới đường MA50 — tự động khóa nhãn Đạt chuẩn OOS 20P để hạn chế rủi ro bán bù cuối chu kỳ. Danh sách Stage 2 bên dưới chỉ phục vụ theo dõi."}
+                    : data?.vsaStale
+                      ? `Dữ liệu R2 hiện ở ngày ${data.vsaAsOf ?? "—"} (chưa đồng bộ phiên mới nhất) — tự động khóa nhãn Đạt chuẩn OOS 20P cho đến khi ETL cuối ngày hoàn tất.`
+                      : "Thị trường chung dưới đường MA50 — tự động khóa nhãn Đạt chuẩn OOS 20P để hạn chế rủi ro bán bù cuối chu kỳ. Danh sách Stage 2 bên dưới chỉ phục vụ theo dõi."}
                 </p>
               </div>
               <div className="font-mono text-[11px] text-secondary whitespace-nowrap tnum pt-0.5">
@@ -1014,7 +1035,7 @@ export function SuperStocksTable({
                 className="h-8 w-56 rounded-[6px] border border-line bg-surface px-2.5 text-[12px] text-ink outline-none focus:border-mineral"
               />
               <CustomSelect
-                value={sectorFilter}
+                value={effectiveSectorFilter}
                 onChange={(v) => {
                   setSectorFilter(v)
                   setPage(1)
@@ -1035,7 +1056,7 @@ export function SuperStocksTable({
                   className="w-60"
                 />
               )}
-              {(sectorFilter || (!isTradingR2View && quickFilter !== "all") || (isTradingR2View && effectiveTradingFilter !== "all") || searchQuery) && (
+              {(effectiveSectorFilter || (!isTradingR2View && quickFilter !== "all") || (isTradingR2View && effectiveTradingFilter !== "all") || searchQuery) && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1375,7 +1396,7 @@ export function SuperStocksTable({
                         <QuietLeaderScoreCell value={row.trading_score} />
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono text-[12px] tnum whitespace-nowrap">
-                        {row.pos_60d != null ? (
+                        {row.pos_60d != null && Number.isFinite(row.pos_60d) ? (
                           <span className={row.pos_60d >= 80 ? "text-mineral font-semibold" : "text-ink"}>
                             {row.pos_60d.toFixed(1)}%
                           </span>
@@ -1394,7 +1415,7 @@ export function SuperStocksTable({
                         )}
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono text-[12px] tnum whitespace-nowrap">
-                        {row.atr5_to_atr20 != null ? (
+                        {row.atr5_to_atr20 != null && Number.isFinite(row.atr5_to_atr20) ? (
                           <span className={isTight ? "text-teal font-semibold" : "text-secondary"}>
                             {row.atr5_to_atr20.toFixed(2)}x
                           </span>
@@ -1403,7 +1424,7 @@ export function SuperStocksTable({
                         )}
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono text-[12px] text-secondary tnum whitespace-nowrap">
-                        {row.atr_20 != null ? `${row.atr_20.toFixed(2)}%` : "—"}
+                        {row.atr_20 != null && Number.isFinite(row.atr_20) ? `${row.atr_20.toFixed(2)}%` : "—"}
                       </td>
                       <td className="px-3 py-2.5 text-center whitespace-nowrap">
                         <TradingStatusBadge

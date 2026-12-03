@@ -277,7 +277,7 @@ def compute_quiet_leader_signals(
 
     # 20-session Bulk Volume Classification + MFI(14) composite buying pressure (0..100)
     bvc_denom = (h - l + (c - o).abs()).replace(0.0, np.nan)
-    bvc = (((c - l) + (c - o).clip(lower=0.0)) / bvc_denom).fillna(0.5)
+    bvc = (((c - l) + (c - o).clip(lower=0.0)) / bvc_denom).fillna(0.5).clip(0.0, 1.0)
     bvc_vol = bvc * v
     bvc_20d = (
         bvc_vol.groupby(tickers, sort=False).transform(lambda s: s.rolling(20, min_periods=10).sum())
@@ -294,8 +294,8 @@ def compute_quiet_leader_signals(
     buyforce_20d = 0.7 * bvc_20d + 0.3 * mfi_14
 
     prev_c = c.groupby(tickers, sort=False).shift(1)
-    tr = pd.concat([(h - l), (h - prev_c).abs(), (l - prev_c).abs()], axis=1).max(axis=1)
-    tr_pct = tr / prev_c.replace(0.0, np.nan) * 100.0
+    tr = pd.concat([(h - l).clip(lower=0.0), (h - prev_c).abs(), (l - prev_c).abs()], axis=1).max(axis=1)
+    tr_pct = tr / prev_c.where(prev_c > 0) * 100.0
     atr_20 = tr_pct.groupby(tickers, sort=False).transform(lambda s: s.rolling(20, min_periods=15).mean())
     atr_5 = tr_pct.groupby(tickers, sort=False).transform(lambda s: s.rolling(5, min_periods=5).mean())
     atr5_to_atr20 = atr_5 / atr_20.replace(0.0, np.nan)

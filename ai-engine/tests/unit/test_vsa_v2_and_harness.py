@@ -216,3 +216,14 @@ def test_quiet_leader_enforces_stage2_anti_chase_top5_and_vni_regime_gate():
     assert int(unvalidated["trading_top5_signal"].sum()) == 0
     # VSA v2 candle mo_mua remains locked untouched
     assert bool(out["mo_mua_v2"].any()) is False
+
+    # Malformed OHLC guard: inverted high < low and negative close_adj cannot produce negative atr_20 or >100 buyforce_20d
+    bad_df = bars_df[bars_df["ticker"] == "LDR1"].copy()
+    bad_df["ticker"] = "BAD1"
+    bad_df.iloc[-3, bad_df.columns.get_loc("high_adj")] = bad_df.iloc[-3]["low_adj"] * 0.9
+    bad_df.iloc[-2, bad_df.columns.get_loc("close_adj")] = -5.0
+    mixed = pd.concat([bars_df, bad_df], ignore_index=True)
+    mixed_out = compute_quiet_leader_signals(mixed, vni_df=vni_df, validated_trading_signals=VALIDATED_TRADING_OOS_SIGNALS)
+    bad_tail = mixed_out[mixed_out["ticker"] == "BAD1"].iloc[-1]
+    assert bad_tail["buyforce_20d"] <= 100.0 and bad_tail["buyforce_20d"] >= 0.0
+    assert pd.isna(bad_tail["atr_20"]) or bad_tail["atr_20"] >= 0.0

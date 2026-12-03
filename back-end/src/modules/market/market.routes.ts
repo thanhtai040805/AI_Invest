@@ -1076,8 +1076,9 @@ async function dbSuperStocks(filterSymbol?: string) {
         vsa_v2_atr5_to_atr20: vsa?.atr5_to_atr20 ?? null,
         vsa_v2_atr_20: vsa?.atr_20 ?? null,
         vsa_v2_ret_5d: vsa?.ret_5d ?? null,
-        vsa_v2_vni_above_ma50: vsa?.vni_above_ma50 ?? false,
-        vsa_v2_trading_top5_signal: vsa?.trading_top5_signal ?? false,
+        // Fail closed on stale VSA date: never carry T-1 bull regime or Top-5 buy badges onto a newer EOD date
+        vsa_v2_vni_above_ma50: !vsaStale && Boolean(vsa?.vni_above_ma50),
+        vsa_v2_trading_top5_signal: !vsaStale && Boolean(vsa?.trading_top5_signal),
         order_flow_sessions: flow?.sessions ?? 0,
         order_flow_buy_vol: flow?.buy_vol ?? 0,
         order_flow_sell_vol: flow?.sell_vol ?? 0,
@@ -1092,7 +1093,8 @@ async function dbSuperStocks(filterSymbol?: string) {
       hasVsaV2 &&
       !vsaQueryFailed &&
       vsaRows.some((r) => r.atr_20 !== null || r.pos_60d !== null || r.quiet_leader_score !== null);
-    const marketRegimeUp = hasTradingData && vsaRows.some((r) => Boolean(r.vni_above_ma50));
+    const marketRegimeUp =
+      hasTradingData && !vsaStale && vsaRows.every((r) => Boolean(r.vni_above_ma50));
     const tradingEligibleCount = items.filter((it) => it.trading_score !== null).length;
     const tradingTop5Count = items.filter((it) => it.trading_top5_signal).length;
 
