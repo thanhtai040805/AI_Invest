@@ -15,18 +15,18 @@ export interface FloatingDrawingToolbarProps {
 }
 
 const TV_PALETTE = [
-  "#2962FF", // TV Blue
-  "#089981", // TV Bull Teal
-  "#F23645", // TV Bear Coral
-  "#FF9800", // Orange
-  "#AB47BC", // Purple (HOSE Ceiling)
-  "#00BCD4", // Cyan (HOSE Floor)
-  "#EAB308", // Gold (HOSE Ref)
-  "#EC407A", // Pink
-  "#26A69A", // Emerald
-  "#5C6BC0", // Indigo
-  "#787B86", // Slate
-  "#131722", // Charcoal
+  "#3D5D6E", // AIInvest Mineral
+  "#247350", // AIInvest Gain
+  "#AD4846", // AIInvest Loss
+  "#8A6829", // Gold
+  "#7C32A8", // HOSE Ceiling
+  "#0E7490", // HOSE Floor
+  "#8F6414", // HOSE Ref
+  "#C85A32", // Terracotta
+  "#1F8A68", // Emerald
+  "#2B6CB0", // Cobalt
+  "#5D6964", // Muted Slate
+  "#18201D", // Ink
 ]
 
 export const FloatingDrawingToolbar: React.FC<FloatingDrawingToolbarProps> = ({

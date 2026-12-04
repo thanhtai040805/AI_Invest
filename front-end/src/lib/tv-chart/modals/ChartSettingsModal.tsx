@@ -1,6 +1,6 @@
 "use client"
 
-import React, { useEffect, useState } from "react"
+import React, { useState } from "react"
 import { createPortal } from "react-dom"
 import { TvIcon } from "../icons/tv-icons"
 import type { TvChartSettings } from "../types"
@@ -26,12 +26,12 @@ export const DEFAULT_TV_CHART_SETTINGS: TvChartSettings = {
   showBarChangeValues: true,
   showSeriesOHLC: true,
   showIndicatorValues: true,
-  upColor: "#089981",
-  downColor: "#F23645",
-  borderUpColor: "#089981",
-  borderDownColor: "#F23645",
-  wickUpColor: "#089981",
-  wickDownColor: "#F23645",
+  upColor: "#247350",
+  downColor: "#AD4846",
+  borderUpColor: "#247350",
+  borderDownColor: "#AD4846",
+  wickUpColor: "#247350",
+  wickDownColor: "#AD4846",
   rightOffsetBars: 6,
 }
 
@@ -42,15 +42,9 @@ export const ChartSettingsModal: React.FC<ChartSettingsModalProps> = ({
   onUpdateSettings,
   onResetSettings,
 }) => {
-  const [mounted, setMounted] = useState(false)
   const [tab, setTab] = useState<"symbol" | "trading" | "appearance" | "status">("symbol")
-  const isDark = settings.theme === "dark"
 
-  useEffect(() => {
-    setMounted(true)
-  }, [])
-
-  if (!isOpen || !mounted) return null
+  if (!isOpen || typeof document === "undefined") return null
 
   const applyColorPreset = (up: string, down: string) => {
     onUpdateSettings({
@@ -65,53 +59,50 @@ export const ChartSettingsModal: React.FC<ChartSettingsModalProps> = ({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 backdrop-blur-xs p-4"
+      className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/40 backdrop-blur-[2px] p-4"
       onClick={onClose}
     >
       <div
         data-name="chart-settings-dialog"
         onClick={(e) => e.stopPropagation()}
-        className={`w-full max-w-2xl rounded-xl border shadow-2xl overflow-hidden flex flex-col max-h-[86vh] ${
-          isDark
-            ? "bg-[#1E222D] border-[#2A2E39] text-[#D1D4DC]"
-            : "bg-white border-[#E0E3EB] text-[#131722]"
-        }`}
+        className="w-full max-w-2xl rounded-[10px] border border-[var(--color-line-strong)] bg-[var(--color-surface)] text-[var(--color-ink)] shadow-2xl overflow-hidden flex flex-col max-h-[86vh]"
       >
         {/* Header */}
-        <div className="px-5 py-3.5 border-b border-current/10 flex items-center justify-between">
+        <div className="px-5 py-3 border-b border-[var(--color-line)] flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <TvIcon name="header-toolbar-properties" size={20} className="text-[#2962FF]" />
-            <h3 className="font-bold text-sm">Cài đặt biểu đồ (TradingView Properties)</h3>
+            <TvIcon name="header-toolbar-properties" size={18} className="text-[var(--color-mineral)]" />
+            <h3 className="font-semibold text-[14px] tracking-tight">Cài đặt hiển thị biểu đồ</h3>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
+            aria-label="Đóng cài đặt biểu đồ"
+            className="w-7 h-7 rounded-[6px] flex items-center justify-center text-[var(--color-muted)] hover:text-[var(--color-ink)] hover:bg-[var(--color-soft)] transition-colors"
           >
             ✕
           </button>
         </div>
 
         {/* Body */}
-        <div className="grid grid-cols-1 sm:grid-cols-12 min-h-[340px]">
+        <div className="grid grid-cols-1 sm:grid-cols-12 min-h-[320px]">
           {/* Left Tabs */}
-          <div className="sm:col-span-4 border-r border-current/10 p-2.5 flex flex-col gap-1">
+          <div className="sm:col-span-4 border-r border-[var(--color-line)] bg-[var(--color-paper)]/60 p-2.5 flex flex-col gap-1">
             {(
               [
                 { id: "symbol", label: "Mã & Thân nến" },
                 { id: "trading", label: "Giao dịch & Biên độ HOSE" },
-                { id: "appearance", label: "Diện mạo & Lưới" },
-                { id: "status", label: "Dòng trạng thái (Legend)" },
+                { id: "appearance", label: "Lưới & Khung nhìn" },
+                { id: "status", label: "Dòng chú giải (OHLC)" },
               ] as const
             ).map((t) => (
               <button
                 key={t.id}
                 type="button"
                 onClick={() => setTab(t.id)}
-                className={`px-3 py-2 rounded-lg text-xs font-medium text-left transition-colors ${
+                className={`px-3 py-2 rounded-[6px] text-[12.5px] text-left transition-colors ${
                   tab === t.id
-                    ? "bg-[#2962FF]/15 text-[#2962FF] font-bold"
-                    : "hover:bg-black/5 dark:hover:bg-white/5"
+                    ? "bg-[var(--color-ink)] text-[var(--color-paper)] font-semibold"
+                    : "text-[var(--color-ink-2)] hover:text-[var(--color-ink)] hover:bg-[var(--color-soft)] font-medium"
                 }`}
               >
                 {t.label}
@@ -120,52 +111,52 @@ export const ChartSettingsModal: React.FC<ChartSettingsModalProps> = ({
           </div>
 
           {/* Right Content */}
-          <div className="sm:col-span-8 p-4 space-y-4 text-xs">
+          <div className="sm:col-span-8 p-4 space-y-4 text-[12.5px]">
             {tab === "symbol" && (
               <>
                 <div>
-                  <div className="font-bold mb-2">Bộ màu nến tiêu chuẩn</div>
+                  <div className="font-semibold text-[var(--color-ink)] mb-2">Bộ màu nến</div>
                   <div className="grid grid-cols-3 gap-2">
                     <button
                       type="button"
-                      onClick={() => applyColorPreset("#089981", "#F23645")}
-                      className="p-2 rounded-lg border border-current/15 hover:border-[#2962FF] flex flex-col items-center gap-1"
+                      onClick={() => applyColorPreset("#247350", "#AD4846")}
+                      className="p-2.5 rounded-[6px] border border-[var(--color-line)] hover:border-[var(--color-ink)] flex flex-col items-center gap-1.5 transition-colors"
                     >
                       <div className="flex gap-1">
-                        <span className="w-4 h-4 rounded-xs bg-[#089981]" />
-                        <span className="w-4 h-4 rounded-xs bg-[#F23645]" />
+                        <span className="w-4 h-4 rounded-[3px] bg-[#247350]" />
+                        <span className="w-4 h-4 rounded-[3px] bg-[#AD4846]" />
                       </div>
-                      <span className="text-[11px] font-medium">TradingView Chuẩn</span>
+                      <span className="text-[11px] font-medium">AIInvest Chuẩn</span>
                     </button>
 
                     <button
                       type="button"
-                      onClick={() => applyColorPreset("#2E7D32", "#C62828")}
-                      className="p-2 rounded-lg border border-current/15 hover:border-[#2962FF] flex flex-col items-center gap-1"
+                      onClick={() => applyColorPreset("#1F8A68", "#C85A32")}
+                      className="p-2.5 rounded-[6px] border border-[var(--color-line)] hover:border-[var(--color-ink)] flex flex-col items-center gap-1.5 transition-colors"
                     >
                       <div className="flex gap-1">
-                        <span className="w-4 h-4 rounded-xs bg-[#2E7D32]" />
-                        <span className="w-4 h-4 rounded-xs bg-[#C62828]" />
+                        <span className="w-4 h-4 rounded-[3px] bg-[#1F8A68]" />
+                        <span className="w-4 h-4 rounded-[3px] bg-[#C85A32]" />
                       </div>
-                      <span className="text-[11px] font-medium">AIInvest Editorial</span>
+                      <span className="text-[11px] font-medium">Mineral Tương phản</span>
                     </button>
 
                     <button
                       type="button"
-                      onClick={() => applyColorPreset("#26A69A", "#EF5350")}
-                      className="p-2 rounded-lg border border-current/15 hover:border-[#2962FF] flex flex-col items-center gap-1"
+                      onClick={() => applyColorPreset("#16A34A", "#DC2626")}
+                      className="p-2.5 rounded-[6px] border border-[var(--color-line)] hover:border-[var(--color-ink)] flex flex-col items-center gap-1.5 transition-colors"
                     >
                       <div className="flex gap-1">
-                        <span className="w-4 h-4 rounded-xs bg-[#26A69A]" />
-                        <span className="w-4 h-4 rounded-xs bg-[#EF5350]" />
+                        <span className="w-4 h-4 rounded-[3px] bg-[#16A34A]" />
+                        <span className="w-4 h-4 rounded-[3px] bg-[#DC2626]" />
                       </div>
-                      <span className="text-[11px] font-medium">HOSE Classic</span>
+                      <span className="text-[11px] font-medium">Bảng điện HOSE</span>
                     </button>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3 pt-2 border-t border-current/10">
-                  <label className="flex items-center justify-between p-2 rounded border border-current/10">
+                <div className="grid grid-cols-2 gap-3 pt-3 border-t border-[var(--color-line)]">
+                  <label className="flex items-center justify-between p-2 rounded-[6px] border border-[var(--color-line)]">
                     <span>Thân nến Tăng</span>
                     <input
                       type="color"
@@ -180,7 +171,7 @@ export const ChartSettingsModal: React.FC<ChartSettingsModalProps> = ({
                       className="w-7 h-5 cursor-pointer bg-transparent border-0"
                     />
                   </label>
-                  <label className="flex items-center justify-between p-2 rounded border border-current/10">
+                  <label className="flex items-center justify-between p-2 rounded-[6px] border border-[var(--color-line)]">
                     <span>Thân nến Giảm</span>
                     <input
                       type="color"
@@ -201,44 +192,44 @@ export const ChartSettingsModal: React.FC<ChartSettingsModalProps> = ({
 
             {tab === "trading" && (
               <div className="space-y-3">
-                <label className="flex items-center justify-between cursor-pointer">
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
                   <div>
                     <div className="font-semibold">
-                      Đường biên độ HOSE (Giá Trần / Tham chiếu / Giá Sàn)
+                      Đường biên độ HOSE (Trần / Tham chiếu / Sàn)
                     </div>
-                    <div className="text-[11px] opacity-65">
-                      Hiển thị đường nét đứt Tím (Trần), Vàng (TC), Xanh lơ (Sàn)
+                    <div className="text-[11px] text-[var(--color-muted)]">
+                      Hiển thị đường nét đứt Tím (+7%), Vàng (TC), Xanh sàn (-7%)
                     </div>
                   </div>
                   <input
                     type="checkbox"
                     checked={settings.showHoseBands}
                     onChange={(e) => onUpdateSettings({ showHoseBands: e.target.checked })}
-                    className="w-4 h-4 accent-[#2962FF]"
+                    className="w-4 h-4 accent-[var(--color-mineral)]"
                   />
                 </label>
 
-                <label className="flex items-center justify-between cursor-pointer pt-2 border-t border-current/10">
+                <label className="flex items-center justify-between gap-3 cursor-pointer pt-2.5 border-t border-[var(--color-line)]">
                   <div>
                     <div className="font-semibold">
                       Đường Giá đặt lệnh trực quan (Kéo thả trên biểu đồ)
                     </div>
-                    <div className="text-[11px] opacity-65">
-                      Cho phép kéo đường Lệnh Mua/Bán lên xuống để đổi giá đặt lệnh
+                    <div className="text-[11px] text-[var(--color-muted)]">
+                      Kéo đường lệnh Mua/Bán lên xuống để cập nhật giá giới hạn
                     </div>
                   </div>
                   <input
                     type="checkbox"
                     checked={settings.showOrderLine}
                     onChange={(e) => onUpdateSettings({ showOrderLine: e.target.checked })}
-                    className="w-4 h-4 accent-[#2962FF]"
+                    className="w-4 h-4 accent-[var(--color-mineral)]"
                   />
                 </label>
 
-                <label className="flex items-center justify-between cursor-pointer pt-2 border-t border-current/10">
+                <label className="flex items-center justify-between gap-3 cursor-pointer pt-2.5 border-t border-[var(--color-line)]">
                   <div>
                     <div className="font-semibold">Đường Giá vốn vị thế đang nắm giữ</div>
-                    <div className="text-[11px] opacity-65">
+                    <div className="text-[11px] text-[var(--color-muted)]">
                       Hiển thị mức giá bình quân danh mục và khối lượng cổ phiếu
                     </div>
                   </div>
@@ -246,14 +237,14 @@ export const ChartSettingsModal: React.FC<ChartSettingsModalProps> = ({
                     type="checkbox"
                     checked={settings.showPositionLine}
                     onChange={(e) => onUpdateSettings({ showPositionLine: e.target.checked })}
-                    className="w-4 h-4 accent-[#2962FF]"
+                    className="w-4 h-4 accent-[var(--color-mineral)]"
                   />
                 </label>
 
-                <label className="flex items-center justify-between cursor-pointer pt-2 border-t border-current/10">
+                <label className="flex items-center justify-between gap-3 cursor-pointer pt-2.5 border-t border-[var(--color-line)]">
                   <div>
                     <div className="font-semibold">Hiển thị các lệnh đang chờ khớp trên biểu đồ</div>
-                    <div className="text-[11px] opacity-65">
+                    <div className="text-[11px] text-[var(--color-muted)]">
                       Vẽ đường ngang cho các lệnh LO đang chờ khớp của mã này
                     </div>
                   </div>
@@ -261,7 +252,7 @@ export const ChartSettingsModal: React.FC<ChartSettingsModalProps> = ({
                     type="checkbox"
                     checked={settings.showOpenOrders}
                     onChange={(e) => onUpdateSettings({ showOpenOrders: e.target.checked })}
-                    className="w-4 h-4 accent-[#2962FF]"
+                    className="w-4 h-4 accent-[var(--color-mineral)]"
                   />
                 </label>
               </div>
@@ -269,56 +260,28 @@ export const ChartSettingsModal: React.FC<ChartSettingsModalProps> = ({
 
             {tab === "appearance" && (
               <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold">Giao diện nền (Theme)</span>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => onUpdateSettings({ theme: "light" })}
-                      className={`px-3 py-1 rounded border text-xs font-semibold ${
-                        settings.theme === "light"
-                          ? "border-[#2962FF] bg-[#2962FF]/15 text-[#2962FF]"
-                          : "border-current/15"
-                      }`}
-                    >
-                      ☀ Sáng (Light)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onUpdateSettings({ theme: "dark" })}
-                      className={`px-3 py-1 rounded border text-xs font-semibold ${
-                        settings.theme === "dark"
-                          ? "border-[#2962FF] bg-[#2962FF]/15 text-[#2962FF]"
-                          : "border-current/15"
-                      }`}
-                    >
-                      ☾ Tối (Dark)
-                    </button>
-                  </div>
-                </div>
-
-                <label className="flex items-center justify-between cursor-pointer pt-2 border-t border-current/10">
-                  <span className="font-semibold">Hiển thị đường lưới dọc & ngang (Gridlines)</span>
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <span className="font-semibold">Hiển thị đường lưới dọc & ngang</span>
                   <input
                     type="checkbox"
                     checked={settings.showGrid}
                     onChange={(e) => onUpdateSettings({ showGrid: e.target.checked })}
-                    className="w-4 h-4 accent-[#2962FF]"
+                    className="w-4 h-4 accent-[var(--color-mineral)]"
                   />
                 </label>
 
-                <label className="flex items-center justify-between cursor-pointer pt-2 border-t border-current/10">
-                  <span className="font-semibold">Hình mờ mã cổ phiếu & khung thời gian (Watermark)</span>
+                <label className="flex items-center justify-between gap-3 cursor-pointer pt-2.5 border-t border-[var(--color-line)]">
+                  <span className="font-semibold">Hình mờ mã cổ phiếu trên nền nến (Watermark)</span>
                   <input
                     type="checkbox"
                     checked={settings.showWatermark}
                     onChange={(e) => onUpdateSettings({ showWatermark: e.target.checked })}
-                    className="w-4 h-4 accent-[#2962FF]"
+                    className="w-4 h-4 accent-[var(--color-mineral)]"
                   />
                 </label>
 
-                <label className="flex items-center justify-between pt-2 border-t border-current/10">
-                  <span className="font-semibold">Khoảng trống bên phải (Số thanh nến)</span>
+                <label className="flex items-center justify-between gap-3 pt-2.5 border-t border-[var(--color-line)]">
+                  <span className="font-semibold">Khoảng đệm bên phải nến cuối (số thanh)</span>
                   <input
                     type="number"
                     min={0}
@@ -329,7 +292,7 @@ export const ChartSettingsModal: React.FC<ChartSettingsModalProps> = ({
                         rightOffsetBars: Math.max(0, Math.min(30, Number(e.target.value) || 0)),
                       })
                     }
-                    className="w-16 px-2 py-1 rounded border border-current/20 bg-transparent font-mono text-center"
+                    className="w-16 px-2 py-1 rounded-[6px] border border-[var(--color-line-strong)] bg-[var(--color-surface)] font-mono text-center focus:border-[var(--color-ink)] focus:outline-none"
                   />
                 </label>
               </div>
@@ -337,33 +300,33 @@ export const ChartSettingsModal: React.FC<ChartSettingsModalProps> = ({
 
             {tab === "status" && (
               <div className="space-y-3">
-                <label className="flex items-center justify-between cursor-pointer">
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
                   <span className="font-semibold">Hiển thị giá Mở / Cao / Thấp / Đóng (OHLC)</span>
                   <input
                     type="checkbox"
                     checked={settings.showSeriesOHLC}
                     onChange={(e) => onUpdateSettings({ showSeriesOHLC: e.target.checked })}
-                    className="w-4 h-4 accent-[#2962FF]"
+                    className="w-4 h-4 accent-[var(--color-mineral)]"
                   />
                 </label>
 
-                <label className="flex items-center justify-between cursor-pointer pt-2 border-t border-current/10">
+                <label className="flex items-center justify-between gap-3 cursor-pointer pt-2.5 border-t border-[var(--color-line)]">
                   <span className="font-semibold">Hiển thị mức thay đổi giá và % phiên</span>
                   <input
                     type="checkbox"
                     checked={settings.showBarChangeValues}
                     onChange={(e) => onUpdateSettings({ showBarChangeValues: e.target.checked })}
-                    className="w-4 h-4 accent-[#2962FF]"
+                    className="w-4 h-4 accent-[var(--color-mineral)]"
                   />
                 </label>
 
-                <label className="flex items-center justify-between cursor-pointer pt-2 border-t border-current/10">
+                <label className="flex items-center justify-between gap-3 cursor-pointer pt-2.5 border-t border-[var(--color-line)]">
                   <span className="font-semibold">Hiển thị giá trị số của các chỉ báo kỹ thuật</span>
                   <input
                     type="checkbox"
                     checked={settings.showIndicatorValues}
                     onChange={(e) => onUpdateSettings({ showIndicatorValues: e.target.checked })}
-                    className="w-4 h-4 accent-[#2962FF]"
+                    className="w-4 h-4 accent-[var(--color-mineral)]"
                   />
                 </label>
               </div>
@@ -372,18 +335,18 @@ export const ChartSettingsModal: React.FC<ChartSettingsModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3 border-t border-current/10 flex items-center justify-between text-xs">
+        <div className="px-5 py-3 border-t border-[var(--color-line)] flex items-center justify-between text-[12.5px]">
           <button
             type="button"
             onClick={onResetSettings}
-            className="px-3 py-1.5 rounded-lg border border-current/15 hover:bg-black/5 dark:hover:bg-white/5 font-medium"
+            className="px-3 py-1.5 rounded-[6px] border border-[var(--color-line-strong)] bg-[var(--color-surface)] hover:border-[var(--color-ink)] font-medium transition-colors"
           >
             Khôi phục mặc định
           </button>
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-1.5 rounded-lg bg-[#2962FF] text-white font-semibold hover:bg-[#1E53E5]"
+            className="px-4 py-1.5 rounded-[6px] bg-[var(--color-ink)] text-[var(--color-paper)] font-semibold hover:opacity-90 transition-opacity"
           >
             Đóng
           </button>

@@ -14,7 +14,6 @@ import { hitTestDrawing } from "../drawings/drawing-renderer"
 import { TV_DRAWING_TOOL_MAP } from "../drawings/tool-groups"
 import {
   computeChartMetrics,
-  fmtPriceVnd,
   PRICE_AXIS_WIDTH,
   renderChartFrame,
   TIME_AXIS_HEIGHT,
@@ -69,6 +68,13 @@ export interface TradingViewChartProps {
   height?: number
   precision?: number
   compact?: boolean
+  frameless?: boolean
+  fillHeight?: boolean
+  hideSymbolSearch?: boolean
+  hideLegendSymbol?: boolean
+  hideQuickTrade?: boolean
+  defaultCollapseStudies?: boolean
+  minimalChrome?: boolean
   className?: string
 }
 
@@ -221,8 +227,16 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
   height = 610,
   precision,
   compact = false,
+  frameless = false,
+  fillHeight = false,
+  hideSymbolSearch = false,
+  hideLegendSymbol = false,
+  hideQuickTrade = false,
+  defaultCollapseStudies = false,
+  minimalChrome = false,
   className = "",
 }) => {
+  const [showDrawingTools, setShowDrawingTools] = useState(!minimalChrome)
   const containerRef = useRef<HTMLDivElement>(null)
   const canvasWrapperRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -266,17 +280,106 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
   const [settledKey, setSettledKey] = useState<string>("")
   const loadingData = settledKey !== chartKey
 
-  const candles = useMemo(() => {
-    if (candleState.key === chartKey) return candleState.candles
-    return matchingSeed ? normalizeRawCandles(matchingSeed, timeframe, isIndex) : []
-  }, [candleState, chartKey, matchingSeed, timeframe, isIndex])
+  const tradingSym = trading?.symbol
+  const tradingLivePrice = trading?.currentPrice
 
-  // Settings & Indicators State
+  const candles = useMemo(() => {
+    const baseList =
+      candleState.key === chartKey
+        ? candleState.candles
+        : matchingSeed
+          ? normalizeRawCandles(matchingSeed, timeframe, isIndex)
+          : []
+    if (timeframe !== "1D" || baseList.length === 0) return baseList
+
+    let mergedLast = baseList[baseList.length - 1]
+    let changed = false
+
+    // Merge parent 1D seedCandles updates without overwriting deep history
+    if (matchingSeed && matchingSeed.length > 0) {
+      const normalized = normalizeRawCandles(matchingSeed, "1D", isIndex)
+      if (normalized.length > baseList.length + 5) {
+        return normalized
+      }
+      if (normalized.length > 0) {
+        const seedLast = normalized[normalized.length - 1]
+        const maxJump = isIndex ? 0.12 : 0.2
+        if (
+          sameVnDay(seedLast.timestamp, mergedLast.timestamp) &&
+          Math.abs(seedLast.close - mergedLast.open) / Math.max(1, mergedLast.open) <= maxJump &&
+          (mergedLast.close !== seedLast.close ||
+            mergedLast.high !== seedLast.high ||
+            mergedLast.low !== seedLast.low ||
+            mergedLast.volume !== seedLast.volume)
+        ) {
+          mergedLast = {
+            ...mergedLast,
+            close: seedLast.close,
+            high: Math.max(mergedLast.high, seedLast.high),
+            low: Math.min(mergedLast.low, seedLast.low),
+            volume: Math.max(mergedLast.volume, seedLast.volume),
+          }
+          changed = true
+        }
+      }
+    }
+
+    // Merge trading.currentPrice tick into latest 1D candle
+    const livePrice =
+      !tradingSym || tradingSym.trim().toUpperCase() === activeSymbol
+        ? (tradingLivePrice ?? 0)
+        : 0
+    const eps = isIndex ? 0.005 : 1
+    if (
+      livePrice > 0 &&
+      Math.abs(mergedLast.close - livePrice) >= eps &&
+      Math.abs(livePrice - mergedLast.open) / Math.max(1, mergedLast.open) <= (isIndex ? 0.12 : 0.2)
+    ) {
+      mergedLast = {
+        ...mergedLast,
+        close: livePrice,
+        high: Math.max(mergedLast.high, livePrice),
+        low: Math.min(mergedLast.low, livePrice),
+      }
+      changed = true
+    }
+
+    if (!changed) return baseList
+    const next = [...baseList]
+    next[next.length - 1] = mergedLast
+    return next
+  }, [
+    candleState,
+    chartKey,
+    matchingSeed,
+    timeframe,
+    isIndex,
+    tradingSym,
+    tradingLivePrice,
+    activeSymbol,
+  ])
+
+  // Settings & Indicators State (Always enforce Light workspace theme & migrate legacy neon defaults)
   const [settings, setSettings] = useState<TvChartSettings>(() => {
     if (typeof window !== "undefined") {
       try {
         const raw = window.localStorage.getItem(STORAGE_SETTINGS_KEY)
-        if (raw) return { ...DEFAULT_TV_CHART_SETTINGS, ...JSON.parse(raw) }
+        if (raw) {
+          const parsed = JSON.parse(raw) as Partial<TvChartSettings>
+          const legacyUp = parsed.upColor === "#089981"
+          const legacyDown = parsed.downColor === "#F23645"
+          return {
+            ...DEFAULT_TV_CHART_SETTINGS,
+            ...parsed,
+            theme: "light",
+            ...(legacyUp
+              ? { upColor: "#247350", borderUpColor: "#247350", wickUpColor: "#247350" }
+              : {}),
+            ...(legacyDown
+              ? { downColor: "#AD4846", borderDownColor: "#AD4846", wickDownColor: "#AD4846" }
+              : {}),
+          }
+        }
       } catch {
         // ignore
       }
@@ -311,6 +414,11 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
           if (Array.isArray(parsed)) {
             const valid = parsed.filter((id) => Boolean(TV_INDICATOR_REGISTRY[id]))
             if (valid.length >= 6) return valid
+            const merged = [...valid]
+            for (const defId of DEFAULT_FAVORITE_IDS) {
+              if (!merged.includes(defId)) merged.push(defId)
+            }
+            return merged
           }
         }
       } catch {
@@ -319,19 +427,6 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
     }
     return DEFAULT_FAVORITE_IDS
   })
-
-  // Auto-heal any stale favorite IDs across HMR or catalog upgrades
-  useEffect(() => {
-    setFavoriteIds((prev) => {
-      const valid = prev.filter((id) => Boolean(TV_INDICATOR_REGISTRY[id]))
-      if (valid.length === prev.length && valid.length >= 6) return prev
-      const merged = [...valid]
-      for (const defId of DEFAULT_FAVORITE_IDS) {
-        if (!merged.includes(defId)) merged.push(defId)
-      }
-      return merged
-    })
-  }, [])
 
   const [strategyTesterOpen, setStrategyTesterOpen] = useState(true)
 
@@ -360,15 +455,46 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
 
   const [comparisons, setComparisons] = useState<TvComparisonSeries[]>([])
 
-  // Drawings & Toolbar State
+  // Drawings & Toolbar State (Keyed by activeSymbol to avoid synchronous setState in useEffect)
+  const loadStoredDrawings = useCallback((sym: string): TvDrawingObject[] => {
+    if (typeof window === "undefined") return []
+    try {
+      const saved = window.localStorage.getItem(`aiinvest_tv_drawings_${sym}`)
+      return saved ? (JSON.parse(saved) as TvDrawingObject[]) : []
+    } catch {
+      return []
+    }
+  }, [])
+
   const [activeTool, setActiveTool] = useState<TvDrawingToolId>("cursor_cross")
   const [magnetMode, setMagnetMode] = useState<TvMagnetMode>("off")
   const [keepDrawing, setKeepDrawing] = useState<boolean>(false)
   const [lockAllDrawings, setLockAllDrawings] = useState<boolean>(false)
   const [hideAllDrawings, setHideAllDrawings] = useState<boolean>(false)
-  const [drawings, setDrawings] = useState<TvDrawingObject[]>([])
-  const [undoStack, setUndoStack] = useState<TvDrawingObject[][]>([])
-  const [redoStack, setRedoStack] = useState<TvDrawingObject[][]>([])
+  const [drawingStore, setDrawingStore] = useState<{
+    symbol: string
+    items: TvDrawingObject[]
+    undo: TvDrawingObject[][]
+    redo: TvDrawingObject[][]
+  }>(() => ({
+    symbol: activeSymbol,
+    items: loadStoredDrawings(activeSymbol),
+    undo: [],
+    redo: [],
+  }))
+  const drawings = useMemo(
+    () =>
+      drawingStore.symbol === activeSymbol ? drawingStore.items : loadStoredDrawings(activeSymbol),
+    [drawingStore, activeSymbol, loadStoredDrawings]
+  )
+  const undoStack = useMemo(
+    () => (drawingStore.symbol === activeSymbol ? drawingStore.undo : []),
+    [drawingStore, activeSymbol]
+  )
+  const redoStack = useMemo(
+    () => (drawingStore.symbol === activeSymbol ? drawingStore.redo : []),
+    [drawingStore, activeSymbol]
+  )
   const [draftDrawing, setDraftDrawing] = useState<TvDrawingObject | null>(null)
   const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null)
   const [hoveredDrawingId, setHoveredDrawingId] = useState<string | null>(null)
@@ -484,39 +610,59 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
     }
   }, [customScripts])
 
-  // Load & Persist Drawings per Symbol
-  useEffect(() => {
+  const persistSymbolDrawings = useCallback((sym: string, next: TvDrawingObject[]) => {
     try {
-      const key = `aiinvest_tv_drawings_${activeSymbol}`
-      const saved = window.localStorage.getItem(key)
-      setDrawings(saved ? JSON.parse(saved) : [])
-      setUndoStack([])
-      setRedoStack([])
-      setSelectedDrawingId(null)
-      setDraftDrawing(null)
+      window.localStorage.setItem(`aiinvest_tv_drawings_${sym}`, JSON.stringify(next))
     } catch {
-      setDrawings([])
+      // ignore
     }
-  }, [activeSymbol])
+  }, [])
 
   const commitDrawings = useCallback(
     (next: TvDrawingObject[], recordUndo = true) => {
-      setDrawings((prev) => {
-        if (recordUndo) {
-          setUndoStack((u) => [...u.slice(-29), prev])
-          setRedoStack([])
+      persistSymbolDrawings(activeSymbol, next)
+      setDrawingStore((prev) => {
+        const curItems = prev.symbol === activeSymbol ? prev.items : loadStoredDrawings(activeSymbol)
+        const curUndo = prev.symbol === activeSymbol ? prev.undo : []
+        const curRedo = prev.symbol === activeSymbol ? prev.redo : []
+        return {
+          symbol: activeSymbol,
+          items: next,
+          undo: recordUndo ? [...curUndo.slice(-29), curItems] : curUndo,
+          redo: recordUndo ? [] : curRedo,
         }
-        try {
-          const key = `aiinvest_tv_drawings_${activeSymbol}`
-          window.localStorage.setItem(key, JSON.stringify(next))
-        } catch {
-          // ignore
-        }
-        return next
       })
     },
-    [activeSymbol]
+    [activeSymbol, loadStoredDrawings, persistSymbolDrawings]
   )
+
+  const performUndo = useCallback(() => {
+    setDrawingStore((prev) => {
+      if (prev.symbol !== activeSymbol || prev.undo.length === 0) return prev
+      const target = prev.undo[prev.undo.length - 1]
+      persistSymbolDrawings(activeSymbol, target)
+      return {
+        symbol: activeSymbol,
+        items: target,
+        undo: prev.undo.slice(0, -1),
+        redo: [...prev.redo, prev.items],
+      }
+    })
+  }, [activeSymbol, persistSymbolDrawings])
+
+  const performRedo = useCallback(() => {
+    setDrawingStore((prev) => {
+      if (prev.symbol !== activeSymbol || prev.redo.length === 0) return prev
+      const target = prev.redo[prev.redo.length - 1]
+      persistSymbolDrawings(activeSymbol, target)
+      return {
+        symbol: activeSymbol,
+        items: target,
+        undo: [...prev.undo, prev.items],
+        redo: prev.redo.slice(0, -1),
+      }
+    })
+  }, [activeSymbol, persistSymbolDrawings])
 
   const activeDateRangeRef = useRef<TvDateRange | null>(activeDateRange)
   const rightOffsetRef = useRef<number>(settings.rightOffsetBars)
@@ -650,45 +796,6 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
     compact,
   ])
 
-  // Sync matchingSeed if parent updates 1D candles in real time (never overwrite deep history or cross-symbol)
-  useEffect(() => {
-    if (timeframe !== "1D" || !matchingSeed || matchingSeed.length === 0) return
-    const normalized = normalizeRawCandles(matchingSeed, "1D", isIndex)
-    if (normalized.length === 0) return
-
-    setCandleState((state) => {
-      if (state.key !== chartKey || state.candles.length === 0) return state
-      const prev = state.candles
-      if (normalized.length > prev.length + 5) {
-        return { key: chartKey, candles: normalized }
-      }
-      const seedLast = normalized[normalized.length - 1]
-      const prevLast = prev[prev.length - 1]
-      if (!sameVnDay(seedLast.timestamp, prevLast.timestamp)) return state
-      const maxJump = isIndex ? 0.12 : 0.2
-      if (Math.abs(seedLast.close - prevLast.open) / Math.max(1, prevLast.open) > maxJump) {
-        return state
-      }
-      if (
-        prevLast.close === seedLast.close &&
-        prevLast.high === seedLast.high &&
-        prevLast.low === seedLast.low &&
-        prevLast.volume === seedLast.volume
-      ) {
-        return state
-      }
-      const next = [...prev]
-      next[next.length - 1] = {
-        ...prevLast,
-        close: seedLast.close,
-        high: Math.max(prevLast.high, seedLast.high),
-        low: Math.min(prevLast.low, seedLast.low),
-        volume: Math.max(prevLast.volume, seedLast.volume),
-      }
-      return { key: chartKey, candles: next }
-    })
-  }, [matchingSeed, timeframe, chartKey, isIndex])
-
   // Subscribe to Live Socket.IO OHLC Stream (+ market:indices stream for VNINDEX/VN30/VN100)
   useEffect(() => {
     if (!activeSymbol) return
@@ -773,30 +880,6 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
       release()
     }
   }, [activeSymbol, isIndex, chartKey])
-
-  // Also sync latest 1D candle close with trading.currentPrice (strictly same-symbol + band-checked)
-  useEffect(() => {
-    if (timeframe !== "1D") return
-    if (trading?.symbol && trading.symbol.trim().toUpperCase() !== activeSymbol) return
-    const livePrice = trading?.currentPrice ?? 0
-    if (livePrice <= 0) return
-    const eps = isIndex ? 0.005 : 1
-    setCandleState((state) => {
-      if (state.key !== chartKey || state.candles.length === 0) return state
-      const last = state.candles[state.candles.length - 1]
-      if (Math.abs(last.close - livePrice) < eps) return state
-      const maxJump = isIndex ? 0.12 : 0.2
-      if (Math.abs(livePrice - last.open) / Math.max(1, last.open) > maxJump) return state
-      const next = [...state.candles]
-      next[next.length - 1] = {
-        ...last,
-        close: livePrice,
-        high: Math.max(last.high, livePrice),
-        low: Math.min(last.low, livePrice),
-      }
-      return { key: chartKey, candles: next }
-    })
-  }, [timeframe, trading?.symbol, trading?.currentPrice, activeSymbol, chartKey, isIndex])
 
   // Bar Replay Timer
   useEffect(() => {
@@ -1188,20 +1271,10 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
         setSelectedDrawingId(null)
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
         e.preventDefault()
-        if (undoStack.length > 0) {
-          const prev = undoStack[undoStack.length - 1]
-          setUndoStack((u) => u.slice(0, -1))
-          setRedoStack((r) => [...r, drawings])
-          commitDrawings(prev, false)
-        }
+        performUndo()
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
         e.preventDefault()
-        if (redoStack.length > 0) {
-          const next = redoStack[redoStack.length - 1]
-          setRedoStack((r) => r.slice(0, -1))
-          setUndoStack((u) => [...u, drawings])
-          commitDrawings(next, false)
-        }
+        performRedo()
       }
     }
     window.addEventListener("keydown", handleKeyDown)
@@ -1215,9 +1288,9 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
     activeTool,
     isFullscreen,
     drawings,
-    undoStack,
-    redoStack,
     commitDrawings,
+    performUndo,
+    performRedo,
   ])
 
   // Native Non-Passive Wheel Listener (Smooth Exponential Zoom + Horizontal Pan, Zero Page Scroll)
@@ -1226,11 +1299,13 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
     rightOffsetBars: settings.rightOffsetBars,
     metrics,
   })
-  wheelContextRef.current = {
-    totalBars: displayCandles.length,
-    rightOffsetBars: settings.rightOffsetBars,
-    metrics,
-  }
+  useEffect(() => {
+    wheelContextRef.current = {
+      totalBars: displayCandles.length,
+      rightOffsetBars: settings.rightOffsetBars,
+      metrics,
+    }
+  }, [displayCandles.length, settings.rightOffsetBars, metrics])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -1769,13 +1844,20 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
         const pt = resolveCursorPoint(x, y)
         const dId = dragRef.current.drawingId
         const pIdx = dragRef.current.pointIndex
-        setDrawings((prev) =>
-          prev.map((d) => {
-            if (d.id !== dId) return d
-            const nextPts = d.points.map((p, idx) => (idx === pIdx ? pt : p))
-            return { ...d, points: nextPts }
-          })
-        )
+        setDrawingStore((prev) => {
+          const curItems =
+            prev.symbol === activeSymbol ? prev.items : loadStoredDrawings(activeSymbol)
+          return {
+            symbol: activeSymbol,
+            items: curItems.map((d) => {
+              if (d.id !== dId) return d
+              const nextPts = d.points.map((p, idx) => (idx === pIdx ? pt : p))
+              return { ...d, points: nextPts }
+            }),
+            undo: prev.symbol === activeSymbol ? prev.undo : [],
+            redo: prev.symbol === activeSymbol ? prev.redo : [],
+          }
+        })
         return
       }
 
@@ -1793,19 +1875,26 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
         const dId = dragRef.current.drawingId
         const initPts = dragRef.current.initialPoints
 
-        setDrawings((prev) =>
-          prev.map((d) => {
-            if (d.id !== dId) return d
-            return {
-              ...d,
-              points: initPts.map((p) => ({
-                ...p,
-                barIndex: Math.round((p.barIndex + deltaBars) * 10) / 10,
-                price: roundToHoseTick(p.price + deltaPrice),
-              })),
-            }
-          })
-        )
+        setDrawingStore((prev) => {
+          const curItems =
+            prev.symbol === activeSymbol ? prev.items : loadStoredDrawings(activeSymbol)
+          return {
+            symbol: activeSymbol,
+            items: curItems.map((d) => {
+              if (d.id !== dId) return d
+              return {
+                ...d,
+                points: initPts.map((p) => ({
+                  ...p,
+                  barIndex: Math.round((p.barIndex + deltaBars) * 10) / 10,
+                  price: roundToHoseTick(p.price + deltaPrice),
+                })),
+              }
+            }),
+            undo: prev.symbol === activeSymbol ? prev.undo : [],
+            redo: prev.symbol === activeSymbol ? prev.redo : [],
+          }
+        })
         return
       }
 
@@ -1891,6 +1980,8 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
       hideAllDrawings,
       drawings,
       hoveredDrawingId,
+      activeSymbol,
+      loadStoredDrawings,
     ]
   )
 
@@ -2098,28 +2189,26 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
     activeTool,
   ])
 
-  const isDark = settings.theme === "dark"
+  const isDark = false
 
   return (
     <div
       ref={containerRef}
       data-name="tv-chart-root"
-      style={{ height: isFullscreen ? "100dvh" : `${height}px` }}
-      className={`relative flex flex-col rounded-xl border overflow-hidden select-none transition-colors ${
-        isDark
-          ? "bg-[#131722] border-[#2A2E39] text-[#D1D4DC]"
-          : "bg-white border-[#E0E3EB] text-[#131722]"
-      } ${isFullscreen ? "fixed inset-0 z-[120] rounded-none" : "isolate"} ${className}`}
+      style={{
+        height: isFullscreen ? "100dvh" : fillHeight ? "100%" : `${height}px`,
+      }}
+      className={`relative flex flex-col overflow-hidden select-none transition-colors bg-[var(--color-surface)] text-[var(--color-ink)] ${
+        isFullscreen
+          ? "fixed inset-0 z-[120] rounded-none border-0"
+          : frameless
+            ? "isolate rounded-none border-0 flex-1 min-h-0"
+            : "isolate rounded-[10px] border border-[var(--color-line)]"
+      } ${className}`}
     >
       {/* 1. Top Header Toolbar (or Sleek Compact Bar when embedded in Market Pulse) */}
       {isEmbeddedCompact ? (
-        <div
-          className={`flex items-center justify-between gap-2 px-2.5 h-8 border-b text-[11px] shrink-0 ${
-            isDark
-              ? "bg-[#131722] border-[#2A2E39] text-[#D1D4DC]"
-              : "bg-[#F8F9FD] border-[#E0E3EB] text-[#131722]"
-          }`}
-        >
+        <div className="flex items-center justify-between gap-2 px-2.5 h-8 border-b border-[var(--color-line)] bg-[var(--color-paper)]/50 text-[var(--color-ink)] text-[11px] shrink-0">
           <div className="flex items-center gap-1">
             {(["15m", "1H", "1D", "1W", "1M"] as TvTimeframe[]).map((tf) => (
               <button
@@ -2129,20 +2218,20 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
                   setTimeframe(tf)
                   setActiveDateRange(null)
                 }}
-                className={`px-1.5 py-0.5 rounded font-mono text-[10.5px] font-semibold transition-colors ${
+                className={`px-1.5 py-0.5 rounded-[4px] font-mono text-[10.5px] font-semibold transition-colors ${
                   timeframe === tf
-                    ? "bg-[#2962FF] text-white"
-                    : "opacity-75 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/10"
+                    ? "bg-[var(--color-ink)] text-[var(--color-paper)]"
+                    : "text-[var(--color-ink-2)] hover:bg-[var(--color-soft)] hover:text-[var(--color-ink)]"
                 }`}
               >
                 {tf}
               </button>
             ))}
-            <div className="w-px h-3.5 bg-current/15 mx-0.5" />
+            <div className="w-px h-3.5 bg-[var(--color-line)] mx-0.5" />
             <button
               type="button"
               onClick={() => setChartStyle((s) => (s === "area" ? "candles" : "area"))}
-              className="px-1.5 py-0.5 rounded text-[10.5px] font-medium opacity-80 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/10"
+              className="px-1.5 py-0.5 rounded-[4px] text-[10.5px] font-medium text-[var(--color-ink-2)] hover:bg-[var(--color-soft)] hover:text-[var(--color-ink)]"
               title="Chuyển đổi Nến / Miền"
             >
               {chartStyle === "area" ? "Miền" : "Nến"}
@@ -2163,7 +2252,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
                 }))
               }}
               title="Đặt lại khung nhìn mặc định"
-              className="px-1.5 py-0.5 rounded text-[11px] font-medium opacity-75 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/10"
+              className="px-1.5 py-0.5 rounded-[4px] text-[11px] font-medium text-[var(--color-ink-2)] hover:bg-[var(--color-soft)]"
             >
               ↺
             </button>
@@ -2173,17 +2262,17 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
                 setEditingIndicatorId(null)
                 setIndicatorsModalOpen(true)
               }}
-              className="px-1.5 py-0.5 rounded text-[10.5px] font-medium opacity-80 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/10"
+              className="px-1.5 py-0.5 rounded-[4px] text-[10.5px] font-medium text-[var(--color-ink-2)] hover:bg-[var(--color-soft)]"
             >
               Chỉ báo
             </button>
             <button
               type="button"
               onClick={handleToggleFullscreen}
-              title="Mở rộng toàn bộ công cụ TradingView Pro (Nhấn Esc để thu nhỏ)"
-              className="px-1.5 py-0.5 rounded bg-[#2962FF]/10 text-[#2962FF] hover:bg-[#2962FF] hover:text-white font-semibold text-[10.5px] transition-colors"
+              title="Mở toàn màn hình (Nhấn Esc để thu nhỏ)"
+              className="px-1.5 py-0.5 rounded-[4px] bg-[var(--color-soft)] text-[var(--color-ink)] hover:bg-[var(--color-ink)] hover:text-[var(--color-paper)] font-semibold text-[10.5px] transition-colors"
             >
-              ⤢ Pro
+              ⤢ Mở rộng
             </button>
           </div>
         </div>
@@ -2200,6 +2289,10 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
           canRedo={redoStack.length > 0}
           isFullscreen={isFullscreen}
           isDark={isDark}
+          hideSymbolSearch={hideSymbolSearch}
+          minimalChrome={minimalChrome && !isFullscreen}
+          showDrawingTools={showDrawingTools}
+          onToggleDrawingTools={() => setShowDrawingTools((v) => !v)}
           onSymbolChange={(nextSym) => {
             const clean = nextSym.trim().toUpperCase()
             if (!clean) return
@@ -2255,20 +2348,8 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
             }))
           }
           onReplaySpeedChange={(ms) => setReplay((prev) => ({ ...prev, speedMs: ms }))}
-          onUndo={() => {
-            if (undoStack.length === 0) return
-            const prev = undoStack[undoStack.length - 1]
-            setUndoStack((u) => u.slice(0, -1))
-            setRedoStack((r) => [...r, drawings])
-            commitDrawings(prev, false)
-          }}
-          onRedo={() => {
-            if (redoStack.length === 0) return
-            const next = redoStack[redoStack.length - 1]
-            setRedoStack((r) => r.slice(0, -1))
-            setUndoStack((u) => [...u, drawings])
-            commitDrawings(next, false)
-          }}
+          onUndo={performUndo}
+          onRedo={performRedo}
           onOpenObjectTree={() => setObjectTreeOpen(true)}
           onOpenSettings={() => setSettingsModalOpen(true)}
           onToggleFullscreen={handleToggleFullscreen}
@@ -2276,9 +2357,9 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
         />
       )}
 
-      {/* 2. Middle Workspace: Left Drawing Toolbar + Multi-Pane Canvas Stage */}
+      {/* 2. Middle Workspace: Left Drawing Toolbar (On-Demand in Minimal Mode) + Multi-Pane Canvas Stage */}
       <div className="flex-1 flex min-h-0 relative overflow-hidden">
-        {!isEmbeddedCompact && (
+        {!isEmbeddedCompact && (showDrawingTools || !minimalChrome || isFullscreen) && (
           <LeftDrawingToolbar
             activeTool={activeTool}
             magnetMode={magnetMode}
@@ -2368,6 +2449,10 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
             hoveredBarIndex={hoveredBarIndex}
             precision={effectivePrecision}
             compact={isEmbeddedCompact}
+            hideSymbolHeader={hideLegendSymbol && !isFullscreen}
+            hideQuickTrade={hideQuickTrade && !isFullscreen}
+            defaultCollapseStudies={defaultCollapseStudies}
+            minimalLegend={minimalChrome && !isFullscreen}
             isHovering={mousePos.inside}
             onToggleIndicatorVisible={(instanceId) =>
               setIndicators((prev) =>
@@ -2419,26 +2504,20 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
             }}
           />
 
-          {/* Floating Bar Replay Control Bar (Keeps TopHeaderToolbar strictly single-row) */}
+          {/* Floating Bar Replay Control Bar */}
           {replay.active && (
-            <div
-              className={`absolute bottom-[68px] left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border shadow-lg text-[11.5px] font-medium whitespace-nowrap ${
-                isDark
-                  ? "bg-[#1E222D]/95 border-[#2962FF]/60 text-[#D1D4DC]"
-                  : "bg-white/95 border-[#2962FF]/50 text-[#131722]"
-              }`}
-            >
-              <span className="font-semibold text-[#2962FF] px-1">⏪ Replay</span>
-              <div className="w-px h-4 bg-current/15" />
+            <div className="absolute bottom-[68px] left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 px-2.5 py-1 rounded-[7px] border border-[var(--color-line-strong)] bg-[var(--color-surface)]/97 text-[var(--color-ink)] shadow-lg text-[11.5px] font-medium whitespace-nowrap">
+              <span className="font-semibold text-[var(--color-mineral)] px-1">⏪ Replay</span>
+              <div className="w-px h-3.5 bg-[var(--color-line)]" />
               <button
                 type="button"
                 onClick={() =>
                   setReplay((prev) => ({ ...prev, selectingStartBar: true, playing: false }))
                 }
-                className={`px-2 py-0.5 rounded transition-colors ${
+                className={`px-2 py-0.5 rounded-[5px] transition-colors ${
                   replay.selectingStartBar
-                    ? "bg-[#2962FF] text-white"
-                    : "hover:bg-black/5 dark:hover:bg-white/10"
+                    ? "bg-[var(--color-ink)] text-[var(--color-paper)]"
+                    : "hover:bg-[var(--color-soft)]"
                 }`}
               >
                 ✂ Chọn điểm cắt
@@ -2452,7 +2531,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
                     selectingStartBar: false,
                   }))
                 }
-                className="px-2.5 py-0.5 rounded bg-[#2962FF] text-white font-semibold hover:bg-[#1E53E5] transition-colors"
+                className="px-2.5 py-0.5 rounded-[5px] bg-[var(--color-ink)] text-[var(--color-paper)] font-semibold hover:opacity-90 transition-opacity"
               >
                 {replay.playing ? "⏸ Tạm dừng" : "▶ Phát"}
               </button>
@@ -2466,7 +2545,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
                   }))
                 }
                 title="Tiến thêm 1 nến"
-                className="px-2 py-0.5 rounded hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+                className="px-2 py-0.5 rounded-[5px] hover:bg-[var(--color-soft)] transition-colors"
               >
                 ⏭ +1 nến
               </button>
@@ -2476,18 +2555,14 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
                   setReplay((prev) => ({ ...prev, speedMs: Number(e.target.value) }))
                 }
                 aria-label="Tốc độ phát Replay"
-                className={`px-1.5 py-0.5 rounded border text-[11px] font-mono outline-none ${
-                  isDark
-                    ? "bg-[#131722] border-[#2A2E39] text-[#D1D4DC]"
-                    : "bg-[#F8F9FD] border-[#E0E3EB] text-[#131722]"
-                }`}
+                className="px-1.5 py-0.5 rounded-[5px] border border-[var(--color-line)] bg-[var(--color-soft)] text-[var(--color-ink)] text-[11px] font-mono outline-none"
               >
-                <option value={1000}>0.5x</option>
+                <option value={1000}>0,5x</option>
                 <option value={650}>1x</option>
                 <option value={320}>2x</option>
                 <option value={140}>4x</option>
               </select>
-              <div className="w-px h-4 bg-current/15" />
+              <div className="w-px h-3.5 bg-[var(--color-line)]" />
               <button
                 type="button"
                 onClick={() =>
@@ -2499,7 +2574,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
                   }))
                 }
                 title="Đóng chế độ Replay"
-                className="px-1.5 py-0.5 rounded text-[#F23645] hover:bg-[#F23645]/10 font-semibold transition-colors"
+                className="px-1.5 py-0.5 rounded-[5px] text-[var(--color-loss)] hover:bg-[var(--color-loss-soft)] font-semibold transition-colors"
               >
                 ✕
               </button>
@@ -2508,41 +2583,41 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
 
           {/* Loading Badge */}
           {loadingData && (
-            <div className="absolute top-2.5 right-24 z-20 px-2.5 py-1 rounded-full bg-[#2962FF] text-white text-[11px] font-semibold shadow-md animate-pulse">
-              Đang tải dữ liệu {activeSymbol} ({timeframe})...
+            <div className="absolute top-2.5 right-24 z-20 px-2.5 py-0.5 rounded-full border border-[var(--color-line)] bg-[var(--color-surface)]/95 text-[var(--color-ink-2)] text-[11px] font-medium shadow-xs">
+              Đang tải {activeSymbol} ({timeframe})…
             </div>
           )}
 
           {/* Box-Zoom Mode Hint Banner */}
           {isZoomMode && (
-            <div className="absolute bottom-9 right-24 z-20 px-2.5 py-1 rounded-md bg-[#2962FF]/95 text-white text-[11px] font-medium shadow-sm flex items-center gap-2">
-              <span>🔍 Kéo chuột quét vùng trên biểu đồ để phóng to (Box Zoom)</span>
+            <div className="absolute bottom-9 right-24 z-20 px-2.5 py-1 rounded-[6px] bg-[var(--color-ink)] text-[var(--color-paper)] text-[11px] font-medium shadow-sm flex items-center gap-2">
+              <span>Kéo chuột quét vùng trên biểu đồ để phóng to</span>
               <button
                 type="button"
                 onClick={() => {
                   setIsZoomMode(false)
                   setZoomBox(null)
                 }}
-                className="underline text-[10px] opacity-90 hover:opacity-100"
+                className="underline text-[10px] opacity-85 hover:opacity-100"
               >
                 Hủy (Esc)
               </button>
             </div>
           )}
 
-          {/* Honest Sub-Daily Fallback Disclosure (when backend has daily OHLCV only) */}
+          {/* Honest Sub-Daily Fallback Disclosure */}
           {!loadingData &&
             candles.length >= 2 &&
             !["1D", "1W", "1M", "3M", "6M", "12M"].includes(timeframe) &&
             candles[candles.length - 1].timestamp - candles[candles.length - 2].timestamp >= 12 * 3600 * 1000 && (
-              <div className="pointer-events-none absolute top-2 right-20 z-20 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-300">
+              <div className="pointer-events-none absolute top-2 right-20 z-20 rounded-[5px] border border-[var(--color-ref)]/30 bg-[var(--color-surface)]/92 px-2 py-0.5 text-[10.5px] font-medium text-[var(--color-ref)]">
                 Chưa có nến {timeframe} từ sàn · Đang hiển thị nến 1D thực tế
               </div>
             )}
 
           {/* Active Drawing Tool Hint Banner */}
           {!isZoomMode && !activeTool.startsWith("cursor_") && (
-            <div className="absolute bottom-9 right-24 z-20 px-2.5 py-1 rounded-md bg-[#2962FF]/90 text-white text-[11px] font-medium shadow-sm flex items-center gap-2">
+            <div className="absolute bottom-9 right-24 z-20 px-2.5 py-1 rounded-[6px] bg-[var(--color-ink)] text-[var(--color-paper)] text-[11px] font-medium shadow-sm flex items-center gap-2">
               <span>
                 Đang vẽ: <strong>{TV_DRAWING_TOOL_MAP[activeTool]?.viName}</strong>{" "}
                 {draftDrawing
@@ -2555,7 +2630,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
                   setDraftDrawing(null)
                   setActiveTool("cursor_cross")
                 }}
-                className="underline text-[10px] opacity-90 hover:opacity-100"
+                className="underline text-[10px] opacity-85 hover:opacity-100"
               >
                 Hủy (Esc)
               </button>
@@ -2602,8 +2677,8 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
         }
       />
 
-      {/* 3. Bottom Date Ranges & Scale Mode Toolbar */}
-      {!isEmbeddedCompact && (
+      {/* 3. Bottom Date Ranges & Scale Mode Toolbar (Omitted in Minimal Execution Mode) */}
+      {!isEmbeddedCompact && (!minimalChrome || isFullscreen) && (
         <BottomToolbar
           activeRange={activeDateRange}
           scaleMode={viewport.scaleMode}
