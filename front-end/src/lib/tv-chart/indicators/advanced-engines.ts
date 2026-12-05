@@ -375,7 +375,7 @@ export function computeAutoOverlayStudy(
         barIndex: p.barIndex + (len - lookback),
       }))
       const curPrice = candles[len - 1].close
-      const sorted = [...pivots].sort((a, b) => a.price - b.price)
+      const sorted = pivots.toSorted((a, b) => a.price - b.price)
       const clusters: { price: number; touches: number; firstBar: number }[] = []
       const tol = curPrice * 0.015
       for (const p of sorted) {

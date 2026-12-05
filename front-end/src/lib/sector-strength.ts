@@ -164,8 +164,8 @@ export function computeSectorStrengthSeries({
     }
   })
 
-  const ranked = [...baseSeries]
-    .sort((a, b) => b.latestRs - a.latestRs)
+  const ranked = baseSeries
+    .toSorted((a, b) => b.latestRs - a.latestRs)
     .map((item, idx) => ({ ...item, rank: idx + 1 }))
 
   return {
@@ -282,10 +282,20 @@ export function computeSectorRsAxisBounds(
   const pad = Math.max((coreHi - coreLo) * 0.1, 1.5)
   const minV = coreLo - pad
   const maxV = coreHi + pad
-  const step = (maxV - minV) / 4
-  const gridLevels = [minV + step * 3.5, minV + step * 2.5, minV + step * 1.5, minV + step * 0.5].map(
-    (v) => Number(v.toFixed(1)),
-  )
+  const rawSpan = Math.max(2, maxV - minV)
+  const niceSteps = [0.5, 1, 2, 2.5, 5, 10, 15, 20, 25, 50]
+  const niceStep = niceSteps.find((s) => rawSpan / s <= 5.2) ?? 25
+  const firstTick = Math.ceil((minV + rawSpan * 0.06) / niceStep) * niceStep
+  const lastTick = Math.floor((maxV - rawSpan * 0.06) / niceStep) * niceStep
+  const gridLevels: number[] = []
+  for (let t = lastTick; t >= firstTick - 1e-6; t -= niceStep) {
+    const rounded = Math.abs(t) < 1e-6 ? 0 : Number(t.toFixed(1))
+    gridLevels.push(rounded)
+  }
+  if (minV < 0 && maxV > 0 && !gridLevels.includes(0)) {
+    gridLevels.push(0)
+    gridLevels.sort((a, b) => b - a)
+  }
 
   return {
     minVal: minV,
@@ -293,4 +303,59 @@ export function computeSectorRsAxisBounds(
     gridLevels,
     clampedOutliers,
   }
+}
+
+export interface EndpointLabelInput {
+  sector: string
+  y: number
+}
+
+export interface PlacedEndpointLabel<T extends EndpointLabelInput = EndpointLabelInput> {
+  item: T
+  sector: string
+  anchorY: number
+  labelY: number
+}
+
+export function computeEndpointLabelLayout<T extends EndpointLabelInput>(
+  items: ReadonlyArray<T>,
+  minY: number,
+  maxY: number,
+  minGap = 14,
+): PlacedEndpointLabel<T>[] {
+  if (items.length === 0) return []
+  const sorted = [...items]
+    .map((item) => ({
+      item,
+      sector: item.sector,
+      anchorY: item.y,
+      labelY: Math.max(minY, Math.min(maxY, item.y)),
+    }))
+    .sort((a, b) => a.anchorY - b.anchorY)
+
+  for (let pass = 0; pass < 4; pass++) {
+    for (let i = 1; i < sorted.length; i++) {
+      if (sorted[i].labelY - sorted[i - 1].labelY < minGap) {
+        sorted[i].labelY = sorted[i - 1].labelY + minGap
+      }
+    }
+    if (sorted[sorted.length - 1].labelY > maxY) {
+      sorted[sorted.length - 1].labelY = maxY
+    }
+    for (let i = sorted.length - 2; i >= 0; i--) {
+      if (sorted[i + 1].labelY - sorted[i].labelY < minGap) {
+        sorted[i].labelY = sorted[i + 1].labelY - minGap
+      }
+    }
+    if (sorted[0].labelY < minY) {
+      sorted[0].labelY = minY
+      for (let i = 1; i < sorted.length; i++) {
+        if (sorted[i].labelY - sorted[i - 1].labelY < minGap) {
+          sorted[i].labelY = Math.min(maxY, sorted[i - 1].labelY + minGap)
+        }
+      }
+    }
+  }
+
+  return sorted
 }

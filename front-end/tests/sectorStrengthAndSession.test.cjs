@@ -4,6 +4,7 @@ const {
   computeSectorStrengthSeries,
   resolveDefaultSelectedSectors,
   computeSectorRsAxisBounds,
+  computeEndpointLabelLayout,
 } = require('../src/lib/sector-strength.ts');
 const { computeTradingSession, formatVnDateIso, isFreshSessionTick, resolveLiveSessionDate, isVnTradingDay } = require('../src/lib/trading-session.ts');
 
@@ -211,4 +212,22 @@ test('computeSectorRsAxisBounds prevents a single -50.8% outlier from squashing 
   const full = computeSectorRsAxisBounds(series, false)
   assert.equal(full.clampedOutliers.length, 0)
   assert.ok(full.minVal <= -50.8)
+})
+
+test('computeEndpointLabelLayout separates colliding right-edge labels while staying within vertical bounds', () => {
+  const placed = computeEndpointLabelLayout(
+    [
+      { sector: 'THEP', y: 200 },
+      { sector: 'HOA_CHAT', y: 201 },
+      { sector: 'THUY_SAN', y: 202 },
+    ],
+    20,
+    460,
+    14,
+  )
+  assert.equal(placed.length, 3)
+  assert.ok(placed[1].labelY - placed[0].labelY >= 13.9)
+  assert.ok(placed[2].labelY - placed[1].labelY >= 13.9)
+  assert.ok(placed[0].labelY >= 20)
+  assert.ok(placed[2].labelY <= 460)
 })

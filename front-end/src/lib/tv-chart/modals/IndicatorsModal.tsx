@@ -10,7 +10,6 @@ import type {
   TvIndicatorInstance,
   TvIndicatorMetadata,
   TvTechnicalSubTab,
-  TvTierBadge,
 } from "../types"
 
 export interface IndicatorsModalProps {
@@ -106,23 +105,21 @@ const SIDEBAR_GROUPS: {
   {
     title: "CÁ NHÂN",
     items: [
-      { id: "my_scripts", label: "Tập lệnh của tôi" },
-      { id: "purchased", label: "Đã mua" },
+      { id: "my_scripts", label: "Tập lệnh & Yêu thích" },
     ],
   },
   {
-    title: "TÍCH HỢP SẴN",
+    title: "PHÂN TÍCH KỸ THUẬT",
     items: [
       { id: "technicals", label: "Chỉ số Kỹ thuật" },
     ],
   },
   {
-    title: "CỘNG ĐỒNG",
+    title: "THƯ VIỆN ĐỊNH LƯỢNG",
     items: [
-      { id: "editors_picks", label: "Biên tập viên chọn" },
-      { id: "top", label: "Hàng đầu" },
-      { id: "trending", label: "Xu hướng" },
-      { id: "store", label: "Chợ" },
+      { id: "editors_picks", label: "Chọn lọc định chế" },
+      { id: "top", label: "Phổ biến nhất" },
+      { id: "trending", label: "Theo xu hướng" },
     ],
   },
 ]
@@ -130,7 +127,7 @@ const SIDEBAR_GROUPS: {
 const TECHNICAL_SUBTABS: { id: TvTechnicalSubTab; label: string }[] = [
   { id: "indicators", label: "Các chỉ báo" },
   { id: "strategies", label: "Chiến lược" },
-  { id: "profiles", label: "Hồ sơ" },
+  { id: "profiles", label: "Hồ sơ KL" },
   { id: "patterns", label: "Mô hình" },
 ]
 
@@ -139,56 +136,24 @@ const PRESET_PINE_FORMULAS: { name: string; formula: string; overlay: boolean; c
     name: "EMA Ribbon Spread (13 - 34)",
     formula: "ema(close, 13) - ema(close, 34)",
     overlay: false,
-    color: "#2962FF",
+    color: "#3D5D6E",
   },
   {
     name: "Dynamic Keltner Upper (HMA20 + 2*ATR)",
     formula: "hma(close, 20) + 2 * atr(14)",
     overlay: true,
-    color: "#089981",
+    color: "#247350",
   },
   {
     name: "Normalized RSI Momentum",
     formula: "(rsi(close, 14) - 50) * 2",
     overlay: false,
-    color: "#7E57C2",
+    color: "#7B4EA3",
   },
 ]
 
-function renderTierBadge(badge?: TvTierBadge, isDark = false) {
-  if (!badge || badge === "FREE") return null
-  if (badge === "BETA") {
-    return (
-      <span
-        className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold tracking-wider uppercase shrink-0 ${
-          isDark ? "bg-[#2A2E39] text-[#B2B5BE]" : "bg-[#E9ECF2] text-[#4A505E]"
-        }`}
-      >
-        BETA
-      </span>
-    )
-  }
-  const styles: Record<string, string> = {
-    PRO: "bg-[#2962FF]/12 text-[#2962FF]",
-    PREMIUM: "bg-[#7E57C2]/14 text-[#7E57C2]",
-    ULTIMATE: "bg-amber-500/15 text-amber-600 dark:text-amber-400",
-  }
-  return (
-    <span
-      title={`Tính năng ${badge} đã được mở khóa 100%`}
-      className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold tracking-wider uppercase shrink-0 ${
-        styles[badge] || styles.PRO
-      }`}
-    >
-      {badge}
-    </span>
-  )
-}
-
-function fmtBoostLikes(likes?: number): string {
-  if (!likes) return ""
-  if (likes >= 1000) return `${(likes / 1000).toFixed(1)}K`
-  return String(likes)
+function renderTierBadge() {
+  return null
 }
 
 export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
@@ -207,15 +172,14 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
   onCreateCustomScript,
   onDeleteCustomScript,
 }) => {
-  const [mounted, setMounted] = useState(false)
   const [search, setSearch] = useState("")
   const [sidebarSection, setSidebarSection] = useState<TvDialogSidebarSection>("technicals")
   const [techSubTab, setTechSubTab] = useState<TvTechnicalSubTab>("indicators")
   const [patternFilter, setPatternFilter] = useState<"all" | "chart" | "candlestick">("all")
   const [myScriptsTab, setMyScriptsTab] = useState<"custom" | "favorites" | "active">("custom")
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
+  const [dismissedEditId, setDismissedEditId] = useState<string | null>(null)
 
-  // Fallback internal state if parent omits favorites / customScripts
   const [localFavs, setLocalFavs] = useState<string[]>([
     "SMA",
     "EMA",
@@ -227,20 +191,15 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
   ])
   const [localCustom, setLocalCustom] = useState<TvCustomScriptDef[]>([])
 
-  // Custom Pine Formula Builder state
   const [newScriptName, setNewScriptName] = useState("Custom Trend Spread")
   const [newScriptFormula, setNewScriptFormula] = useState("ema(close, 13) - ema(close, 34)")
   const [newScriptOverlay, setNewScriptOverlay] = useState(false)
-  const [newScriptColor, setNewScriptColor] = useState("#2962FF")
+  const [newScriptColor, setNewScriptColor] = useState("#3D5D6E")
 
   const searchInputRef = useRef<HTMLInputElement | null>(null)
 
   const effFavs = favoriteIds ?? localFavs
   const effCustom = customScripts ?? localCustom
-
-  useEffect(() => {
-    setMounted(true)
-  }, [])
 
   useEffect(() => {
     if (effCustom.length > 0) {
@@ -254,19 +213,29 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
     }
   }, [isOpen])
 
-  // Jump directly to parameter editor when user clicks ⚙ Settings on a PaneLegend item
-  useEffect(() => {
-    if (!isOpen || !initialEditingInstanceId) return
-    const target = activeIndicators.find((a) => a.instanceId === initialEditingInstanceId)
-    if (!target) return
-    const meta = getIndicatorMetadata(target.id, target)
-    setExpandedIds((prev) => ({ ...prev, [target.id]: true }))
-    if (meta.section) {
-      setSidebarSection(meta.section)
-      if (meta.section === "technicals" && meta.subTab) setTechSubTab(meta.subTab)
-      if (meta.section === "my_scripts") setMyScriptsTab("active")
+  const activeEditingTarget = useMemo(() => {
+    if (!isOpen || !initialEditingInstanceId || dismissedEditId === initialEditingInstanceId) {
+      return null
     }
-  }, [isOpen, initialEditingInstanceId, activeIndicators])
+    return activeIndicators.find((a) => a.instanceId === initialEditingInstanceId) ?? null
+  }, [isOpen, initialEditingInstanceId, dismissedEditId, activeIndicators])
+
+  const editingTargetMeta = useMemo(
+    () => (activeEditingTarget ? getIndicatorMetadata(activeEditingTarget.id, activeEditingTarget) : null),
+    [activeEditingTarget]
+  )
+
+  const effectiveSection: TvDialogSidebarSection = editingTargetMeta?.section
+    ? editingTargetMeta.section === "purchased" || editingTargetMeta.section === "store"
+      ? "technicals"
+      : editingTargetMeta.section
+    : sidebarSection
+  const effectiveTechSubTab: TvTechnicalSubTab =
+    editingTargetMeta?.section === "technicals" && editingTargetMeta.subTab
+      ? editingTargetMeta.subTab
+      : techSubTab
+  const effectiveMyScriptsTab =
+    editingTargetMeta?.section === "my_scripts" ? "active" : myScriptsTab
 
   const handleToggleFav = (id: string, e: React.MouseEvent) => {
     e.stopPropagation()
@@ -324,53 +293,50 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
         })
     }
 
-    if (sidebarSection === "my_scripts") {
-      if (myScriptsTab === "favorites") {
+    if (effectiveSection === "my_scripts") {
+      if (effectiveMyScriptsTab === "favorites") {
         return baseList.filter((m) => effFavs.includes(m.id))
       }
-      if (myScriptsTab === "active") {
+      if (effectiveMyScriptsTab === "active") {
         return baseList.filter((m) => activeIndicators.some((a) => a.id === m.id))
       }
       return baseList.filter((m) => m.category === "custom")
     }
 
-    if (sidebarSection === "technicals") {
+    if (effectiveSection === "technicals") {
       const list = baseList.filter(
-        (m) => (m.section || "technicals") === "technicals" && (m.subTab || "indicators") === techSubTab
+        (m) =>
+          (m.section || "technicals") === "technicals" &&
+          (m.subTab || "indicators") === effectiveTechSubTab
       )
-      if (techSubTab === "patterns") {
+      if (effectiveTechSubTab === "patterns") {
         if (patternFilter === "chart") return list.filter((m) => m.category === "pattern")
         if (patternFilter === "candlestick") return list.filter((m) => m.category === "candlestick")
         return list
       }
-      // Sort A-Z strictly like TradingView screenshot (24-hour volume -> Accumulation/distribution -> ...)
-      return [...list].sort((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }))
+      return list.toSorted((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }))
     }
 
-    return baseList.filter((m) => m.section === sidebarSection)
+    return baseList.filter((m) => m.section === effectiveSection)
   }, [
     search,
-    sidebarSection,
-    techSubTab,
+    effectiveSection,
+    effectiveTechSubTab,
     patternFilter,
-    myScriptsTab,
+    effectiveMyScriptsTab,
     effFavs,
     activeIndicators,
-    effCustom.length,
   ])
 
-  if (!isOpen || !mounted) return null
+  if (!isOpen || typeof document === "undefined") return null
 
-  const activePillClass = isDark
-    ? "bg-[#F0F3FA] text-[#131722] font-semibold"
-    : "bg-[#131722] text-white font-semibold"
-  const inactivePillClass = isDark
-    ? "bg-[#2A2E39] text-[#D1D4DC] hover:bg-[#363A45] font-medium"
-    : "bg-[#F0F3FA] text-[#131722] hover:bg-[#E0E3EB] font-medium"
+  const activePillClass = "bg-[var(--color-ink)] text-[var(--color-paper)] font-semibold"
+  const inactivePillClass =
+    "bg-[var(--color-soft)] text-[var(--color-ink-2)] hover:text-[var(--color-ink)] font-medium"
 
   const modalContent = (
     <div
-      className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/45 backdrop-blur-[2px] p-3 sm:p-5"
+      className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/40 backdrop-blur-[2px] p-3 sm:p-5"
       onClick={onClose}
     >
       <div
@@ -378,25 +344,16 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
         role="dialog"
         aria-label="Chỉ báo, chỉ số và chiến lược"
         onClick={(e) => e.stopPropagation()}
-        className={`w-full max-w-[920px] h-[82vh] max-h-[740px] rounded-xl border shadow-2xl overflow-hidden flex flex-col ${
-          isDark
-            ? "bg-[#1E222D] border-[#2A2E39] text-[#D1D4DC]"
-            : "bg-white border-[#E0E3EB] text-[#131722]"
-        }`}
+        className="w-full max-w-[900px] h-[80vh] max-h-[720px] rounded-[10px] border border-[var(--color-line-strong)] bg-[var(--color-surface)] text-[var(--color-ink)] shadow-2xl overflow-hidden flex flex-col"
       >
-        {/* 1. TradingView Exact Header */}
-        <div className="px-6 pt-5 pb-3 flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
-            <h2 className="text-[20px] font-bold tracking-tight truncate">
-              Chỉ báo, chỉ số và chiến lược
+        {/* 1. Clean Institutional Header */}
+        <div className="px-6 pt-4 pb-3 flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <h2 className="text-[17px] font-semibold tracking-tight truncate">
+              Chỉ báo & Chiến lược kỹ thuật
             </h2>
-            <span
-              className={`hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-semibold ${
-                isDark ? "bg-[#2962FF]/20 text-[#5B8CFF]" : "bg-[#2962FF]/10 text-[#2962FF]"
-              }`}
-            >
-              <span>⚡ {TV_INDICATOR_LIST.length} Tập lệnh</span>
-              <span>· Full Pro/Ultra</span>
+            <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full bg-[var(--color-soft)] border border-[var(--color-line)] font-mono tabular-nums text-[11px] font-medium text-[var(--color-muted)]">
+              {TV_INDICATOR_LIST.length} công cụ
             </span>
           </div>
 
@@ -490,13 +447,14 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
                 </div>
                 <div className="space-y-0.5">
                   {grp.items.map((item) => {
-                    const isSelected = !search.trim() && sidebarSection === item.id
+                    const isSelected = !search.trim() && effectiveSection === item.id
                     return (
                       <button
                         key={item.id}
                         type="button"
                         onClick={() => {
                           setSearch("")
+                          if (initialEditingInstanceId) setDismissedEditId(initialEditingInstanceId)
                           setSidebarSection(item.id)
                         }}
                         className={`w-full h-9 px-3 rounded-lg flex items-center gap-2.5 text-[13.5px] transition-colors ${
@@ -520,16 +478,19 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
           {/* Right Script List & Sub-Tabs */}
           <div className="flex-1 flex flex-col min-w-0">
             {/* Sub-Tabs Bar */}
-            {!search.trim() && sidebarSection === "technicals" && (
+            {!search.trim() && effectiveSection === "technicals" && (
               <div className="px-6 pt-3.5 pb-2 shrink-0 space-y-2">
                 <div className="flex items-center gap-2 flex-wrap">
                   {TECHNICAL_SUBTABS.map((tab) => (
                     <button
                       key={tab.id}
                       type="button"
-                      onClick={() => setTechSubTab(tab.id)}
+                      onClick={() => {
+                        if (initialEditingInstanceId) setDismissedEditId(initialEditingInstanceId)
+                        setTechSubTab(tab.id)
+                      }}
                       className={`h-8 px-3.5 rounded-full text-[13px] transition-colors ${
-                        techSubTab === tab.id ? activePillClass : inactivePillClass
+                        effectiveTechSubTab === tab.id ? activePillClass : inactivePillClass
                       }`}
                     >
                       {tab.label}
@@ -537,7 +498,7 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
                   ))}
                 </div>
 
-                {techSubTab === "patterns" && (
+                {effectiveTechSubTab === "patterns" && (
                   <div className="flex items-center gap-1.5 pt-0.5 text-[11.5px]">
                     {[
                       { id: "all" as const, label: "Tất cả (64)" },
@@ -562,7 +523,7 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
               </div>
             )}
 
-            {!search.trim() && sidebarSection === "my_scripts" && (
+            {!search.trim() && effectiveSection === "my_scripts" && (
               <div className="px-6 pt-3.5 pb-2 flex items-center gap-2 flex-wrap shrink-0">
                 {[
                   { id: "custom" as const, label: `Công thức tự tạo (${effCustom.length})` },
@@ -572,9 +533,12 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
                   <button
                     key={tab.id}
                     type="button"
-                    onClick={() => setMyScriptsTab(tab.id)}
+                    onClick={() => {
+                      if (initialEditingInstanceId) setDismissedEditId(initialEditingInstanceId)
+                      setMyScriptsTab(tab.id)
+                    }}
                     className={`h-8 px-3.5 rounded-full text-[13px] transition-colors ${
-                      myScriptsTab === tab.id ? activePillClass : inactivePillClass
+                      effectiveMyScriptsTab === tab.id ? activePillClass : inactivePillClass
                     }`}
                   >
                     {tab.label}
@@ -584,7 +548,7 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
             )}
 
             {/* Mini-Pine Custom Formula Studio inside Tập lệnh của tôi -> Công thức tự tạo */}
-            {!search.trim() && sidebarSection === "my_scripts" && myScriptsTab === "custom" && (
+            {!search.trim() && effectiveSection === "my_scripts" && effectiveMyScriptsTab === "custom" && (
               <form
                 onSubmit={handleCreateCustom}
                 className={`mx-6 mt-2 mb-2 p-3.5 rounded-xl border space-y-2.5 shrink-0 ${
@@ -665,28 +629,20 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
               </form>
             )}
 
-            {/* Column Header Row (Exact TÊN TẬP LỆNH) */}
-            <div className="px-6 pt-2 pb-1.5 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[#787B86] shrink-0">
+            {/* Column Header Row */}
+            <div className="px-6 pt-2 pb-1.5 flex items-center justify-between text-[10.5px] font-mono uppercase tracking-[0.08em] text-[var(--color-muted)] shrink-0">
               <span>
-                TÊN TẬP LỆNH{" "}
-                <span className="font-mono opacity-75">({displayedCatalog.length})</span>
+                Tên chỉ báo{" "}
+                <span className="opacity-75">({displayedCatalog.length})</span>
               </span>
-              <span>
-                {sidebarSection === "editors_picks" ||
-                sidebarSection === "top" ||
-                sidebarSection === "trending" ||
-                sidebarSection === "store" ||
-                sidebarSection === "purchased"
-                  ? "TÁC GIẢ · LƯỢT BOOST"
-                  : "THAO TÁC"}
-              </span>
+              <span>Thao tác</span>
             </div>
 
             {/* Scrollable Script List */}
             <div className="flex-1 overflow-y-auto px-3 pb-4">
               {displayedCatalog.length === 0 ? (
-                <div className="py-14 text-center text-[13px] opacity-60">
-                  Không tìm thấy tập lệnh phù hợp. Hãy thử từ khóa khác hoặc tạo mới trong Tập lệnh của tôi.
+                <div className="py-14 text-center text-[13px] text-[var(--color-muted)]">
+                  Không tìm thấy chỉ báo phù hợp. Hãy thử từ khóa khác hoặc tạo công thức riêng.
                 </div>
               ) : (
                 <div className="space-y-0.5">
@@ -694,7 +650,9 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
                     const activeMatches = activeIndicators.filter((a) => a.id === meta.id)
                     const isActive = activeMatches.length > 0
                     const isFav = effFavs.includes(meta.id)
-                    const isExpanded = Boolean(expandedIds[meta.id])
+                    const isExpanded = Boolean(
+                      expandedIds[meta.id] ?? (activeEditingTarget?.id === meta.id)
+                    )
                     const canAddMore = Boolean(meta.allowMultiple) || !isActive
 
                     const handleRowPrimaryClick = () => {
@@ -708,22 +666,16 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
                     return (
                       <div
                         key={meta.id}
-                        className={`rounded-lg transition-colors ${
-                          isExpanded
-                            ? isDark
-                              ? "bg-[#262B38]"
-                              : "bg-[#F5F7FC]"
-                            : ""
+                        className={`rounded-[7px] transition-colors ${
+                          isExpanded ? "bg-[var(--color-paper)]" : ""
                         }`}
                       >
                         <div
                           onClick={handleRowPrimaryClick}
                           title={`${meta.viName} — ${meta.description}`}
-                          className={`min-h-[37px] px-3 py-1.5 rounded-lg flex items-center justify-between gap-3 cursor-pointer group transition-colors ${
-                            isDark ? "hover:bg-[#2A2E39]/80" : "hover:bg-[#F0F3FA]/85"
-                          }`}
+                          className="min-h-[36px] px-3 py-1.5 rounded-[7px] flex items-center justify-between gap-3 cursor-pointer group hover:bg-[var(--color-soft)]/75 transition-colors"
                         >
-                          {/* Left: Favorite Star + Official Script Name + Tier Badge + Subtle Vietnamese Hint */}
+                          {/* Left: Favorite Star + Script Name + Vietnamese Subtitle */}
                           <div className="flex items-center gap-2 min-w-0 flex-1">
                             <button
                               type="button"
@@ -732,8 +684,8 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
                               title={isFav ? "Bỏ khỏi Yêu thích" : "Thêm vào Yêu thích"}
                               className={`w-5 h-5 flex items-center justify-center rounded text-[13px] shrink-0 transition-opacity ${
                                 isFav
-                                  ? "text-amber-400 opacity-100"
-                                  : "opacity-0 group-hover:opacity-55 hover:!opacity-100"
+                                  ? "text-[var(--color-gold)] opacity-100"
+                                  : "opacity-0 group-hover:opacity-55 hover:!opacity-100 text-[var(--color-muted)]"
                               }`}
                             >
                               {isFav ? "★" : "☆"}
@@ -741,40 +693,31 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
 
                             <div className="min-w-0 flex items-center gap-2 overflow-hidden">
                               <span
-                                className={`text-[13.5px] leading-snug truncate shrink-0 max-w-[340px] ${
-                                  isActive ? "font-semibold text-[#2962FF]" : "font-normal"
+                                className={`text-[13px] leading-snug truncate shrink-0 max-w-[340px] ${
+                                  isActive
+                                    ? "font-semibold text-[var(--color-mineral)]"
+                                    : "font-normal text-[var(--color-ink)]"
                                 }`}
                               >
                                 {meta.name}
                               </span>
-                              <span className="shrink-0">{renderTierBadge(meta.badge, isDark)}</span>
+                              <span className="shrink-0">{renderTierBadge()}</span>
                               {meta.viName && meta.viName !== meta.name && (
-                                <span className="hidden md:inline min-w-0 text-[11.5px] text-[#787B86] truncate opacity-0 group-hover:opacity-90 transition-opacity">
+                                <span className="hidden md:inline min-w-0 text-[11.5px] text-[var(--color-muted)] truncate">
                                   · {meta.viName}
                                 </span>
                               )}
                             </div>
                           </div>
 
-                          {/* Right: Author/Boosts + Active State + Explicit Add / Settings / Remove */}
+                          {/* Right: Active State + Add / Params / Remove */}
                           <div
                             className="flex items-center gap-1.5 shrink-0"
                             onClick={(e) => e.stopPropagation()}
                           >
-                            {meta.author && (
-                              <span className="hidden sm:inline-flex items-center gap-1.5 text-[11.5px] text-[#787B86] mr-1">
-                                <span className="truncate max-w-[115px]">bởi {meta.author}</span>
-                                {meta.likes && (
-                                  <span className="font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-current/[0.06]">
-                                    🚀 {fmtBoostLikes(meta.likes)}
-                                  </span>
-                                )}
-                              </span>
-                            )}
-
                             {isActive && (
                               <>
-                                <span className="px-1.5 py-0.5 rounded text-[10.5px] font-semibold bg-[#089981]/14 text-[#089981]">
+                                <span className="px-1.5 py-0.5 rounded text-[10.5px] font-semibold bg-[var(--color-gain-soft)] text-[var(--color-gain)]">
                                   Đang bật{activeMatches.length > 1 ? ` (${activeMatches.length})` : ""}
                                 </span>
                                 <button
@@ -786,10 +729,10 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
                                       [meta.id]: !prev[meta.id],
                                     }))
                                   }
-                                  className={`h-6 px-2 rounded text-[11px] font-medium transition-colors ${
+                                  className={`h-6 px-2 rounded-[5px] text-[11px] font-medium transition-colors ${
                                     isExpanded
-                                      ? "bg-[#2962FF] text-white"
-                                      : "bg-current/[0.07] hover:bg-current/[0.14]"
+                                      ? "bg-[var(--color-ink)] text-[var(--color-paper)]"
+                                      : "bg-[var(--color-soft)] hover:bg-[var(--color-raised)]"
                                   }`}
                                 >
                                   ⚙ Tham số
@@ -803,7 +746,7 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
                                     )
                                   }
                                   title="Gỡ chỉ báo khỏi biểu đồ"
-                                  className="h-6 px-2 rounded text-[11px] font-semibold text-[#F23645] bg-[#F23645]/10 hover:bg-[#F23645]/20"
+                                  className="h-6 px-2 rounded-[5px] text-[11px] font-semibold text-[var(--color-loss)] bg-[var(--color-loss-soft)] hover:opacity-85"
                                 >
                                   ✕ Bỏ
                                 </button>
@@ -815,10 +758,10 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
                                 type="button"
                                 aria-label={`Thêm ${meta.name}`}
                                 onClick={() => onAddIndicator(meta.id)}
-                                className={`h-6 px-2.5 rounded text-[11px] font-semibold transition-opacity ${
+                                className={`h-6 px-2.5 rounded-[5px] text-[11px] font-semibold transition-opacity ${
                                   isActive
-                                    ? "bg-[#2962FF]/12 text-[#2962FF] hover:bg-[#2962FF]/20"
-                                    : "opacity-0 group-hover:opacity-100 bg-[#2962FF] text-white hover:bg-[#1E53E5]"
+                                    ? "bg-[var(--color-soft)] text-[var(--color-ink)] hover:bg-[var(--color-raised)]"
+                                    : "opacity-0 group-hover:opacity-100 bg-[var(--color-ink)] text-[var(--color-paper)]"
                                 }`}
                               >
                                 + Thêm{isActive ? " đường" : ""}

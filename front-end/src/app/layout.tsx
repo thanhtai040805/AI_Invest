@@ -6,15 +6,20 @@ import "./globals.css"
 const sans = Be_Vietnam_Pro({
   subsets: ["latin", "vietnamese"],
   weight: ["400", "500", "600", "700"],
+  display: "swap",
   variable: "--font-sans-vn",
 })
 const mono = JetBrains_Mono({
   subsets: ["latin", "vietnamese"],
   weight: ["400", "500", "600", "700"],
+  display: "swap",
   variable: "--font-mono-vn",
 })
 const serif = Source_Serif_4({
   subsets: ["latin", "vietnamese"],
+  style: ["normal", "italic"],
+  display: "swap",
+  preload: false,
   variable: "--font-source-serif",
 })
 

@@ -49,7 +49,9 @@ async function handle(
 }
 
 router.get('/presets/builtin', (req, res, next) =>
-  handle(req, res, next, () => aiEngineService.getBuiltinPresets()),
+  handle(req, res, next, () =>
+    cached('screener:presets:builtin:v1', 300, () => aiEngineService.getBuiltinPresets()),
+  ),
 );
 
 router.post('/filter', (req, res, next) => {

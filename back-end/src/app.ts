@@ -76,6 +76,7 @@ app.use(cors({
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
   exposedHeaders: ['RateLimit', 'RateLimit-Policy', 'Retry-After'],
+  maxAge: 86400,
 }));
 
 app.use(

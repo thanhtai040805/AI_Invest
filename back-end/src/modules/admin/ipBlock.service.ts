@@ -32,6 +32,8 @@ export interface ActiveIpBlockItem extends IpBlockRecord {
 const REDIS_BAN_PREFIX = 'rl:ban:v1:';
 const REDIS_BAN_INDEX_KEY = 'rl:ban:v1:index';
 const MAX_LOCAL_BANS = 1_000;
+const MAX_CLEAN_IP_CACHE = 4_000;
+const CLEAN_IP_TTL_MS = 5_000;
 
 export function maskIpDisplay(ip: string): string {
   if (!ip || ip === 'unknown') return 'Ẩn danh';
@@ -83,8 +85,18 @@ function makeHttpError(statusCode: number, code: string, message: string): Error
 class IpBlockService {
   private readonly localBans = new Map<string, IpBlockRecord>();
   private readonly blockedHitCounters = new Map<string, number>();
+  private readonly cleanIpCache = new Map<string, number>();
+
+  private rememberCleanIp(ipHash: string, nowMs: number): void {
+    if (!this.cleanIpCache.has(ipHash) && this.cleanIpCache.size >= MAX_CLEAN_IP_CACHE) {
+      const oldest = this.cleanIpCache.keys().next().value;
+      if (oldest) this.cleanIpCache.delete(oldest);
+    }
+    this.cleanIpCache.set(ipHash, nowMs + CLEAN_IP_TTL_MS);
+  }
 
   private setLocalBan(record: IpBlockRecord): void {
+    this.cleanIpCache.delete(record.ipHash);
     if (this.localBans.has(record.ipHash)) {
       this.localBans.delete(record.ipHash);
     } else if (this.localBans.size >= MAX_LOCAL_BANS) {
@@ -217,6 +229,7 @@ class IpBlockService {
     let existing = this.localBans.get(ipHash) ?? null;
     this.localBans.delete(ipHash);
     this.blockedHitCounters.delete(ipHash);
+    this.cleanIpCache.delete(ipHash);
 
     let removedFromRedis = false;
     if (redisService.isConnected()) {
@@ -245,15 +258,25 @@ class IpBlockService {
     if (isProtectedLoopbackIp(rawIp)) return null;
     const ipHash = computeBanIpHash(rawIp);
 
+    const cleanUntil = this.cleanIpCache.get(ipHash);
+    if (cleanUntil !== undefined) {
+      if (nowMs < cleanUntil && !this.localBans.has(ipHash)) {
+        return null;
+      }
+      this.cleanIpCache.delete(ipHash);
+    }
+
     if (redisService.isConnected()) {
       try {
         const raw = await redisService.getClient().get(`${REDIS_BAN_PREFIX}${ipHash}`);
         if (!raw) {
           this.localBans.delete(ipHash);
+          this.rememberCleanIp(ipHash, nowMs);
           return null;
         }
         const rec = JSON.parse(raw) as IpBlockRecord;
         if (new Date(rec.expiresAt).getTime() <= nowMs) {
+          this.rememberCleanIp(ipHash, nowMs);
           return null;
         }
         this.bumpBlockedHit(ipHash);

@@ -578,7 +578,7 @@ export function Quant12AgentsModule({
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[#F1F5F9]">
-                          {[...deep.navHistory].reverse().map((r) => (
+                          {deep.navHistory.toReversed().map((r) => (
                             <tr key={r.date}>
                               <td className="py-1.5 pr-3">{r.date}</td>
                               <td className="py-1.5 px-3 text-right font-semibold">
