@@ -292,7 +292,12 @@ export function PortfolioLedgerView({
                     </td>
                     <td className="px-3 py-2.5">
                       <div className="inline-flex items-center gap-2">
-                        <span className="font-bold text-[var(--color-ink)]">{ord.symbol}</span>
+                        <Link
+                          to={`/stock/${encodeURIComponent(ord.symbol)}`}
+                          className="font-bold text-[var(--color-ink)] hover:text-[var(--color-mineral)] hover:underline"
+                        >
+                          {ord.symbol}
+                        </Link>
                         <span className="font-sans text-[11px] text-[var(--color-muted)]">
                           {ord.sectorLabel}
                         </span>
@@ -345,7 +350,7 @@ export function PortfolioLedgerView({
                           </button>
                         ) : (
                           <Link
-                            to={`/trade?symbol=${encodeURIComponent(ord.symbol)}`}
+                            to={`/stock/${encodeURIComponent(ord.symbol)}`}
                             className="font-sans text-[11px] font-medium text-[var(--color-muted)] hover:text-[var(--color-ink)] hover:underline"
                           >
                             Biểu đồ
@@ -394,9 +399,11 @@ export function PortfolioLedgerView({
 
 export function StockTradeAuditDrawer({
   trade,
+  hasResearchDossier = false,
   onClose,
 }: {
   trade: ClosedStockTrade | null
+  hasResearchDossier?: boolean
   onClose: () => void
 }) {
   const drawerRef = useRef<HTMLDivElement>(null)
@@ -589,8 +596,8 @@ export function StockTradeAuditDrawer({
           </div>
         </div>
 
-        {/* Drawer Footer: Direct Clean Handoff to /trade */}
-        <div className="flex items-center justify-between gap-3 border-t border-[var(--color-line)] px-6 py-3.5">
+        {/* Drawer Footer: Direct Clean Handoff to /research (when dossier exists) & /trade */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-line)] px-6 py-3.5">
           <button
             type="button"
             onClick={onClose}
@@ -598,12 +605,22 @@ export function StockTradeAuditDrawer({
           >
             Đóng (Esc)
           </button>
-          <Link
-            to={`/trade?symbol=${encodeURIComponent(trade.sym)}`}
-            className="inline-flex h-8.5 items-center rounded-[6px] bg-[var(--color-ink)] px-4 text-[12px] font-semibold text-[var(--color-paper)] hover:opacity-90 transition-opacity"
-          >
-            Giao dịch {trade.sym} trên Khớp lệnh →
-          </Link>
+          <div className="flex items-center gap-2">
+            {hasResearchDossier && (
+              <Link
+                to={`/research?ticker=${encodeURIComponent(trade.sym)}`}
+                className="inline-flex h-8.5 items-center rounded-[6px] border border-[var(--color-line)] px-3 text-[12px] font-medium text-[var(--color-mineral)] hover:border-[var(--color-ink)] hover:text-[var(--color-ink)] transition-colors"
+              >
+                Hồ sơ AI →
+              </Link>
+            )}
+            <Link
+              to={`/trade?symbol=${encodeURIComponent(trade.sym)}`}
+              className="inline-flex h-8.5 items-center rounded-[6px] bg-[var(--color-ink)] px-4 text-[12px] font-semibold text-[var(--color-paper)] hover:opacity-90 transition-opacity"
+            >
+              Giao dịch {trade.sym} trên Khớp lệnh →
+            </Link>
+          </div>
         </div>
       </div>
     </div>

@@ -31,6 +31,7 @@ const {
   buildSectorAttribution,
   buildSessionHeatmapMatrix,
   classifyDailyPnlTier,
+  computeSquarifiedTreemap,
   evaluateCharterCompliance,
   fmtPctVi,
   fmtRatioVi,
@@ -253,4 +254,31 @@ test("buildMonthlyCalendarGrid and buildSessionHeatmapMatrix roll up Mon-Fri wee
   assert.equal(decHeatmap.length, 2)
   assert.equal(decHeatmap[0].monthLabel, "T11")
   assert.equal(decHeatmap[1].monthLabel, "T12")
+})
+
+test("computeSquarifiedTreemap conserves 100% area with zero overlaps and clean aspect ratios", () => {
+  const input = [
+    { item: "BDS", weight: 24.9 },
+    { item: "VT", weight: 22.6 },
+    { item: "NH", weight: 20.0 },
+    { item: "DK", weight: 14.4 },
+    { item: "PB", weight: 10.1 },
+    { item: "CN", weight: 8.0 },
+  ]
+  const rects = computeSquarifiedTreemap(input, 540, 256)
+  assert.equal(rects.length, 6)
+
+  const totalArea = rects.reduce((s, r) => s + r.w * r.h, 0)
+  assert.ok(Math.abs(totalArea - 540 * 256) < 0.5)
+
+  for (let i = 0; i < rects.length; i++) {
+    const a = rects[i]
+    assert.ok(a.w > 60 && a.h > 60, `Tile ${a.item} too narrow: ${a.w}x${a.h}`)
+    for (let j = i + 1; j < rects.length; j++) {
+      const b = rects[j]
+      const overlapX = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)
+      const overlapY = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y)
+      assert.ok(overlapX <= 0.01 || overlapY <= 0.01, `Tiles ${a.item} and ${b.item} overlap`)
+    }
+  }
 })

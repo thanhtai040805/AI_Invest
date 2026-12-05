@@ -3,9 +3,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { ArrowUpDown, RefreshCw, SlidersHorizontal } from "lucide-react"
 import { Link } from "@/lib/router"
-import { portfolioApi } from "@/lib/api"
+import { portfolioApi, workspaceApi } from "@/lib/api"
 import { useResource } from "@/lib/api/use-resource"
 import { usePortfolio, type PortfolioSnapshot } from "@/lib/use-portfolio"
+import { localizeRegime } from "@/lib/war-room-analytics"
 import {
   buildEquitySeries,
   buildMonthlyStats,
@@ -51,8 +52,35 @@ export default function Portfolio() {
     () => portfolioApi.snapshot() as Promise<PortfolioSnapshot>,
     []
   )
+  const overviewResource = useResource<{
+    regime?: { date?: string; regime_label?: string | null; breadth_ma50?: number | null } | null
+  }>(() => workspaceApi.overview(), [])
+  const researchResource = useResource<{ theses?: { ticker?: string | null }[] }>(
+    () => workspaceApi.research(),
+    []
+  )
   const snapshot = usePortfolio(snapshotResource.data, snapshotResource.reload)
   const summary = snapshot?.summary
+
+  const marketRegime = useMemo(() => {
+    const rawLabel = overviewResource.data?.regime?.regime_label
+    return rawLabel ? localizeRegime(rawLabel) : null
+  }, [overviewResource.data?.regime?.regime_label])
+
+  const marketBreadthMa50Pct = useMemo(() => {
+    const raw = toFiniteNumber(overviewResource.data?.regime?.breadth_ma50)
+    if (raw === null) return null
+    return raw <= 1 ? raw * 100 : raw
+  }, [overviewResource.data?.regime?.breadth_ma50])
+
+  const researchTickers = useMemo(() => {
+    const set = new Set<string>()
+    for (const row of researchResource.data?.theses ?? []) {
+      const sym = String(row?.ticker || "").trim().toUpperCase()
+      if (sym) set.add(sym)
+    }
+    return set
+  }, [researchResource.data?.theses])
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("overview")
   const [windowSize, setWindowSize] = useState<EquityWindowSize>("all")
@@ -332,11 +360,6 @@ export default function Portfolio() {
       ? windowEquityMeta.series[windowEquityMeta.series.length - 1]
       : null
 
-  const complianceHasIssue =
-    compliance.stopLossBreached ||
-    compliance.overweightPositions.length > 0 ||
-    compliance.openStopLossBreaches.length > 0
-
   const openDisciplineCount =
     compliance.overweightPositions.length + compliance.openStopLossBreaches.length
 
@@ -346,7 +369,7 @@ export default function Portfolio() {
     : "/trade"
 
   return (
-    <div className="relative w-full min-h-[calc(100dvh-48px)] bg-[var(--color-surface)] flex flex-col">
+    <div className="relative w-full min-w-0 min-h-[calc(100dvh-48px)] bg-[var(--color-surface)] flex flex-col">
       {snapshotResource.fetching && (
         <div
           aria-hidden="true"
@@ -418,14 +441,18 @@ export default function Portfolio() {
           <button
             type="button"
             onClick={() => setCharterModalOpen(true)}
-            title="Cài đặt ngưỡng tỷ trọng tối đa và cắt lỗ"
+            title={
+              openDisciplineCount > 0
+                ? `${openDisciplineCount} vị thế đang mở chạm ngưỡng kỷ luật cá nhân`
+                : "Cài đặt ngưỡng tỷ trọng tối đa và cắt lỗ cho danh mục cá nhân"
+            }
             className="relative inline-flex h-7.5 items-center gap-1.5 rounded-[6px] border border-[var(--color-line)] px-2.5 text-[12px] font-medium text-[var(--color-ink-2)] hover:border-[var(--color-ink)] hover:text-[var(--color-ink)] transition-colors"
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
             <span>Kỷ luật</span>
-            {complianceHasIssue && (
+            {openDisciplineCount > 0 && (
               <span
-                aria-label="Có ngưỡng kỷ luật rủi ro cần chú ý"
+                aria-label={`${openDisciplineCount} vị thế đang mở chạm ngưỡng kỷ luật rủi ro`}
                 className="h-1.5 w-1.5 rounded-full bg-[var(--color-loss)]"
               />
             )}
@@ -459,12 +486,12 @@ export default function Portfolio() {
           id="panel-overview"
           role="tabpanel"
           aria-labelledby="tab-overview"
-          className="flex-1 flex flex-col"
+          className="flex-1 min-w-0 flex flex-col"
         >
           {/* Top Analytical Band: Left 8 cols Hero NAV & Chart | Right 4 cols Accounting Receipt, Allocation & Risk */}
           <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--color-line)] border-b border-[var(--color-line)]">
             {/* LEFT 8/12: Hero NAV + Honest Linear Equity & Drawdown Chart */}
-            <section aria-label="Tài sản ròng và đường cong NAV" className="lg:col-span-8 px-5 py-4">
+            <section aria-label="Tài sản ròng và đường cong NAV" className="lg:col-span-8 min-w-0 px-5 py-4">
               <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
                 <div>
                   <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--color-muted)]">
@@ -558,7 +585,7 @@ export default function Portfolio() {
             {/* RIGHT 4/12: Flat Accounting Receipt + Allocation Bar + 4 Quantitative Risk Metrics */}
             <aside
               aria-label="Phiếu đối soát tài sản và chỉ số rủi ro"
-              className="lg:col-span-4 px-5 py-4 flex flex-col justify-between gap-4"
+              className="lg:col-span-4 min-w-0 px-5 py-4 flex flex-col justify-between gap-4"
             >
               {/* 1. Flat Editorial Accounting Receipt (Balance Sheet separated from P&L Attribution) */}
               <div>
@@ -713,6 +740,33 @@ export default function Portfolio() {
                     />
                   )}
                 </div>
+                {marketRegime && (
+                  <div className="mt-2 flex items-center justify-between gap-2 text-[11px]">
+                    <span className="text-[var(--color-muted)] truncate">
+                      Bối cảnh HOSE:{" "}
+                      <strong
+                        className={
+                          marketRegime.tone === "loss"
+                            ? "font-semibold text-[var(--color-loss)]"
+                            : marketRegime.tone === "gain"
+                              ? "font-semibold text-[var(--color-gain)]"
+                              : "font-semibold text-[var(--color-ink-2)]"
+                        }
+                      >
+                        {marketRegime.short}
+                      </strong>
+                      {marketBreadthMa50Pct !== null
+                        ? ` · MA50 ${fmtPctVi(marketBreadthMa50Pct, 1)}`
+                        : ""}
+                    </span>
+                    <Link
+                      to="/agent"
+                      className="shrink-0 font-medium text-[var(--color-mineral)] hover:underline whitespace-nowrap"
+                    >
+                      Thị trường →
+                    </Link>
+                  </div>
+                )}
               </div>
 
               {/* 3. Flat Hairline 4-Metric Quantitative Risk Strip */}
@@ -931,8 +985,8 @@ export default function Portfolio() {
                           <td className="py-2.5 pl-5 pr-3 whitespace-nowrap">
                             <div className="flex items-center gap-2">
                               <Link
-                                to={`/trade?symbol=${encodeURIComponent(pos.symbol)}`}
-                                className="font-mono text-[13px] font-bold text-[var(--color-ink)] hover:text-[var(--color-mineral)]"
+                                to={`/stock/${encodeURIComponent(pos.symbol)}`}
+                                className="font-mono text-[13px] font-bold text-[var(--color-ink)] hover:text-[var(--color-mineral)] hover:underline"
                               >
                                 {pos.symbol}
                               </Link>
@@ -1012,6 +1066,15 @@ export default function Portfolio() {
 
                           <td className="py-2.5 pl-3 pr-5 text-right whitespace-nowrap">
                             <div className="inline-flex items-center justify-end gap-1.5">
+                              {researchTickers.has(pos.symbol.toUpperCase()) && (
+                                <Link
+                                  to={`/research?ticker=${encodeURIComponent(pos.symbol)}`}
+                                  title={`Xem hồ sơ luận điểm AI của ${pos.symbol}`}
+                                  className="inline-flex h-6.5 items-center rounded-[5px] px-1.5 text-[11px] font-medium text-[var(--color-mineral)] hover:bg-[var(--color-soft)] transition-colors"
+                                >
+                                  Hồ sơ AI
+                                </Link>
+                              )}
                               <Link
                                 to={`/trade?symbol=${encodeURIComponent(pos.symbol)}&side=BUY`}
                                 className="inline-flex h-6.5 items-center rounded-[5px] border border-[var(--color-line)] px-2 text-[11.5px] font-medium text-[var(--color-gain)] hover:border-[var(--color-gain)] hover:bg-[var(--color-gain-soft)] transition-colors"
@@ -1057,6 +1120,12 @@ export default function Portfolio() {
                   >
                     Đặt lệnh trên Khớp lệnh →
                   </Link>
+                  <Link
+                    to="/agent"
+                    className="inline-flex h-8.5 items-center rounded-[6px] border border-[var(--color-line)] px-3.5 text-[12px] font-medium text-[var(--color-ink-2)] hover:border-[var(--color-ink)] hover:text-[var(--color-ink)] transition-colors"
+                  >
+                    Xem phân tích thị trường &amp; AI →
+                  </Link>
                   {closedTrades.length > 0 && (
                     <button
                       type="button"
@@ -1073,19 +1142,20 @@ export default function Portfolio() {
         </div>
       )}
 
-      {/* TAB 2: HIỆU SUẤT (Realized KPIs, Monthly Breakdown, Ranked Sector Bars, Honest Linear Scatter, Closed Trades) */}
+      {/* TAB 2: HIỆU SUẤT (Realized KPIs, Monthly Columns, Diverging Sector Lollipop, Honest Linear Scatter, Closed Trades) */}
       {activeTab === "performance" && (
         <div
           id="panel-performance"
           role="tabpanel"
           aria-labelledby="tab-performance"
-          className="flex-1"
+          className="flex-1 min-w-0"
         >
           <PortfolioPerformanceView
             positions={positions}
             closedTrades={closedTrades}
             orders={normalizedOrders}
             equityCurve={equityCurve}
+            asOfDate={snapshot.performance.asOf ?? undefined}
             openingCash={openingCash}
             filledOrdersCount={filledOrdersCount}
             totalGrossWinVnd={totalGrossWinVnd}
@@ -1093,6 +1163,7 @@ export default function Portfolio() {
             monthlyStats={monthlyStats}
             charter={charter}
             compliance={compliance}
+            researchTickers={researchTickers}
             selectedSector={selectedSector}
             onSelectSector={setSelectedSector}
             onSelectTradeForAudit={setSelectedTradeForAudit}
@@ -1103,7 +1174,7 @@ export default function Portfolio() {
 
       {/* TAB 3: SỔ LỆNH (Strict Mua Green / Bán Red, Filter-Aware CSV Export, Sortable Ledger) */}
       {activeTab === "ledger" && (
-        <div id="panel-ledger" role="tabpanel" aria-labelledby="tab-ledger" className="flex-1">
+        <div id="panel-ledger" role="tabpanel" aria-labelledby="tab-ledger" className="flex-1 min-w-0">
           <PortfolioLedgerView
             orders={normalizedOrders}
             closedTrades={closedTrades}
@@ -1119,6 +1190,11 @@ export default function Portfolio() {
       {/* Focused Overlays */}
       <StockTradeAuditDrawer
         trade={selectedTradeForAudit}
+        hasResearchDossier={
+          selectedTradeForAudit
+            ? researchTickers.has(selectedTradeForAudit.sym.toUpperCase())
+            : false
+        }
         onClose={() => setSelectedTradeForAudit(null)}
       />
 

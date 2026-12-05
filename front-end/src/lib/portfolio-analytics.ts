@@ -1073,3 +1073,102 @@ export function buildSessionHeatmapMatrix(
 
   return allCols.slice(-maxWeeks)
 }
+
+export interface TreemapRect<T> {
+  item: T
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+/**
+ * Bruls-Huizing-van Wijk Squarified Treemap layout.
+ * Packs weighted items cleanly into a [0..width] × [0..height] container
+ * with near-square aspect ratios, zero overlaps, and exact 100% area conservation.
+ */
+export function computeSquarifiedTreemap<T>(
+  items: { item: T; weight: number }[],
+  width: number,
+  height: number
+): TreemapRect<T>[] {
+  const valid = items
+    .filter((entry) => Number.isFinite(entry.weight) && entry.weight > 0)
+    .sort((a, b) => b.weight - a.weight)
+
+  if (valid.length === 0 || width <= 0 || height <= 0) return []
+
+  const totalWeight = valid.reduce((sum, entry) => sum + entry.weight, 0)
+  if (totalWeight <= 0) return []
+
+  const totalArea = width * height
+  const scaled = valid.map((entry) => ({
+    item: entry.item,
+    area: (entry.weight / totalWeight) * totalArea,
+  }))
+
+  const worstAspect = (areas: number[], sideLen: number): number => {
+    if (areas.length === 0 || sideLen <= 0) return Infinity
+    const s = areas.reduce((acc, a) => acc + a, 0)
+    const minA = Math.min(...areas)
+    const maxA = Math.max(...areas)
+    if (minA <= 0 || s <= 0) return Infinity
+    const sideSq = sideLen * sideLen
+    return Math.max((sideSq * maxA) / (s * s), (s * s) / (sideSq * minA))
+  }
+
+  const out: TreemapRect<T>[] = []
+  let rx = 0
+  let ry = 0
+  let rw = width
+  let rh = height
+  let remaining = [...scaled]
+
+  while (remaining.length > 0) {
+    const verticalStrip = rw >= rh
+    const shortSide = Math.max(0.01, Math.min(rw, rh))
+    const row: typeof remaining = [remaining[0]]
+    let rowAreas = [remaining[0].area]
+    let idx = 1
+
+    while (idx < remaining.length) {
+      const nextArea = remaining[idx].area
+      const curWorst = worstAspect(rowAreas, shortSide)
+      const nextWorst = worstAspect([...rowAreas, nextArea], shortSide)
+      if (nextWorst <= curWorst) {
+        row.push(remaining[idx])
+        rowAreas = [...rowAreas, nextArea]
+        idx += 1
+      } else {
+        break
+      }
+    }
+
+    const rowAreaSum = rowAreas.reduce((acc, a) => acc + a, 0)
+    const stripThickness = rowAreaSum / shortSide
+
+    if (verticalStrip) {
+      let curY = ry
+      for (const entry of row) {
+        const tileH = stripThickness > 0 ? entry.area / stripThickness : 0
+        out.push({ item: entry.item, x: rx, y: curY, w: stripThickness, h: tileH })
+        curY += tileH
+      }
+      rx += stripThickness
+      rw = Math.max(0, rw - stripThickness)
+    } else {
+      let curX = rx
+      for (const entry of row) {
+        const tileW = stripThickness > 0 ? entry.area / stripThickness : 0
+        out.push({ item: entry.item, x: curX, y: ry, w: tileW, h: stripThickness })
+        curX += tileW
+      }
+      ry += stripThickness
+      rh = Math.max(0, rh - stripThickness)
+    }
+
+    remaining = remaining.slice(idx)
+  }
+
+  return out
+}
