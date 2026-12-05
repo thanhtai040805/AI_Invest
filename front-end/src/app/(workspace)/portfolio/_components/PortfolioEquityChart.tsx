@@ -143,109 +143,15 @@ export function PortfolioEquityChart({
 
   return (
     <div className="mt-3">
-      {/* Unified 1-row Chart Control & Live Readout Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2">
-        <div
-          aria-live="polite"
-          className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[11.5px] tabular-nums"
-        >
-          {focusedPt ? (
-            <>
-              <span className="text-[var(--color-muted)]">
-                {activeIdx !== null
-                  ? "Phiên"
-                  : windowSize === "all"
-                    ? `Toàn kỳ (${series.length}P) đến`
-                    : `${windowSize}P đến`}{" "}
-                <strong className="font-medium text-[var(--color-ink)]">
-                  {fmtShortDate(focusedPt.date)}
-                </strong>
-              </span>
-              {chartMode === "nav" ? (
-                <>
-                  <span className="font-semibold text-[var(--color-ink)]">
-                    {fmtVnd(focusedPt.nav)}
-                  </span>
-                  <span
-                    className={`font-medium ${
-                      focusedPt.windowPortRetPct >= 0
-                        ? "text-[var(--color-gain)]"
-                        : "text-[var(--color-loss)]"
-                    }`}
-                  >
-                    {signedPctVi(focusedPt.windowPortRetPct)}
-                  </span>
-                  <span className="text-[var(--color-line-strong)]">·</span>
-                  <span className="text-[var(--color-muted)]">
-                    VNI{" "}
-                    <strong
-                      className={`font-medium ${
-                        focusedPt.vniRetPct >= 0
-                          ? "text-[var(--color-gain)]"
-                          : "text-[var(--color-loss)]"
-                      }`}
-                    >
-                      {signedPctVi(focusedPt.vniRetPct)}
-                    </strong>
-                  </span>
-                  <span className="text-[var(--color-line-strong)]">·</span>
-                  <span className="text-[var(--color-muted)]">
-                    Sụt giảm{" "}
-                    <strong className="font-medium text-[var(--color-ink)]">
-                      {fmtPctVi(focusedPt.ddPct, 2)}
-                    </strong>
-                  </span>
-                </>
-              ) : (
-                <>
-                  <span className="inline-flex items-center gap-1.5 text-[var(--color-ink)]">
-                    <span className="h-2 w-2 rounded-full bg-[var(--color-gain)]" />
-                    Danh mục{" "}
-                    <strong
-                      className={
-                        focusedPt.windowPortRetPct >= 0
-                          ? "text-[var(--color-gain)]"
-                          : "text-[var(--color-loss)]"
-                      }
-                    >
-                      {signedPctVi(focusedPt.windowPortRetPct)}
-                    </strong>
-                  </span>
-                  <span className="inline-flex items-center gap-1.5 text-[var(--color-ink-2)]">
-                    <span className="h-0.5 w-3 bg-[var(--color-mineral)]" />
-                    VN-Index{" "}
-                    <strong
-                      className={
-                        focusedPt.vniRetPct >= 0
-                          ? "text-[var(--color-gain)]"
-                          : "text-[var(--color-loss)]"
-                      }
-                    >
-                      {signedPctVi(focusedPt.vniRetPct)}
-                    </strong>
-                  </span>
-                  <span className="text-[var(--color-line-strong)]">·</span>
-                  <span className="text-[var(--color-muted)]">
-                    Chênh lệch ({windowSize === "all" ? "Toàn kỳ" : `${windowSize}P`}){" "}
-                    <strong
-                      className={
-                        focusedPt.alphaSpreadPct >= 0
-                          ? "text-[var(--color-gain)]"
-                          : "text-[var(--color-loss)]"
-                      }
-                    >
-                      {signedPctVi(focusedPt.alphaSpreadPct)}
-                    </strong>
-                  </span>
-                </>
-              )}
-            </>
-          ) : (
-            <span className="font-sans text-[12px] text-[var(--color-muted)]">
-              Lịch sử tăng trưởng NAV sẽ cập nhật sau mỗi phiên giao dịch.
-            </span>
-          )}
-        </div>
+      {/* Row 1: Static Context + Controls Toolbar (NEVER wraps or shifts on hover!) */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-mono text-[11px] text-[var(--color-muted)] whitespace-nowrap tabular-nums">
+          {series.length > 0
+            ? windowSize === "all"
+              ? `Toàn kỳ · ${series.length} phiên`
+              : `${windowSize} phiên gần nhất`
+            : "Chuỗi NAV theo phiên"}
+        </span>
 
         {curvePoints.length > 1 && (
           <div className="flex shrink-0 items-center gap-1.5">
@@ -316,6 +222,105 @@ export function PortfolioEquityChart({
               {showTable ? "Biểu đồ" : "Bảng"}
             </button>
           </div>
+        )}
+      </div>
+
+      {/* Row 2: Fixed-Height Single-Line Live Readout Strip (0.00px Layout Shift on Hover!) */}
+      <div
+        aria-live="polite"
+        className="mt-1.5 mb-1.5 flex h-5 items-center gap-x-2.5 overflow-hidden whitespace-nowrap font-mono text-[11.5px] tabular-nums"
+      >
+        {focusedPt ? (
+          <>
+            <span className="text-[var(--color-muted)]">
+              Phiên{" "}
+              <strong className="font-medium text-[var(--color-ink)]">
+                {fmtShortDate(focusedPt.date)}
+              </strong>
+            </span>
+            {chartMode === "nav" ? (
+              <>
+                <span className="font-semibold text-[var(--color-ink)]">
+                  {fmtVnd(focusedPt.nav)}
+                </span>
+                <span
+                  className={`font-medium ${
+                    focusedPt.windowPortRetPct >= 0
+                      ? "text-[var(--color-gain)]"
+                      : "text-[var(--color-loss)]"
+                  }`}
+                >
+                  {signedPctVi(focusedPt.windowPortRetPct)}
+                </span>
+                <span className="text-[var(--color-line-strong)]">·</span>
+                <span className="text-[var(--color-muted)]">
+                  VNI{" "}
+                  <strong
+                    className={`font-medium ${
+                      focusedPt.vniRetPct >= 0
+                        ? "text-[var(--color-gain)]"
+                        : "text-[var(--color-loss)]"
+                    }`}
+                  >
+                    {signedPctVi(focusedPt.vniRetPct)}
+                  </strong>
+                </span>
+                <span className="text-[var(--color-line-strong)]">·</span>
+                <span className="text-[var(--color-muted)]">
+                  Sụt giảm{" "}
+                  <strong className="font-medium text-[var(--color-ink)]">
+                    {fmtPctVi(focusedPt.ddPct, 2)}
+                  </strong>
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="inline-flex items-center gap-1.5 text-[var(--color-ink)]">
+                  <span className="h-2 w-2 rounded-full bg-[var(--color-gain)]" />
+                  Danh mục{" "}
+                  <strong
+                    className={
+                      focusedPt.windowPortRetPct >= 0
+                        ? "text-[var(--color-gain)]"
+                        : "text-[var(--color-loss)]"
+                    }
+                  >
+                    {signedPctVi(focusedPt.windowPortRetPct)}
+                  </strong>
+                </span>
+                <span className="inline-flex items-center gap-1.5 text-[var(--color-ink-2)]">
+                  <span className="h-0.5 w-3 bg-[var(--color-mineral)]" />
+                  VN-Index{" "}
+                  <strong
+                    className={
+                      focusedPt.vniRetPct >= 0
+                        ? "text-[var(--color-gain)]"
+                        : "text-[var(--color-loss)]"
+                    }
+                  >
+                    {signedPctVi(focusedPt.vniRetPct)}
+                  </strong>
+                </span>
+                <span className="text-[var(--color-line-strong)]">·</span>
+                <span className="text-[var(--color-muted)]">
+                  Chênh lệch{" "}
+                  <strong
+                    className={
+                      focusedPt.alphaSpreadPct >= 0
+                        ? "text-[var(--color-gain)]"
+                        : "text-[var(--color-loss)]"
+                    }
+                  >
+                    {signedPctVi(focusedPt.alphaSpreadPct)}
+                  </strong>
+                </span>
+              </>
+            )}
+          </>
+        ) : (
+          <span className="font-sans text-[12px] text-[var(--color-muted)]">
+            Lịch sử tăng trưởng NAV sẽ cập nhật sau mỗi phiên giao dịch.
+          </span>
         )}
       </div>
 
