@@ -223,7 +223,11 @@ export const FloatingDrawingToolbar: React.FC<FloatingDrawingToolbarProps> = ({
               className="flex-1 text-xs px-2 py-1 rounded border border-current/20 bg-transparent focus:outline-none focus:border-[#2962FF]"
               autoFocus
               onKeyDown={(e) => {
-                if (e.key === "Enter") setShowTextEditor(false)
+                if (e.key === "Enter") {
+                  e.preventDefault()
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                  setShowTextEditor(false)
+                }
               }}
             />
             <button

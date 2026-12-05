@@ -245,7 +245,7 @@ export function normalizeOrdersAndRoundTrips(rawOrders: Record<string, unknown>[
   let buyCount = 0
   let sellCount = 0
 
-  const chronological = [...rawOrders].reverse()
+  const chronological = rawOrders.toReversed()
   for (let i = 0; i < chronological.length; i++) {
     const raw = chronological[i]
     const symbol = String(raw.symbol ?? raw.ticker ?? "").trim().toUpperCase()
@@ -373,7 +373,7 @@ export function normalizeOrdersAndRoundTrips(rawOrders: Record<string, unknown>[
       holdingDays,
       firstDate: b.firstDate,
       lastDate: b.lastDate,
-      orders: [...b.orders].reverse(),
+      orders: b.orders.toReversed(),
     })
   }
 

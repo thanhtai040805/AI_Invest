@@ -22,9 +22,20 @@ export function extractStockModalSymbol(to: string): string | null {
   }
 }
 
+let stockModalPreloaded = false
+
+export function preloadStockModal() {
+  if (stockModalPreloaded || typeof window === "undefined") return
+  stockModalPreloaded = true
+  void import("../components/StockDetailView").catch(() => {
+    stockModalPreloaded = false
+  })
+}
+
 export function openStockModal(symbol: string, symbols?: string[]) {
   const clean = symbol.trim().toUpperCase()
   if (!clean || typeof window === "undefined") return
+  preloadStockModal()
   window.dispatchEvent(
     new CustomEvent<StockModalEventDetail>(STOCK_MODAL_EVENT, {
       detail: { symbol: clean, symbols },
@@ -65,10 +76,9 @@ export function Link({
   onClick?: () => void
   title?: string
 }) {
-  const path = usePathname()
   const stockSym = extractStockModalSymbol(to)
   if (stockSym) {
-    const fallbackHref = `${path || "/agent"}?stock=${encodeURIComponent(stockSym)}`
+    const fallbackHref = `?stock=${encodeURIComponent(stockSym)}`
     const resolvedTitle = title ?? `Mở biểu đồ & chi tiết cổ phiếu ${stockSym}`
     const handleStockClick = (e: MouseEvent<HTMLAnchorElement>) => {
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
@@ -81,7 +91,14 @@ export function Link({
       openStockModal(stockSym)
     }
     return (
-      <a href={fallbackHref} className={className} title={resolvedTitle} onClick={handleStockClick}>
+      <a
+        href={fallbackHref}
+        className={className}
+        title={resolvedTitle}
+        onMouseEnter={preloadStockModal}
+        onFocus={preloadStockModal}
+        onClick={handleStockClick}
+      >
         {children}
       </a>
     )

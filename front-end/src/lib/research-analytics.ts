@@ -727,7 +727,7 @@ export function filterAndSortTheses(
     i.lifecycleStage === "active_buyable" ||
     i.lifecycleStage === "active_extended"
 
-  return [...filtered].sort((a, b) => {
+  return filtered.toSorted((a, b) => {
     if (params.sortBy === "smart") {
       if (a.lifecyclePriority !== b.lifecyclePriority) {
         return a.lifecyclePriority - b.lifecyclePriority

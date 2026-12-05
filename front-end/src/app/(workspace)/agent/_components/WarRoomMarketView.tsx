@@ -51,8 +51,8 @@ function stackedBandPath(
   const forward = topPts
     .map((p, i) => `${i === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
     .join(" ")
-  const backward = [...botPts]
-    .reverse()
+  const backward = botPts
+    .toReversed()
     .map((p) => `L ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
     .join(" ")
   return `${forward} ${backward} Z`
@@ -329,7 +329,7 @@ export function WarRoomMarketView({
 
   const defaultFeaturedSector = useMemo<SectorRrgPoint | null>(() => {
     if (!rrg || rrg.points.length === 0) return null
-    return [...rrg.points].sort((a, b) => b.rs5d - a.rs5d)[0] ?? null
+    return rrg.points.toSorted((a, b) => b.rs5d - a.rs5d)[0] ?? null
   }, [rrg])
 
   const activeSector = useMemo<SectorRrgPoint | null>(() => {
@@ -353,7 +353,7 @@ export function WarRoomMarketView({
       return { pt, cx, cy, r }
     })
 
-    const ranked = [...bubbles].sort((a, b) => {
+    const ranked = bubbles.toSorted((a, b) => {
       const aFocus = activeSector?.sector === a.pt.sector ? 1 : 0
       const bFocus = activeSector?.sector === b.pt.sector ? 1 : 0
       if (aFocus !== bFocus) return bFocus - aFocus
@@ -650,7 +650,7 @@ export function WarRoomMarketView({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--color-line)]/55">
-                    {[...points].reverse().map((p) => (
+                    {points.toReversed().map((p) => (
                       <tr key={p.fullDate} className="hover:bg-[var(--color-paper)]/65">
                         <td className="py-1.5 pr-2 text-[var(--color-ink-2)]">{displayDate(p.fullDate)}</td>
                         <td
@@ -989,8 +989,8 @@ export function WarRoomMarketView({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--color-line)]/55">
-                    {[...rrg.points]
-                      .sort((a, b) => b.rs5d - a.rs5d)
+                    {rrg.points
+                      .toSorted((a, b) => b.rs5d - a.rs5d)
                       .map((pt) => (
                         <tr key={pt.sector} className="hover:bg-[var(--color-paper)]/65">
                           <td className="py-1.5 pr-2 font-sans font-medium text-[var(--color-ink)]">

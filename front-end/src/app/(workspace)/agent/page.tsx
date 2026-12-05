@@ -37,15 +37,25 @@ import {
   buildTickerVerdictDossier,
   localizeWarRoomStatus,
 } from "@/lib/war-room-analytics"
-import {
-  WarRoomVerdictView,
-  type RailTickerItem,
-} from "./_components/WarRoomVerdictView"
-import { WarRoomMarketView } from "./_components/WarRoomMarketView"
-import { WarRoomFundView } from "./_components/WarRoomFundView"
+import dynamic from "next/dynamic"
 import type { SectorStrengthPayload } from "@/components/SectorStrengthChart"
-import { WarRoomAuditView, type AuditLogItem } from "./_components/WarRoomAuditView"
-import { WarRoomMethodologyModal } from "./_components/WarRoomMethodologyModal"
+import { WarRoomMarketView } from "./_components/WarRoomMarketView"
+import type { RailTickerItem } from "./_components/WarRoomVerdictView"
+import type { AuditLogItem } from "./_components/WarRoomAuditView"
+
+const WarRoomVerdictView = dynamic(() =>
+  import("./_components/WarRoomVerdictView").then((m) => m.WarRoomVerdictView)
+)
+const WarRoomFundView = dynamic(() =>
+  import("./_components/WarRoomFundView").then((m) => m.WarRoomFundView)
+)
+const WarRoomAuditView = dynamic(() =>
+  import("./_components/WarRoomAuditView").then((m) => m.WarRoomAuditView)
+)
+const WarRoomMethodologyModal = dynamic(
+  () => import("./_components/WarRoomMethodologyModal").then((m) => m.WarRoomMethodologyModal),
+  { ssr: false }
+)
 
 interface AgentResponse {
   dates?: string[]
@@ -171,30 +181,13 @@ function WarRoom({
   const [symbol, setSymbol] = useState<string>(initialSymbol)
   const [methodologyOpen, setMethodologyOpen] = useState<boolean>(false)
 
-  const resource = useResource(async () => {
-    const today = vietnamDate()
-    const resolveReport = async (): Promise<AgentResponse> => {
-      if (selectedDate !== null) {
-        return (await workspaceApi.agent(selectedDate || undefined)) as AgentResponse
-      }
-      const todayRes = (await workspaceApi.agent(today)) as AgentResponse
-      const hasTodayData =
-        (todayRes?.theses?.length ?? 0) > 0 ||
-        (todayRes?.decisions?.length ?? 0) > 0 ||
-        (todayRes?.logs?.some((g) => (g.entries?.length ?? 0) > 0) ?? false)
-      if (todayRes?.dates?.length && (!hasTodayData || !todayRes.dates.includes(today))) {
-        return (await workspaceApi.agent(todayRes.dates[0])) as AgentResponse
-      }
-      return todayRes
-    }
-
-    const report = await resolveReport()
-    const msGroup = (report?.logs || []).find((g) => g.agent === "market_surveillance")
-    return {
-      report,
-      msEntries: report?.msHistory?.length ? report.msHistory : msGroup?.entries || [],
-    }
-  }, [selectedDate])
+  const resource = useResource<AgentResponse>(
+    () =>
+      selectedDate !== null
+        ? (workspaceApi.agent(selectedDate || undefined) as Promise<AgentResponse>)
+        : (workspaceApi.agentLatest(vietnamDate()) as Promise<AgentResponse>),
+    [selectedDate]
+  )
 
   const accountResource = useResource<PortfolioSnapshot>(() => workspaceApi.agentPortfolio(), [])
   const researchResource = useResource<{ theses?: RecordData[] }>(() => workspaceApi.research(), [])
@@ -228,8 +221,12 @@ function WarRoom({
     return [...unique]
   }, [researchResource.data?.theses])
 
-  const data = resource.data?.report ?? null
-  const msHistorySeries = useMemo(() => resource.data?.msEntries ?? [], [resource.data?.msEntries])
+  const data = resource.data ?? null
+  const msHistorySeries = useMemo(() => {
+    if (!data) return []
+    if (data.msHistory?.length) return data.msHistory
+    return (data.logs || []).find((g) => g.agent === "market_surveillance")?.entries || []
+  }, [data])
   const todayDate = vietnamDate()
 
   const date =

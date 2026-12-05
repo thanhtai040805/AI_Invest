@@ -17,8 +17,12 @@ import {
   type RawResearchThesis,
   type ResearchLiveContext,
 } from "@/lib/research-analytics"
+import dynamic from "next/dynamic"
 import { ResearchDossierView } from "./_components/ResearchDossierView"
-import { ResearchHistoryView } from "./_components/ResearchHistoryView"
+
+const ResearchHistoryView = dynamic(() =>
+  import("./_components/ResearchHistoryView").then((m) => m.ResearchHistoryView)
+)
 
 type ResearchTab = "latest" | "history"
 

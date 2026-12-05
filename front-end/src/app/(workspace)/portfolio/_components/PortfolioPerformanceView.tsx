@@ -234,12 +234,12 @@ export function PortfolioPerformanceView({
       const hit = sectors.find((s) => s.sectorCode === selectedSector)
       if (hit) return hit
     }
-    return [...sectors].sort((a, b) => b.pnlVnd - a.pnlVnd)[0] ?? sectors[0]
+    return sectors.toSorted((a, b) => b.pnlVnd - a.pnlVnd)[0] ?? sectors[0]
   }, [sectors, hoveredSectorCode, selectedSector])
 
   const sectorHighlights = useMemo(() => {
     if (sectors.length === 0) return null
-    const byPnl = [...sectors].sort((a, b) => b.pnlVnd - a.pnlVnd)
+    const byPnl = sectors.toSorted((a, b) => b.pnlVnd - a.pnlVnd)
     const leader = byPnl[0]
     const laggard = byPnl[byPnl.length - 1]
     const top2Weight = sectors.slice(0, 2).reduce((sum, s) => sum + s.weightPct, 0)
@@ -264,7 +264,7 @@ export function PortfolioPerformanceView({
     const base = selectedSector
       ? closedTrades.filter((t) => t.sectorCode === selectedSector)
       : closedTrades
-    const sorted = [...base].sort((a, b) => {
+    const sorted = base.toSorted((a, b) => {
       const mul = sortDir === "asc" ? 1 : -1
       if (sortKey === "sym") return a.sym.localeCompare(b.sym) * mul
       const av = (a[sortKey] ?? 0) as number
@@ -351,7 +351,7 @@ export function PortfolioPerformanceView({
 
   const activeScatterPoint =
     allScatterPoints.find((t) => t.key === hoveredScatterKey) ??
-    [...allScatterPoints].sort((a, b) => b.retPct - a.retPct)[0] ??
+    allScatterPoints.toSorted((a, b) => b.retPct - a.retPct)[0] ??
     null
 
   const focusedMonthStat = useMemo(() => {
@@ -396,7 +396,7 @@ export function PortfolioPerformanceView({
         items.length > 0 ? items.reduce((sum, t) => sum + t.retPct, 0) / items.length : null
       const topTrade =
         items.length > 0
-          ? [...items].sort((a, b) => Math.abs(b.pnlVnd) - Math.abs(a.pnlVnd))[0]
+          ? items.toSorted((a, b) => Math.abs(b.pnlVnd) - Math.abs(a.pnlVnd))[0]
           : null
       return {
         ...def,
@@ -1211,7 +1211,7 @@ export function PortfolioPerformanceView({
 
                     const labelLayouts = new Map<string, PerfScatterLabelLayout>()
                     const placedBoxes: { x0: number; x1: number; y0: number; y1: number }[] = []
-                    const ordered = [...nodes].sort((a, b) => a.cx - b.cx || b.cy - a.cy)
+                    const ordered = nodes.toSorted((a, b) => a.cx - b.cx || b.cy - a.cy)
 
                     for (const n of ordered) {
                       const candidates: PerfScatterLabelLayout[] = [

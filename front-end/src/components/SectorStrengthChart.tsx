@@ -406,45 +406,67 @@ export function SectorStrengthChart({
     return computeEndpointLabelLayout(rawItems, 5.2, 90.0, 4.3)
   }, [visibleSeries, isCrowdMode, defaultFocusSet, minVal, maxVal, PLOT_H, clampedSet])
 
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const el = chartContainerRef.current
-    if (!el || computed.dates.length < 2 || visibleSeries.length === 0) return
-    const rect = el.getBoundingClientRect()
-    if (!rect.width || !rect.height) return
+  const pointerRafRef = useRef<number | null>(null)
+  const pendingPointerRef = useRef<{ clientX: number; clientY: number } | null>(null)
 
-    const relX = e.clientX - rect.left
-    const relY = e.clientY - rect.top
-    const svgX = (relX / rect.width) * SVG_W
-    const svgY = (relY / rect.height) * SVG_H
-
-    if (svgX > SVG_W - PAD_R + 12) return
-
-    const len = computed.dates.length
-    const ratio = Math.min(1, Math.max(0, (svgX - PAD_L) / PLOT_W))
-    const dateIdx = Math.round(ratio * (len - 1))
-    setHoveredDateIdx(dateIdx)
-
-    let bestSector: string | null = null
-    let bestDist = 34
-    for (const s of visibleSeries) {
-      const val = s.rsSeries[dateIdx]
-      if (val === undefined) continue
-      const cy = yAt(val)
-      const dist = Math.abs(cy - svgY)
-      if (dist < bestDist) {
-        bestDist = dist
-        bestSector = s.sector
+  useEffect(() => {
+    return () => {
+      if (pointerRafRef.current !== null) {
+        window.cancelAnimationFrame(pointerRafRef.current)
       }
     }
+  }, [])
 
-    setHoveredSector(bestSector)
-    const rightBound = rect.width * ((SVG_W - PAD_R) / SVG_W)
-    const popX = relX + 245 > rightBound ? Math.max(58, relX - 244) : relX + 18
-    const popY = relY + 230 > rect.height ? Math.max(12, relY - 220) : relY + 14
-    setPopupPos({ x: popX, y: popY })
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    pendingPointerRef.current = { clientX: e.clientX, clientY: e.clientY }
+    if (pointerRafRef.current !== null) return
+    pointerRafRef.current = window.requestAnimationFrame(() => {
+      pointerRafRef.current = null
+      const pt = pendingPointerRef.current
+      const el = chartContainerRef.current
+      if (!pt || !el || computed.dates.length < 2 || visibleSeries.length === 0) return
+      const rect = el.getBoundingClientRect()
+      if (!rect.width || !rect.height) return
+
+      const relX = pt.clientX - rect.left
+      const relY = pt.clientY - rect.top
+      const svgX = (relX / rect.width) * SVG_W
+      const svgY = (relY / rect.height) * SVG_H
+
+      if (svgX > SVG_W - PAD_R + 12) return
+
+      const len = computed.dates.length
+      const ratio = Math.min(1, Math.max(0, (svgX - PAD_L) / PLOT_W))
+      const dateIdx = Math.round(ratio * (len - 1))
+      setHoveredDateIdx((prev) => (prev === dateIdx ? prev : dateIdx))
+
+      let bestSector: string | null = null
+      let bestDist = 34
+      for (const s of visibleSeries) {
+        const val = s.rsSeries[dateIdx]
+        if (val === undefined) continue
+        const cy = yAt(val)
+        const dist = Math.abs(cy - svgY)
+        if (dist < bestDist) {
+          bestDist = dist
+          bestSector = s.sector
+        }
+      }
+
+      setHoveredSector((prev) => (prev === bestSector ? prev : bestSector))
+      const rightBound = rect.width * ((SVG_W - PAD_R) / SVG_W)
+      const popX = Math.round(relX + 245 > rightBound ? Math.max(58, relX - 244) : relX + 18)
+      const popY = Math.round(relY + 230 > rect.height ? Math.max(12, relY - 220) : relY + 14)
+      setPopupPos((prev) => (prev.x === popX && prev.y === popY ? prev : { x: popX, y: popY }))
+    })
   }
 
   const handlePointerLeave = () => {
+    pendingPointerRef.current = null
+    if (pointerRafRef.current !== null) {
+      window.cancelAnimationFrame(pointerRafRef.current)
+      pointerRafRef.current = null
+    }
     setHoveredSector(null)
     setHoveredDateIdx(null)
   }

@@ -231,7 +231,7 @@ function AuditRow({ agent, entry, index }: { agent: string; entry: RecordData; i
   return (
     <details
       onToggle={(e) => setOpened(e.currentTarget.open)}
-      className="cv-log group px-5 py-3 open:bg-[var(--color-paper)]/45 transition-colors"
+      className={`${index >= 10 ? "cv-log " : ""}group px-5 py-3 open:bg-[var(--color-paper)]/45 transition-colors`}
     >
       <summary className="cursor-pointer list-none focus-visible:outline-2 focus-visible:outline-[var(--color-mineral)] rounded">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
@@ -401,7 +401,7 @@ export function WarRoomAuditView({
         ? stageFilteredLogs
         : stageFilteredLogs.filter((l) => l.agent === agentFilter)
     if (sortOrder === "newest") return filtered
-    return [...filtered].sort((a, b) => {
+    return filtered.toSorted((a, b) => {
       const stepA = PIPELINE_EXECUTION_ORDER[a.agent] ?? 99
       const stepB = PIPELINE_EXECUTION_ORDER[b.agent] ?? 99
       if (stepA !== stepB) return stepA - stepB

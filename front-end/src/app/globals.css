@@ -310,14 +310,28 @@ body {
   }
 }
 
-.cv-card {
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.cv-section {
   content-visibility: auto;
-  contain-intrinsic-size: auto 320px;
+  contain-intrinsic-size: auto none auto 420px;
+}
+
+.cv-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 46px;
 }
 
 .cv-log {
   content-visibility: auto;
-  contain-intrinsic-size: auto 56px;
+  contain-intrinsic-size: auto none auto 56px;
 }
 
 .no-scrollbar {
@@ -407,6 +421,9 @@ a:focus:not(:focus-visible) {
     linear-gradient(#000 0 0) content-box,
     linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
   mask-composite: exclude;
   pointer-events: none;
 }

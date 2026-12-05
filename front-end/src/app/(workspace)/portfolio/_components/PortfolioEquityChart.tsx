@@ -352,7 +352,7 @@ export function PortfolioEquityChart({
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--color-line)]/55">
-              {[...series].reverse().map((pt) => (
+              {series.toReversed().map((pt) => (
                 <tr key={pt.date} className="hover:bg-[var(--color-paper)]/60">
                   <td className="py-1.5 pr-3 text-[var(--color-ink-2)]">{fmtShortDate(pt.date)}</td>
                   <td className="px-3 py-1.5 text-right text-[var(--color-ink)]">{fmtVnd(pt.nav)}</td>

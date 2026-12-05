@@ -238,8 +238,7 @@ export const StrategyTesterPanel: React.FC<StrategyTesterPanelProps> = ({
                 </thead>
                 <tbody className="divide-y divide-[var(--color-line)]/60">
                   {report.trades
-                    .slice()
-                    .reverse()
+                    .toReversed()
                     .map((tr) => (
                       <tr key={tr.tradeNo} className="hover:bg-[var(--color-soft)]/60">
                         <td className="py-1 pr-2 text-[var(--color-muted)]">#{tr.tradeNo}</td>

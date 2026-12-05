@@ -27,18 +27,26 @@ import {
   registerCustomScripts,
   TV_INDICATOR_REGISTRY,
 } from "../indicators/registry"
+import dynamic from "next/dynamic"
 import {
   ChartSettingsModal,
   DEFAULT_TV_CHART_SETTINGS,
 } from "../modals/ChartSettingsModal"
-import { IndicatorsModal } from "../modals/IndicatorsModal"
-import { ObjectTreeModal } from "../modals/ObjectTreeModal"
 import { BottomToolbar } from "../toolbars/BottomToolbar"
 import { FloatingDrawingToolbar } from "../toolbars/FloatingDrawingToolbar"
 import { LeftDrawingToolbar } from "../toolbars/LeftDrawingToolbar"
 import { PaneLegend } from "../toolbars/PaneLegend"
 import { StrategyTesterPanel } from "../toolbars/StrategyTesterPanel"
 import { TopHeaderToolbar } from "../toolbars/TopHeaderToolbar"
+
+const IndicatorsModal = dynamic(
+  () => import("../modals/IndicatorsModal").then((m) => m.IndicatorsModal),
+  { ssr: false }
+)
+const ObjectTreeModal = dynamic(
+  () => import("../modals/ObjectTreeModal").then((m) => m.ObjectTreeModal),
+  { ssr: false }
+)
 import type {
   TvCandle,
   TvChartSettings,
@@ -911,11 +919,13 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
     }
   }, [])
 
-  // ResizeObserver for Responsive High-DPI Canvas (with post-fullscreen settle frames)
+  // ResizeObserver for Responsive High-DPI Canvas (coalesced to rAF to keep sidebar width transitions 60fps)
   useEffect(() => {
     const el = canvasWrapperRef.current
     if (!el) return
+    let roRafId: number | null = null
     const updateSize = () => {
+      roRafId = null
       const rect = el.getBoundingClientRect()
       if (rect.width > 40 && rect.height > 40) {
         const nextW = Math.floor(rect.width)
@@ -925,13 +935,18 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
         )
       }
     }
+    const scheduleUpdateSize = () => {
+      if (roRafId !== null) return
+      roRafId = window.requestAnimationFrame(updateSize)
+    }
     updateSize()
     const rafId = window.requestAnimationFrame(updateSize)
     const settleTimer = window.setTimeout(updateSize, 90)
-    const ro = new ResizeObserver(updateSize)
+    const ro = new ResizeObserver(scheduleUpdateSize)
     ro.observe(el)
     return () => {
       window.cancelAnimationFrame(rafId)
+      if (roRafId !== null) window.cancelAnimationFrame(roRafId)
       window.clearTimeout(settleTimer)
       ro.disconnect()
     }
@@ -2710,7 +2725,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
       )}
 
       {/* 4. Modals: Indicators, Metrics & Strategies (287+ Unlocked Items), Object Tree & Data Window, Chart Settings */}
-      <IndicatorsModal
+      {indicatorsModalOpen && <IndicatorsModal
         isOpen={indicatorsModalOpen}
         isDark={isDark}
         activeIndicators={indicators}
@@ -2772,9 +2787,9 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
           setCustomScripts((prev) => prev.filter((s) => s.id !== scriptId))
           setIndicators((prev) => prev.filter((i) => i.id !== scriptId))
         }}
-      />
+      />}
 
-      <ObjectTreeModal
+      {objectTreeOpen && <ObjectTreeModal
         isOpen={objectTreeOpen}
         isDark={isDark}
         symbol={activeSymbol}
@@ -2805,15 +2820,15 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
           commitDrawings([])
           setSelectedDrawingId(null)
         }}
-      />
+      />}
 
-      <ChartSettingsModal
+      {settingsModalOpen && <ChartSettingsModal
         isOpen={settingsModalOpen}
         settings={settings}
         onClose={() => setSettingsModalOpen(false)}
         onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
         onResetSettings={() => setSettings(DEFAULT_TV_CHART_SETTINGS)}
-      />
+      />}
     </div>
   )
 }

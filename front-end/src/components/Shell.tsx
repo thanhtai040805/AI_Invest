@@ -8,6 +8,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react"
+import dynamic from "next/dynamic"
 import { createPortal } from "react-dom"
 import {
   BookOpenText,
@@ -28,8 +29,12 @@ import { useResource } from "../lib/api/use-resource"
 import { useRealtimeMarket } from "../lib/use-realtime"
 import { trackUserActivity } from "../lib/analytics-beacon"
 import { acquireBodyScrollLock } from "../lib/scroll-lock"
-import { StockDetailModal } from "./StockDetailView"
 import { PercentChange } from "./ui"
+
+const StockDetailModal = dynamic(
+  () => import("./StockDetailView").then((m) => m.StockDetailModal),
+  { ssr: false }
+)
 
 interface NavItem {
   label: string
@@ -107,14 +112,16 @@ function useIsApplePlatform(): boolean {
 const numberValue = (value: unknown) =>
   value == null || value === "" || !Number.isFinite(Number(value)) ? null : Number(value)
 
+const HOSE_PHASE_FORMATTER = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Ho_Chi_Minh",
+  weekday: "short",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+})
+
 function getHoseSessionPhase(now: Date): string {
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Asia/Ho_Chi_Minh",
-    weekday: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).formatToParts(now)
+  const parts = HOSE_PHASE_FORMATTER.formatToParts(now)
   const weekday = parts.find((p) => p.type === "weekday")?.value ?? "Mon"
   if (weekday === "Sat" || weekday === "Sun") return "Nghỉ cuối tuần"
   const hh = Number(parts.find((p) => p.type === "hour")?.value ?? 0)
@@ -154,12 +161,13 @@ function UserMenu() {
       .join("") || "AI"
 
   useEffect(() => {
+    if (!open) return
     const onDoc = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
     }
     document.addEventListener("mousedown", onDoc)
     return () => document.removeEventListener("mousedown", onDoc)
-  }, [])
+  }, [open])
 
   return (
     <div ref={ref} className="relative">
@@ -914,10 +922,11 @@ export function Shell({ children }: { children: ReactNode }) {
   }, [modalState.symbol, path])
 
   const overlayOpen = cmd || Boolean(modalState.symbol)
+  // StockDetailModal manages its own scroll lock; lock here only for CommandPalette
   useEffect(() => {
-    if (!overlayOpen) return
+    if (!cmd) return
     return acquireBodyScrollLock()
-  }, [overlayOpen])
+  }, [cmd])
 
   const activeIdx = modalState.symbol ? modalState.symbols.indexOf(modalState.symbol) : -1
 

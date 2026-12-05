@@ -28,6 +28,14 @@ const DATE_RANGES: { id: TvDateRange; label: string; title: string }[] = [
   { id: "ALL", label: "Tất cả", title: "Toàn bộ lịch sử dữ liệu" },
 ]
 
+const VN_CLOCK_FORMATTER = new Intl.DateTimeFormat("vi-VN", {
+  timeZone: "Asia/Ho_Chi_Minh",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false,
+})
+
 export const BottomToolbar: React.FC<BottomToolbarProps> = ({
   activeRange,
   scaleMode,
@@ -42,14 +50,7 @@ export const BottomToolbar: React.FC<BottomToolbarProps> = ({
   useEffect(() => {
     const updateClock = () => {
       try {
-        const now = new Date()
-        const timeStr = new Intl.DateTimeFormat("vi-VN", {
-          timeZone: "Asia/Ho_Chi_Minh",
-          hour: "2-digit",
-          minute: "2-digit",
-          second: "2-digit",
-          hour12: false,
-        }).format(now)
+        const timeStr = VN_CLOCK_FORMATTER.format(new Date())
         setVnClock(`${timeStr} (UTC+7)`)
       } catch {
         setVnClock("UTC+7")

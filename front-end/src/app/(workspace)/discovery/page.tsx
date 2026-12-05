@@ -155,16 +155,40 @@ function finiteNumber(value: unknown): number | null {
   return Number.isFinite(number) ? number : null
 }
 
+const VI_METRIC_FORMATTERS = new Map<number, Intl.NumberFormat>()
+const VI_DELTA_FORMATTER = new Intl.NumberFormat("vi-VN", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+})
+const VI_INT_FORMATTER = new Intl.NumberFormat("vi-VN")
+const SCREENER_THEME_CACHE = new Map<string, string>()
+
+function getViMetricFormatter(digits: number): Intl.NumberFormat {
+  let formatter = VI_METRIC_FORMATTERS.get(digits)
+  if (!formatter) {
+    formatter = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: digits })
+    VI_METRIC_FORMATTERS.set(digits, formatter)
+  }
+  return formatter
+}
+
+function getCachedScreenerTheme(symbol: string, rawSector: string): string {
+  const key = `${symbol}:${rawSector}`
+  const hit = SCREENER_THEME_CACHE.get(key)
+  if (hit !== undefined) return hit
+  const resolved = classifyVnTheme(symbol, rawSector)
+  SCREENER_THEME_CACHE.set(key, resolved)
+  return resolved
+}
+
 function formatMetric(value: unknown, digits = 2, suffix = ""): string {
   const number = finiteNumber(value)
-  return number === null
-    ? "—"
-    : new Intl.NumberFormat("vi-VN", { maximumFractionDigits: digits }).format(number) + suffix
+  return number === null ? "—" : getViMetricFormatter(digits).format(number) + suffix
 }
 
 function computeMedian(values: number[]): number | null {
   if (values.length === 0) return null
-  const sorted = [...values].sort((a, b) => a - b)
+  const sorted = values.toSorted((a, b) => a - b)
   const mid = Math.floor(sorted.length / 2)
   return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
 }
@@ -243,7 +267,7 @@ function describeActiveCriteria(filters: Record<string, unknown>): string[] {
   }
   const volMin = finiteNumber(filters.volumeMin)
   if (volMin !== null) {
-    tokens.push(`KL ≥ ${volMin.toLocaleString("vi-VN")}`)
+    tokens.push(`KL ≥ ${VI_INT_FORMATTER.format(volMin)}`)
   }
   return tokens
 }
@@ -270,7 +294,7 @@ function ScreenerDeltaChip({ value }: { value: number }) {
       }`}
     >
       {pos ? "+" : ""}
-      {value.toLocaleString("vi-VN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%
+      {VI_DELTA_FORMATTER.format(value)}%
     </span>
   )
 }
@@ -291,6 +315,7 @@ function DiscoveryWorkspace({
   initialSector: string
 }) {
   const [mode, setMode] = useState<DiscoveryMode>(initialMode)
+  const [hasOpenedScreener, setHasOpenedScreener] = useState<boolean>(initialMode === "screener")
   const [activeStrategyId, setActiveStrategyId] = useState<string>("all_liquid")
   const [showFilterMatrix, setShowFilterMatrix] = useState<boolean>(false)
   const [showSaveDrawer, setShowSaveDrawer] = useState<boolean>(false)
@@ -314,12 +339,18 @@ function DiscoveryWorkspace({
   )
 
   const builtinPresets = useResource<ScreenerPreset[]>(
-    async () => (await screenerApi.presets().catch(() => [])) as ScreenerPreset[],
-    [],
+    async () =>
+      hasOpenedScreener
+        ? ((await screenerApi.presets().catch(() => [])) as ScreenerPreset[])
+        : [],
+    [hasOpenedScreener],
   )
   const savedPresets = useResource<ScreenerPreset[]>(
-    async () => (await screenerApi.myPresets().catch(() => [])) as ScreenerPreset[],
-    [],
+    async () =>
+      hasOpenedScreener
+        ? ((await screenerApi.myPresets().catch(() => [])) as ScreenerPreset[])
+        : [],
+    [hasOpenedScreener],
   )
 
   const runScreener = async (filters: Record<string, unknown>) => {
@@ -371,11 +402,14 @@ function DiscoveryWorkspace({
 
   const handleModeChange = (next: DiscoveryMode) => {
     setMode(next)
-    if (next === "screener" && !hasFetchedScreenerRef.current) {
-      hasFetchedScreenerRef.current = true
-      setActiveStrategyId("all_liquid")
-      setDraft(draftFromFilters(DEFAULT_SCREENER_FILTERS))
-      void runScreener(DEFAULT_SCREENER_FILTERS)
+    if (next === "screener") {
+      setHasOpenedScreener(true)
+      if (!hasFetchedScreenerRef.current) {
+        hasFetchedScreenerRef.current = true
+        setActiveStrategyId("all_liquid")
+        setDraft(draftFromFilters(DEFAULT_SCREENER_FILTERS))
+        void runScreener(DEFAULT_SCREENER_FILTERS)
+      }
     }
   }
 
@@ -1077,7 +1111,7 @@ function DiscoveryWorkspace({
                       const symbol = String(stock.symbol || "")
                       const companyName = resolveCompanyName(stock, symbol)
                       const rawSector = typeof stock.sector === "string" ? stock.sector : ""
-                      const themeCode = classifyVnTheme(symbol, rawSector)
+                      const themeCode = getCachedScreenerTheme(symbol, rawSector)
                       const themeFull = formatSectorName(themeCode)
                       const themeShort = formatShortSectorName(themeCode)
                       const themeColor = getSectorColor(themeCode)
@@ -1088,7 +1122,10 @@ function DiscoveryWorkspace({
                       const volume = finiteNumber(stock.volume)
                       const roeNum = finiteNumber(stock.roe)
                       return (
-                        <tr key={symbol || index} className="group hover:bg-paper/75 transition-colors">
+                        <tr
+                          key={symbol || index}
+                          className={`${index >= 18 ? "cv-row " : ""}group hover:bg-paper/75 transition-colors`}
+                        >
                           <td className="pl-5 pr-3 py-2.5">
                             <Link
                               to={"/stock/" + encodeURIComponent(symbol)}
@@ -1152,8 +1189,8 @@ function DiscoveryWorkspace({
 
               <div className="mt-auto px-5 py-2.5 border-t border-line bg-surface flex flex-wrap items-center justify-between gap-3 text-[12px] shrink-0">
                 <span className="font-mono text-[11.5px] text-secondary tnum">
-                  Hiển thị {results.stocks.length.toLocaleString("vi-VN")} /{" "}
-                  {results.total.toLocaleString("vi-VN")} mã phù hợp · Sàn HOSE
+                  Hiển thị {VI_INT_FORMATTER.format(results.stocks.length)} /{" "}
+                  {VI_INT_FORMATTER.format(results.total)} mã phù hợp · Sàn HOSE
                 </span>
 
                 {results.stocks.length < results.total && (

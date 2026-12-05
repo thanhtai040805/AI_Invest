@@ -165,8 +165,8 @@ export function WarRoomVerdictView({
   }, [liveResearchTheses])
 
   const recentThesesList = useMemo(() => {
-    return [...liveResearchTheses]
-      .sort((a, b) => {
+    return liveResearchTheses
+      .toSorted((a, b) => {
         const dCmp = b.analysisDate.localeCompare(a.analysisDate)
         if (dCmp !== 0) return dCmp
         return a.lifecyclePriority - b.lifecyclePriority

@@ -375,6 +375,8 @@ export function TopHeaderToolbar({
                   onChange={(e) => setSymFilter(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && symFilter.trim()) {
+                      e.preventDefault()
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return
                       onSymbolChange?.(symFilter.trim().toUpperCase())
                       setSymMenuOpen(false)
                       setSymFilter("")

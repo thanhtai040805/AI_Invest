@@ -18,7 +18,7 @@ export function timestamp(row: RecordData): string {
 }
 
 export function newest(rows: RecordData[]): RecordData[] {
-  return [...rows].sort((a, b) => (Date.parse(timestamp(b)) || 0) - (Date.parse(timestamp(a)) || 0))
+  return rows.toSorted((a, b) => (Date.parse(timestamp(b)) || 0) - (Date.parse(timestamp(a)) || 0))
 }
 
 export function cleanText(text: unknown): string {

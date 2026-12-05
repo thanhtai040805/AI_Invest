@@ -251,6 +251,7 @@ export function FinancialCalendar({
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   e.preventDefault()
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return
                   commitYearDraft()
                 }
               }}

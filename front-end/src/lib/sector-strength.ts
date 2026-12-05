@@ -164,8 +164,8 @@ export function computeSectorStrengthSeries({
     }
   })
 
-  const ranked = [...baseSeries]
-    .sort((a, b) => b.latestRs - a.latestRs)
+  const ranked = baseSeries
+    .toSorted((a, b) => b.latestRs - a.latestRs)
     .map((item, idx) => ({ ...item, rank: idx + 1 }))
 
   return {

@@ -42,12 +42,29 @@ import {
   StatusBadge,
   StepUpSudoModal,
 } from "./AdminPrimitives"
+import dynamic from "next/dynamic"
 import { ExecutiveOverviewModule } from "./ExecutiveOverviewModule"
-import { OrderBookAnalyticsModule } from "./OrderBookAnalyticsModule"
-import { Quant12AgentsModule } from "./Quant12AgentsModule"
-import { TokenManagementModule } from "./TokenManagementModule"
-import { TrafficRadarModule } from "./TrafficRadarModule"
-import { UserManagementModule } from "./UserManagementModule"
+
+const OrderBookAnalyticsModule = dynamic(
+  () => import("./OrderBookAnalyticsModule").then((m) => m.OrderBookAnalyticsModule),
+  { ssr: false }
+)
+const Quant12AgentsModule = dynamic(
+  () => import("./Quant12AgentsModule").then((m) => m.Quant12AgentsModule),
+  { ssr: false }
+)
+const TokenManagementModule = dynamic(
+  () => import("./TokenManagementModule").then((m) => m.TokenManagementModule),
+  { ssr: false }
+)
+const TrafficRadarModule = dynamic(
+  () => import("./TrafficRadarModule").then((m) => m.TrafficRadarModule),
+  { ssr: false }
+)
+const UserManagementModule = dynamic(
+  () => import("./UserManagementModule").then((m) => m.UserManagementModule),
+  { ssr: false }
+)
 
 export type ModuleId = "overview" | "traffic" | "users" | "tokens" | "orders" | "quant" | "sag" | "security"
 

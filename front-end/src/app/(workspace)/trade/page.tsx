@@ -663,8 +663,9 @@ export default function TradePage() {
 
   const sessionState = computeTradingSession()
 
-  // Close symbol dropdown on outside click
+  // Close symbol dropdown on outside click (attached only while open)
   useEffect(() => {
+    if (!symDropdownOpen) return
     function onOutside(e: MouseEvent) {
       if (symDropdownRef.current && !symDropdownRef.current.contains(e.target as Node)) {
         setSymDropdownOpen(false)
@@ -672,7 +673,7 @@ export default function TradePage() {
     }
     document.addEventListener("mousedown", onOutside)
     return () => document.removeEventListener("mousedown", onOutside)
-  }, [])
+  }, [symDropdownOpen])
 
   // Dismiss modals/popovers on Escape
   useEffect(() => {
@@ -1499,6 +1500,8 @@ export default function TradePage() {
                     onChange={(e) => setSymQuery(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && symQuery.trim()) {
+                        e.preventDefault()
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return
                         const first = searchableUniverse[0]?.symbol ?? symQuery.trim().toUpperCase()
                         selectSymbol(first)
                       }

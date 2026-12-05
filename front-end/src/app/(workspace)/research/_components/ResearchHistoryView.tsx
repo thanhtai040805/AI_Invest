@@ -243,10 +243,10 @@ export function ResearchHistoryView({
           </div>
         ) : (
           <div className="divide-y divide-[var(--color-line)]/70">
-            {items.map((item) => (
+            {items.map((item, idx) => (
               <details
                 key={item.key}
-                className="cv-log group px-5 py-3 open:bg-[var(--color-paper)]/45 transition-colors"
+                className={`${idx >= 10 ? "cv-log " : ""}group px-5 py-3 open:bg-[var(--color-paper)]/45 transition-colors`}
               >
                 <summary className="cursor-pointer list-none focus-visible:outline-2 focus-visible:outline-[var(--color-mineral)] rounded">
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">

@@ -74,7 +74,7 @@ export function PortfolioLedgerView({
       return true
     })
 
-    return [...base].sort((a, b) => {
+    return base.toSorted((a, b) => {
       const mul = sortDir === "asc" ? 1 : -1
       if (sortKey === "symbol") return a.symbol.localeCompare(b.symbol) * mul
       if (sortKey === "date") {
@@ -266,7 +266,7 @@ export function PortfolioLedgerView({
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--color-line)]/55 font-mono tabular-nums whitespace-nowrap">
-              {filteredOrders.slice(0, visibleLimit).map((ord) => {
+              {filteredOrders.slice(0, visibleLimit).map((ord, idx) => {
                 const isBuy = ord.side === "BUY"
                 const relatedTrade = closedBySym.get(ord.symbol)
                 const dotCls =
@@ -285,7 +285,7 @@ export function PortfolioLedgerView({
                 return (
                   <tr
                     key={ord.id}
-                    className="group hover:bg-[var(--color-paper)]/75 transition-colors"
+                    className={`${idx >= 18 ? "cv-row " : ""}group hover:bg-[var(--color-paper)]/75 transition-colors`}
                   >
                     <td className="py-2.5 pl-5 pr-3 text-[var(--color-ink-2)]">
                       {fmtVietnamDateTime(ord.executedAt || ord.createdAt, true)}

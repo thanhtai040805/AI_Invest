@@ -543,20 +543,37 @@ function ExpectedVolCell({
   )
 }
 
+const VI_PRICE_2DEC_FORMATTER = new Intl.NumberFormat("vi-VN", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+})
+const SUPER_STOCK_THEME_CACHE = new Map<string, string>()
+
+function getCachedSuperStockTheme(code: string, rawSector: string): string {
+  const key = `${code}:${rawSector}`
+  const hit = SUPER_STOCK_THEME_CACHE.get(key)
+  if (hit !== undefined) return hit
+  const resolved = classifyVnTheme(code, rawSector)
+  SUPER_STOCK_THEME_CACHE.set(key, resolved)
+  return resolved
+}
+
 function Intraday15mCountdown() {
-  const [now, setNow] = useState<Date | null>(null)
+  const [countdown, setCountdown] = useState<string | null>(null)
   useEffect(() => {
-    const init = window.setTimeout(() => setNow(new Date()), 0)
-    const id = window.setInterval(() => setNow(new Date()), 1000)
+    let timerId: number | undefined
+    const tick = () => {
+      const next = computeTradingSession(new Date()).countdown15m
+      setCountdown((prev) => (prev === next ? prev : next))
+      timerId = window.setTimeout(tick, next ? 1_000 : 30_000)
+    }
+    timerId = window.setTimeout(tick, 0)
     return () => {
-      window.clearTimeout(init)
-      window.clearInterval(id)
+      if (timerId !== undefined) window.clearTimeout(timerId)
     }
   }, [])
-  if (!now) return null
-  const { countdown15m } = computeTradingSession(now)
-  if (!countdown15m) return null
-  return <Pill tone="gold">Chu kỳ 15p · {countdown15m}</Pill>
+  if (!countdown) return null
+  return <Pill tone="gold">Chu kỳ 15p · {countdown}</Pill>
 }
 
 function TradingStatusPriceCell({
@@ -570,12 +587,7 @@ function TradingStatusPriceCell({
   close: number
   changePct: number
 }) {
-  const formatted = Number.isFinite(close)
-    ? close.toLocaleString("vi-VN", {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      })
-    : "—"
+  const formatted = Number.isFinite(close) ? VI_PRICE_2DEC_FORMATTER.format(close) : "—"
   return (
     <div className="inline-flex items-center justify-end gap-2 whitespace-nowrap tnum">
       {top5Signal && marketRegimeUp && (
@@ -818,7 +830,7 @@ export function SuperStocksTable({
 
   const allVolumeSurges = useMemo(
     () =>
-      [...allItems]
+      allItems
         .filter((it) => {
           const surge = it.surge_pct_excl ?? it.average
           if (it.tao_lap_surge) return true
@@ -847,14 +859,14 @@ export function SuperStocksTable({
     () =>
       allItems.map((it) => ({
         ...it,
-        sector: classifyVnTheme(it.code, it.sector),
+        sector: getCachedSuperStockTheme(it.code, it.sector),
       })),
     [allItems],
   )
 
   const tradingEligibleItems = useMemo(
     () =>
-      [...itemsWithTheme]
+      itemsWithTheme
         .filter((it) => it.trading_score != null && Number.isFinite(it.trading_score))
         .sort((a, b) => {
           if (marketRegimeUp) {
@@ -944,12 +956,12 @@ export function SuperStocksTable({
     })
 
     if (quickFilter === "tao_lap") {
-      return [...list].sort((a, b) => (b.surge_pct_excl ?? b.average) - (a.surge_pct_excl ?? a.average))
+      return list.toSorted((a, b) => (b.surge_pct_excl ?? b.average) - (a.surge_pct_excl ?? a.average))
     }
     if (strategy === "trading") {
-      return [...list].sort((a, b) => (b.bottom_score ?? 0) - (a.bottom_score ?? 0))
+      return list.toSorted((a, b) => (b.bottom_score ?? 0) - (a.bottom_score ?? 0))
     }
-    return [...list].sort((a, b) => (b.vsa_score ?? 0) - (a.vsa_score ?? 0))
+    return list.toSorted((a, b) => (b.vsa_score ?? 0) - (a.vsa_score ?? 0))
   }, [
     itemsWithTheme,
     tradingEligibleItems,

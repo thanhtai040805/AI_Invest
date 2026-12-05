@@ -26,10 +26,23 @@ import {
   type EquityWindowSize,
   type PersonalCharter,
 } from "@/lib/portfolio-analytics"
+import dynamic from "next/dynamic"
 import { PortfolioEquityChart } from "./_components/PortfolioEquityChart"
-import { PortfolioPerformanceView } from "./_components/PortfolioPerformanceView"
-import { PortfolioLedgerView, StockTradeAuditDrawer } from "./_components/PortfolioLedgerView"
-import { PersonalCharterModal } from "./_components/PersonalCharterModal"
+
+const PortfolioPerformanceView = dynamic(() =>
+  import("./_components/PortfolioPerformanceView").then((m) => m.PortfolioPerformanceView)
+)
+const PortfolioLedgerView = dynamic(() =>
+  import("./_components/PortfolioLedgerView").then((m) => m.PortfolioLedgerView)
+)
+const StockTradeAuditDrawer = dynamic(
+  () => import("./_components/PortfolioLedgerView").then((m) => m.StockTradeAuditDrawer),
+  { ssr: false }
+)
+const PersonalCharterModal = dynamic(
+  () => import("./_components/PersonalCharterModal").then((m) => m.PersonalCharterModal),
+  { ssr: false }
+)
 
 type WorkspaceTab = "overview" | "performance" | "ledger"
 type PositionSortKey =
@@ -189,7 +202,7 @@ export default function Portfolio() {
 
   const sortedPositions = useMemo(() => {
     const mul = posSortDir === "asc" ? 1 : -1
-    return [...positions].sort((a, b) => {
+    return positions.toSorted((a, b) => {
       if (posSortKey === "symbol") return a.symbol.localeCompare(b.symbol) * mul
       const av =
         posSortKey === "marketValue"
@@ -1187,16 +1200,14 @@ export default function Portfolio() {
         </div>
       )}
 
-      {/* Focused Overlays */}
-      <StockTradeAuditDrawer
-        trade={selectedTradeForAudit}
-        hasResearchDossier={
-          selectedTradeForAudit
-            ? researchTickers.has(selectedTradeForAudit.sym.toUpperCase())
-            : false
-        }
-        onClose={() => setSelectedTradeForAudit(null)}
-      />
+      {/* Focused Overlays (Mounted on demand) */}
+      {selectedTradeForAudit && (
+        <StockTradeAuditDrawer
+          trade={selectedTradeForAudit}
+          hasResearchDossier={researchTickers.has(selectedTradeForAudit.sym.toUpperCase())}
+          onClose={() => setSelectedTradeForAudit(null)}
+        />
+      )}
 
       {charterModalOpen && (
         <PersonalCharterModal

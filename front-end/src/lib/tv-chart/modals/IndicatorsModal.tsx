@@ -314,7 +314,7 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
         if (patternFilter === "candlestick") return list.filter((m) => m.category === "candlestick")
         return list
       }
-      return [...list].sort((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }))
+      return list.toSorted((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }))
     }
 
     return baseList.filter((m) => m.section === effectiveSection)

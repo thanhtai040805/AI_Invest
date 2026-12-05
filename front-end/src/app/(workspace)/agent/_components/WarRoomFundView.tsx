@@ -268,8 +268,8 @@ export function WarRoomFundView({
       }
     })
 
-    const closedRows: UnifiedFundTradeRow[] = [...fundOrdersData.closedTrades]
-      .sort((a, b) => b.pnlVnd - a.pnlVnd)
+    const closedRows: UnifiedFundTradeRow[] = fundOrdersData.closedTrades
+      .toSorted((a, b) => b.pnlVnd - a.pnlVnd)
       .map((t) => {
         const won = t.pnlVnd >= 0
         const dateSpan =
@@ -303,7 +303,7 @@ export function WarRoomFundView({
 
   const filledOrdersList = useMemo(
     () =>
-      [...fundOrdersData.normalizedOrders]
+      fundOrdersData.normalizedOrders
         .filter((o) => o.filledQuantity > 0)
         .reverse(),
     [fundOrdersData.normalizedOrders]
@@ -330,7 +330,7 @@ export function WarRoomFundView({
       const found = tradeScatterPoints.find((p) => p.key === activeTradeKey)
       if (found) return found
     }
-    return [...tradeScatterPoints].sort((a, b) => b.retPct - a.retPct)[0] ?? null
+    return tradeScatterPoints.toSorted((a, b) => b.retPct - a.retPct)[0] ?? null
   }, [tradeScatterPoints, activeTradeKey])
 
   const focusedMonth =
@@ -731,7 +731,7 @@ export function WarRoomFundView({
 
                     const labelLayouts = new Map<string, ScatterLabelLayout>()
                     const placedBoxes: { x0: number; x1: number; y0: number; y1: number }[] = []
-                    const ordered = [...nodes].sort((a, b) => a.cx - b.cx || b.cy - a.cy)
+                    const ordered = nodes.toSorted((a, b) => a.cx - b.cx || b.cy - a.cy)
 
                     for (const n of ordered) {
                       const candidates: ScatterLabelLayout[] = [
