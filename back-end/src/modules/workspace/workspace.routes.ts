@@ -129,7 +129,7 @@ router.get('/agent', optionalAuth, (req: AuthRequest, res, next) => send(res, ne
        FROM log_market_surveillance
        WHERE ($1::text IS NULL OR COALESCE(date, (created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) <= $1::date)
        ORDER BY COALESCE(date, (created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) DESC, id DESC
-       LIMIT 15`,
+       LIMIT 30`,
       date || null
     ).catch(() => []),
     db.$queryRawUnsafe(
@@ -137,7 +137,7 @@ router.get('/agent', optionalAuth, (req: AuthRequest, res, next) => send(res, ne
        FROM log_reinforcement_learning
        WHERE ($1::text IS NULL OR COALESCE(date, (created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) <= $1::date)
        ORDER BY COALESCE(date, (created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) DESC, id DESC
-       LIMIT 5`,
+       LIMIT 10`,
       date || null
     ).catch(() => []),
   ]);
@@ -191,21 +191,30 @@ const thesisHistoryQuery = z.object({
   page: z.coerce.number().int().min(1).max(100000).default(1),
   ticker: z.string().trim().max(16).default(''),
   date: calendarDate,
+  includeSkipped: z.enum(['true', 'false']).optional().default('false'),
 });
 
 router.get('/research/thesis-history', (req, res, next) => send(res, next, async () => {
   const query = thesisHistoryQuery.parse(req.query);
   // Legacy rows can only be grouped by actual write day; never infer replay dates.
-  const effectiveDate = "COALESCE(analysis_date, (created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)";
-  const filter = `($1 = '' OR ticker = $1) AND ($2::date IS NULL OR ${effectiveDate} = $2::date)`;
+  const effectiveDate = "COALESCE(l.analysis_date, (l.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)";
+  const includeSkipped = query.includeSkipped === 'true';
+  const skipClause = includeSkipped
+    ? ''
+    : " AND COALESCE(l.thesis_text, '') !~ '\"status\"\\s*:\\s*\"WAIT_OR_SKIP\"'";
+  const filter = `($1 = '' OR l.ticker = $1) AND ($2::date IS NULL OR ${effectiveDate} = $2::date)${skipClause}`;
   const ticker = query.ticker.toUpperCase();
   const pageSize = 20;
   const [rows, counts, dateRows] = await Promise.all([
-    db.$queryRawUnsafe(`SELECT * FROM log_investment_thesis WHERE ${filter}
-      ORDER BY ${effectiveDate} DESC NULLS LAST, created_at DESC, id DESC LIMIT $3 OFFSET $4`, ticker, query.date || null, pageSize, (query.page - 1) * pageSize),
-    db.$queryRawUnsafe(`SELECT count(*)::int AS total FROM log_investment_thesis WHERE ${filter}`, ticker, query.date || null),
+    db.$queryRawUnsafe(`SELECT l.*, it.status AS resolved_status, it.entry_price_estimated AS it_entry, it.target_price AS it_target, it.timeline_months AS it_months, row_to_json(cv) AS counter_verdict
+      FROM log_investment_thesis l
+      LEFT JOIN investment_theses it ON it.thesis_id = l.thesis_id::text
+      LEFT JOIN counter_thesis_verdicts cv ON cv.thesis_id = l.thesis_id::text
+      WHERE ${filter}
+      ORDER BY ${effectiveDate} DESC NULLS LAST, l.created_at DESC, l.id DESC LIMIT $3 OFFSET $4`, ticker, query.date || null, pageSize, (query.page - 1) * pageSize),
+    db.$queryRawUnsafe(`SELECT count(*)::int AS total FROM log_investment_thesis l WHERE ${filter}`, ticker, query.date || null),
     db.$queryRawUnsafe(`SELECT DISTINCT to_char(${effectiveDate}, 'YYYY-MM-DD') AS date
-      FROM log_investment_thesis WHERE ${effectiveDate} IS NOT NULL AND ($1 = '' OR ticker = $1) ORDER BY date DESC`, ticker),
+      FROM log_investment_thesis l WHERE ${effectiveDate} IS NOT NULL AND ($1 = '' OR l.ticker = $1)${skipClause} ORDER BY date DESC`, ticker),
   ]);
   const total = counts[0]?.total ?? 0;
   const theses = rows.map((row: any) => {
@@ -215,17 +224,22 @@ router.get('/research/thesis-history', (req, res, next) => send(res, next, async
     return {
       history_id: String(row.id), thesis_id: row.thesis_id, ticker: row.ticker,
       created_at: row.created_at, analysis_date: row.analysis_date ? new Date(row.analysis_date).toISOString().slice(0, 10) : null,
-      is_replay: row.is_replay, status: snapshot?.status ?? 'UNKNOWN',
+      is_replay: row.is_replay, status: row.resolved_status ?? snapshot?.status ?? 'UNKNOWN',
+      reason: snapshot?.reason ?? body.reason ?? null,
       catalyst_type: body.catalyst?.primary_type ?? snapshot?.catalyst_type,
       catalyst_description: body.catalyst?.description ?? snapshot?.catalyst_description,
       why_now: body.why_now, why_this_stock: body.why_this_stock,
+      entry_price_estimated: row.it_entry ?? body.price_target?.entry_price ?? snapshot?.entry_price_estimated ?? null,
+      target_price: row.it_target ?? body.price_target?.base_case ?? snapshot?.target_price ?? null,
+      timeline_months: row.it_months ?? body.timeline_months ?? snapshot?.timeline_months ?? null,
       target_price_range: body.price_target?.target_range ?? snapshot?.target_price_range,
       confirming_signals: snapshot?.input_validation?.independent_signals ?? snapshot?.confirming_signals,
       invalidation_conditions: body.exit_conditions?.invalidation_triggers ?? snapshot?.invalidation_conditions,
       pre_mortem_scenarios: row.pre_mortem_scenarios,
+      counter_verdict: row.counter_verdict ?? null,
     };
   });
-  return { theses, total, page: query.page, pageSize, dates: dateRows.map((row: any) => row.date) };
+  return { theses, total, page: query.page, pageSize, dates: dateRows.map((row: any) => row.date), includeSkipped };
 }));
 
 const watchlistSchema = z.object({ name: z.string().min(1).max(80), symbols: z.array(z.string()).optional() });

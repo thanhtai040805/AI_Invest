@@ -76,9 +76,10 @@ function subscribeSidebar(callback: () => void) {
 function getSidebarCollapsedSnapshot(): boolean {
   try {
     const raw = window.localStorage.getItem(SIDEBAR_STORAGE_KEY)
-    return raw === null ? true : raw === "1"
+    if (raw !== null) return raw === "1"
+    return typeof window !== "undefined" && window.innerWidth < 1280
   } catch {
-    return true
+    return false
   }
 }
 
@@ -423,7 +424,7 @@ type nodeOrStr = ReactNode
 function Sidebar({ suppressTips = false }: { suppressTips?: boolean }) {
   const { path } = useRouter()
   const isApple = useIsApplePlatform()
-  const collapsed = useSyncExternalStore(subscribeSidebar, getSidebarCollapsedSnapshot, () => true)
+  const collapsed = useSyncExternalStore(subscribeSidebar, getSidebarCollapsedSnapshot, () => false)
   const [hoveredTip, setHoveredTip] = useState<{ label: string; top: number; left: number } | null>(
     null,
   )
@@ -881,6 +882,14 @@ export function Shell({ children }: { children: ReactNode }) {
       })
     }
     window.addEventListener(STOCK_MODAL_EVENT, onOpenModal)
+    const initialStock = new URLSearchParams(window.location.search)
+      .get("stock")
+      ?.trim()
+      .toUpperCase()
+    if (initialStock) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setModalState({ symbol: initialStock, symbols: [] })
+    }
     return () => window.removeEventListener(STOCK_MODAL_EVENT, onOpenModal)
   }, [])
 

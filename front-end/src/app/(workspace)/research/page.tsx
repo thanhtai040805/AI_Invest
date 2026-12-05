@@ -1,68 +1,119 @@
 "use client"
 
-import { useState, useEffect } from "react"
-import { FinancialCalendar } from "@/components/FinancialCalendar"
-import { displayDate, vietnamDate } from "@/lib/financial-date"
-import { Page } from "@/components/Shell"
-import { Button, Panel, Pill, SegmentedTabs } from "@/components/ui"
-import { Link } from "@/lib/router"
-import { workspaceApi } from "@/lib/api"
+import React, { Suspense, useEffect, useMemo, useState } from "react"
+import { useSearchParams } from "next/navigation"
+import { RefreshCw } from "lucide-react"
+import { marketApi, workspaceApi } from "@/lib/api"
 import { useResource } from "@/lib/api/use-resource"
 import type { ApiProblem } from "@/lib/api/client"
+import { vietnamDate } from "@/lib/financial-date"
+import { normalizeOrdersAndRoundTrips } from "@/lib/portfolio-analytics"
+import { usePortfolio, type PortfolioSnapshot } from "@/lib/use-portfolio"
+import {
+  buildResearchTrackRecord,
+  extractLivePriceMap,
+  filterAndSortTheses,
+  normalizeResearchThesis,
+  type RawResearchThesis,
+  type ResearchLiveContext,
+} from "@/lib/research-analytics"
+import { ResearchDossierView } from "./_components/ResearchDossierView"
+import { ResearchHistoryView } from "./_components/ResearchHistoryView"
 
-interface InvestmentThesis {
-  analysis_date?: string | null
-  is_replay?: boolean | null
-  history_id?: string
-  thesis_id: string
-  ticker: string
-  catalyst_type: string
-  target_price_range: [number, number] | null
-  confirming_signals: Record<string, string> | null
-  invalidation_conditions: string[] | null
-  status: string
-  created_at: string
-  generated_at?: string
-  catalyst_description?: string
-  why_now?: string
-  why_this_stock?: string
-  counter_verdict?: {
-    cts_score: number | string
-    base_cts: number | string
-    interaction_multiplier: number | string
-    regime_multiplier: number | string
-    rationale?: string
-    holes?: string[]
-    execution_constraints?: { reason?: string }
-  } | null
-}
+type ResearchTab = "latest" | "history"
 
-const EMPTY_THESES: InvestmentThesis[] = []
-const thesisStatus: Record<string, { label: string; tone: string }> = {
-  APPROVED_ACTIVE: { label: "Được duyệt", tone: "gain" },
-  CONDITIONAL_APPROVED: { label: "Duyệt có điều kiện", tone: "warning" },
-  REJECTED: { label: "Bị từ chối", tone: "loss" },
-  PENDING_COUNTER_ANALYSIS: { label: "Chờ phản biện", tone: "neutral" },
-  ACTIVE: { label: "Đang hoạt động", tone: "teal" },
-}
+const TABS: { id: ResearchTab; label: string }[] = [
+  { id: "latest", label: "Theo mã cổ phiếu" },
+  { id: "history", label: "Nhật ký qua các phiên" },
+]
 
-function thesisDay(value: string) {
-  return new Date(value).toLocaleDateString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" })
+function ResearchSkeleton() {
+  return (
+    <div
+      role="status"
+      aria-label="Đang tải Hồ sơ Luận điểm"
+      className="w-full min-h-[calc(100dvh-48px)] bg-[var(--color-surface)] flex flex-col"
+    >
+      <span className="sr-only">Đang tải hồ sơ luận điểm đầu tư…</span>
+      <div className="h-12 px-5 border-b border-[var(--color-line)] flex items-center justify-between">
+        <div className="relative h-4 w-44 overflow-hidden rounded bg-[var(--color-soft)]">
+          <span className="skeleton-shimmer" />
+        </div>
+        <div className="flex items-center gap-4">
+          <div className="relative h-4 w-28 overflow-hidden rounded bg-[var(--color-soft)]">
+            <span className="skeleton-shimmer" />
+          </div>
+          <div className="relative h-4 w-24 overflow-hidden rounded bg-[var(--color-soft)]">
+            <span className="skeleton-shimmer" />
+          </div>
+        </div>
+      </div>
+      <div className="flex-1 grid grid-cols-1 lg:grid-cols-[296px_minmax(0,1fr)] divide-x divide-[var(--color-line)]">
+        <div className="p-4 space-y-3">
+          {[1, 2, 3, 4, 5].map((i) => (
+            <div key={i} className="relative h-14 overflow-hidden rounded bg-[var(--color-paper)]">
+              <span className="skeleton-shimmer" />
+            </div>
+          ))}
+        </div>
+        <div className="p-5 space-y-5">
+          <div className="relative h-28 overflow-hidden rounded bg-[var(--color-paper)]">
+            <span className="skeleton-shimmer" />
+          </div>
+          <div className="relative h-44 overflow-hidden rounded bg-[var(--color-paper)]">
+            <span className="skeleton-shimmer" />
+          </div>
+        </div>
+      </div>
+    </div>
+  )
 }
 
 export default function ResearchPage() {
-  const resource = useResource(() => workspaceApi.research(), [])
-  const [thesisView, setThesisView] = useState<"latest" | "history">("latest")
+  return (
+    <Suspense fallback={<ResearchSkeleton />}>
+      <ResearchWorkspace />
+    </Suspense>
+  )
+}
+
+function ResearchWorkspace() {
+  const params = useSearchParams()
+  const initialTicker = params.get("ticker")?.trim().toUpperCase() || ""
+
+  const [activeTab, setActiveTab] = useState<ResearchTab>("latest")
+  const [selectedTicker, setSelectedTicker] = useState<string>(initialTicker)
+
+  // History state
   const [historyTicker, setHistoryTicker] = useState("")
   const [debouncedTicker, setDebouncedTicker] = useState("")
   const [historyDate, setHistoryDate] = useState("")
   const [historyPage, setHistoryPage] = useState(1)
+  const [includeSkipped, setIncludeSkipped] = useState(false)
   const [historyRetry, setHistoryRetry] = useState(0)
-  const [history, setHistory] = useState<{
-    data: { theses: InvestmentThesis[]; total: number; page: number; pageSize: number; dates: string[] } | null
+  const [historyState, setHistoryState] = useState<{
+    data: {
+      theses: RawResearchThesis[]
+      total: number
+      page: number
+      pageSize: number
+      dates: string[]
+      includeSkipped?: boolean
+    } | null
     loading: boolean
     error: ApiProblem | null
   }>({ data: null, loading: false, error: null })
+
+  const resource = useResource<{ theses?: RawResearchThesis[] }>(
+    () => workspaceApi.research(),
+    []
+  )
+  const snapshotResource = useResource<unknown>(() => marketApi.snapshot(), [])
+  const accountResource = useResource<PortfolioSnapshot>(
+    () => workspaceApi.agentPortfolio(),
+    []
+  )
+  const portfolio = usePortfolio(accountResource.data, accountResource.reload)
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -72,349 +123,300 @@ export default function ResearchPage() {
   }, [historyTicker])
 
   useEffect(() => {
-    if (thesisView !== "history") return
+    if (activeTab !== "history") return
     let cancelled = false
-    // Start a new request; cleanup prevents an older filter response replacing it.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setHistory((previous) => ({ data: previous.data, loading: true, error: null }))
+    setHistoryState((prev) => ({ data: prev.data, loading: true, error: null }))
     workspaceApi
       .thesisHistory({
         page: historyPage,
         ticker: debouncedTicker || undefined,
         date: historyDate || undefined,
+        includeSkipped,
       })
       .then((data) => {
-        if (!cancelled) setHistory({ data, loading: false, error: null })
+        if (!cancelled) setHistoryState({ data, loading: false, error: null })
       })
       .catch((error: ApiProblem) => {
-        if (!cancelled) setHistory((previous) => ({ data: previous.data, loading: false, error }))
+        if (!cancelled) setHistoryState((prev) => ({ data: prev.data, loading: false, error }))
       })
     return () => {
       cancelled = true
     }
-  }, [thesisView, historyPage, debouncedTicker, historyDate, historyRetry])
+  }, [activeTab, historyPage, debouncedTicker, historyDate, includeSkipped, historyRetry])
 
-  const raw = resource.data as { theses?: InvestmentThesis[] } | null
-  const theses = raw?.theses ?? EMPTY_THESES
-  const visibleTheses = thesisView === "history" ? (history.data?.theses ?? EMPTY_THESES) : theses
-  const thesisLoading = thesisView === "history" ? history.loading : resource.loading
-  const thesisError = thesisView === "history" ? history.error : resource.error
+  const liveContext = useMemo<ResearchLiveContext>(() => {
+    const livePrices = extractLivePriceMap(snapshotResource.data)
+    const openPositions = new Map(
+      (portfolio?.positions ?? []).map((p) => [p.symbol.toUpperCase(), p])
+    )
+    const { closedTrades: closedList } = normalizeOrdersAndRoundTrips(portfolio?.orders ?? [])
+    const closedTrades = new Map(closedList.map((c) => [c.sym.toUpperCase(), c]))
+    const resolvedByThesisId = new Map<string, RawResearchThesis>()
+    for (const row of resource.data?.theses ?? []) {
+      if (row.thesis_id) resolvedByThesisId.set(row.thesis_id, row)
+    }
+    return {
+      livePrices,
+      openPositions,
+      closedTrades,
+      resolvedByThesisId,
+      referenceDate: vietnamDate(),
+    }
+  }, [snapshotResource.data, portfolio?.positions, portfolio?.orders, resource.data?.theses])
 
-  function showAllHistory() {
-    setHistoryTicker("")
-    setDebouncedTicker("")
+  const latestItems = useMemo(() => {
+    const normalized = (resource.data?.theses ?? []).map((t) =>
+      normalizeResearchThesis(t, { context: liveContext })
+    )
+    return filterAndSortTheses(normalized, {
+      query: "",
+      lifecycleGroup: "all",
+      catalystFilter: "all",
+      sortBy: "smart",
+    })
+  }, [resource.data?.theses, liveContext])
+
+  const trackRecord = useMemo(() => buildResearchTrackRecord(latestItems), [latestItems])
+
+  const highlightedDates = useMemo(() => {
+    const set = new Set<string>()
+    for (const item of latestItems) {
+      if (item.analysisDate) set.add(item.analysisDate)
+    }
+    return [...set].sort((a, b) => b.localeCompare(a))
+  }, [latestItems])
+
+  const allHistoryItemsOnPage = useMemo(
+    () =>
+      (historyState.data?.theses ?? []).map((t) =>
+        normalizeResearchThesis(t, { isHistory: true, context: liveContext })
+      ),
+    [historyState.data?.theses, liveContext]
+  )
+
+  // Graceful fallback if remote backend hasn't deployed includeSkipped SQL filter yet
+  const visibleHistoryItems = useMemo(
+    () => (includeSkipped ? allHistoryItemsOnPage : allHistoryItemsOnPage.filter((i) => !i.isSkipped)),
+    [allHistoryItemsOnPage, includeSkipped]
+  )
+  const hiddenSkippedOnPage = includeSkipped
+    ? 0
+    : Math.max(0, allHistoryItemsOnPage.length - visibleHistoryItems.length)
+
+  const effectiveTicker =
+    latestItems.some((i) => i.ticker === selectedTicker)
+      ? selectedTicker
+      : latestItems[0]?.ticker || ""
+
+  const handleSelectTicker = (ticker: string) => {
+    setSelectedTicker(ticker)
+    if (typeof window !== "undefined") {
+      try {
+        const url = new URL(window.location.href)
+        url.searchParams.set("ticker", ticker)
+        window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`)
+      } catch {
+        // Ignore history restrictions
+      }
+    }
+  }
+
+  const handleOpenTickerHistory = (ticker: string) => {
+    setHistoryTicker(ticker)
+    setDebouncedTicker(ticker)
     setHistoryDate("")
     setHistoryPage(1)
+    setActiveTab("history")
+  }
+
+  const handleOpenLatestDossier = (ticker: string) => {
+    handleSelectTicker(ticker)
+    setActiveTab("latest")
+  }
+
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const idx = TABS.findIndex((t) => t.id === activeTab)
+    if (e.key === "ArrowRight") {
+      e.preventDefault()
+      setActiveTab(TABS[(idx + 1) % TABS.length].id)
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault()
+      setActiveTab(TABS[(idx - 1 + TABS.length) % TABS.length].id)
+    } else if (e.key === "Home") {
+      e.preventDefault()
+      setActiveTab(TABS[0].id)
+    } else if (e.key === "End") {
+      e.preventDefault()
+      setActiveTab(TABS[TABS.length - 1].id)
+    }
+  }
+
+  const isFetching =
+    resource.fetching ||
+    accountResource.fetching ||
+    (activeTab === "history" && historyState.loading)
+
+  if (!resource.data && resource.loading) {
+    return <ResearchSkeleton />
   }
 
   return (
-    <Page
-      title="Hồ sơ Luận điểm"
-      meta="Agent 04 (Đề xuất) & Agent 05 (Phản biện) · Giờ VN"
-      fetching={resource.fetching || (thesisView === "history" && history.loading)}
-      actions={
-        <SegmentedTabs
-          ariaLabel="Chế độ xem luận điểm"
-          value={thesisView}
-          onChange={(nextView) => {
-            if (nextView === "history") {
-              setHistoryRetry((n) => n + 1)
-            }
-            setThesisView(nextView)
-          }}
-          options={[
-            { value: "latest", label: `Mới nhất (${theses.length})` },
-            { value: "history", label: "Lịch sử" },
-          ]}
-        />
-      }
-    >
-      {resource.error && (
-        <Panel className="mb-4 text-loss text-[13px]">
-          Không tải được dữ liệu nghiên cứu.{" "}
-          <button className="underline" onClick={() => void resource.reload()}>
-            Thử lại
-          </button>
-        </Panel>
+    <div className="relative w-full min-h-[calc(100dvh-48px)] bg-[var(--color-surface)] flex flex-col">
+      {isFetching && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute top-0 inset-x-0 h-[1.5px] z-20 overflow-hidden bg-[var(--color-mineral)]/15"
+        >
+          <span className="skeleton-shimmer" />
+        </div>
       )}
 
-      <div className="space-y-4">
-        {thesisView === "history" && (
-          <div className="flex flex-wrap items-center gap-2 rounded-[9px] border border-line bg-surface px-3.5 py-2.5">
-            <input
-              aria-label="Lọc lịch sử theo mã cổ phiếu"
-              placeholder="Lọc mã CP (VD: HPG)…"
-              value={historyTicker}
-              maxLength={16}
-              onChange={(e) => {
-                setHistoryTicker(e.target.value.trim().toUpperCase())
-                setHistoryPage(1)
-              }}
-              className="h-8 px-3 rounded-[6px] border border-line bg-paper text-[12px] text-ink w-44 focus:outline-none focus:border-ink"
-            />
-            <FinancialCalendar
-              label="Ngày phân tích luận điểm"
-              allowAll
-              availableOnly
-              value={historyDate}
-              dates={history.data?.dates}
-              onChange={(date) => {
-                setHistoryDate(date)
-                setHistoryPage(1)
-              }}
-            />
-            <Button
-              size="sm"
-              variant={historyDate === "" && !historyTicker ? "primary" : "secondary"}
-              onClick={showAllHistory}
-            >
-              Tất cả
-            </Button>
-            <Button
-              size="sm"
-              variant={historyDate === vietnamDate() ? "primary" : "secondary"}
-              onClick={() => {
-                setHistoryDate(vietnamDate())
-                setHistoryPage(1)
-              }}
-            >
-              Hôm nay
-            </Button>
-
-            {history.data && history.data.dates.length > 0 && (
-              <div className="hidden lg:flex items-center gap-1.5 ml-1 text-[11.5px] text-secondary">
-                {history.data.dates.slice(0, 4).map((date) => (
-                  <button
-                    key={date}
-                    type="button"
-                    onClick={() => {
-                      setHistoryDate(date)
-                      setHistoryPage(1)
-                    }}
-                    aria-pressed={historyDate === date}
-                    className={`rounded border px-2 py-1 font-mono text-[11px] transition-colors ${
-                      historyDate === date
-                        ? "border-ink bg-ink text-paper"
-                        : "border-line bg-paper text-ink hover:border-ink/40"
-                    }`}
-                  >
-                    {displayDate(date)}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            <span className="ml-auto text-[12px] text-secondary tnum font-mono">
-              {history.loading ? "Đang cập nhật…" : `${history.data?.total ?? 0} bản lưu`}
-            </span>
-          </div>
-        )}
-
-        {thesisError && thesisView === "history" && (
-          <Panel className="text-loss text-[13px]">
-            Không tải được lịch sử.{" "}
-            <button className="underline" onClick={() => setHistoryRetry((n) => n + 1)}>
-              Thử lại
-            </button>
-          </Panel>
-        )}
-
-        <div
-          className={`grid grid-cols-1 md:grid-cols-2 gap-4 transition-opacity duration-[150ms] ${
-            thesisLoading && visibleTheses.length > 0 ? "opacity-60" : "opacity-100"
-          }`}
-        >
-          {thesisLoading && visibleTheses.length === 0 ? (
-            <Panel className="col-span-full text-center py-8 text-secondary text-[13px]">
-              Đang tải luận điểm đầu tư…
-            </Panel>
-          ) : visibleTheses.length === 0 ? (
-            <Panel className="col-span-full text-center py-8 text-secondary text-[13px]">
-              {thesisError
-                ? "Dữ liệu chưa tải được."
-                : thesisView === "history"
-                  ? historyDate
-                    ? "Không có bản lưu trong ngày đã chọn. Bấm Tất cả hoặc chọn ngày khác."
-                    : "Chưa có lịch sử phù hợp với bộ lọc."
-                  : "Chưa có luận điểm đầu tư nào được ghi nhận."}
-              {thesisView === "history" && !thesisError && (historyDate || historyTicker) && (
-                <div className="mt-3">
-                  <Button size="sm" onClick={showAllHistory}>
-                    Xem toàn bộ lịch sử
-                  </Button>
-                </div>
-              )}
-            </Panel>
-          ) : (
-            visibleTheses.map((t) => {
-              const invalidations = t.invalidation_conditions || []
-              const generatedAt = t.generated_at || t.created_at
-              const status = thesisStatus[t.status] ?? {
-                label: t.status || "Không rõ",
-                tone: "neutral",
-              }
-              const verdict = t.counter_verdict
-              const expectedCTS = verdict
-                ? Math.min(
-                    100,
-                    Math.round(
-                      Number(verdict.base_cts) *
-                        Number(verdict.interaction_multiplier) *
-                        Number(verdict.regime_multiplier) *
-                        10,
-                    ) / 10,
-                  )
-                : null
-              const inconsistentCTS =
-                verdict &&
-                expectedCTS !== null &&
-                Math.abs(expectedCTS - Number(verdict.cts_score)) > 0.1
-
-              return (
-                <Panel key={t.history_id || t.thesis_id} className="cv-card">
-                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-line/70">
-                    <div className="flex items-center gap-2">
-                      <Link to={`/stock/${t.ticker}`}>
-                        <span className="font-mono text-[16px] font-bold text-ink hover:underline cursor-pointer">
-                          {t.ticker}
-                        </span>
-                      </Link>
-                      <Pill tone="gold">{t.catalyst_type || "Cơ bản"}</Pill>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      {t.target_price_range && (
-                        <span className="font-mono text-[11.5px] tnum text-secondary">
-                          Mục tiêu:{" "}
-                          <strong className="text-gain font-semibold">
-                            {t.target_price_range[0]?.toLocaleString("vi-VN")}–
-                            {t.target_price_range[1]?.toLocaleString("vi-VN")}
-                          </strong>
-                        </span>
-                      )}
-                      <Pill tone={status.tone}>{status.label}</Pill>
-                    </div>
-                  </div>
-
-                  {t.catalyst_description && (
-                    <p className="text-[13px] leading-relaxed text-ink mt-3">{t.catalyst_description}</p>
-                  )}
-                  {t.why_now && (
-                    <p className="text-[12px] leading-relaxed text-secondary mt-2">
-                      <strong>Tại sao lúc này: </strong>
-                      {t.why_now}
-                    </p>
-                  )}
-                  {t.why_this_stock && (
-                    <p className="text-[12px] leading-relaxed text-secondary mt-2">
-                      <strong>Tại sao mã này: </strong>
-                      {t.why_this_stock}
-                    </p>
-                  )}
-
-                  {verdict && (
-                    <div className="mt-3 pt-3 border-t border-line text-[12px] space-y-2">
-                      <div className="font-mono text-ink">
-                        CTS: <strong>{Number(verdict.cts_score).toFixed(1)}</strong>/100
-                      </div>
-                      {inconsistentCTS && (
-                        <p className="text-warning">
-                          Các thành phần CTS đã lưu không khớp điểm cuối. Cần đối soát lần chạy gốc.
-                        </p>
-                      )}
-                      {verdict.execution_constraints?.reason && (
-                        <p className="text-warning">{verdict.execution_constraints.reason}</p>
-                      )}
-                      <details>
-                        <summary className="cursor-pointer text-secondary hover:text-ink transition-colors">
-                          Lý do phản biện &amp; rủi ro
-                        </summary>
-                        <p className="mt-2 leading-relaxed text-secondary">
-                          {verdict.rationale || "Chưa có lý do phản biện."}
-                        </p>
-                        {verdict.holes?.map((hole, i) => (
-                          <p key={i} className="mt-2 text-secondary">
-                            • {hole}
-                          </p>
-                        ))}
-                      </details>
-                    </div>
-                  )}
-
-                  {invalidations.length > 0 && (
-                    <div className="mt-3 pt-3 border-t border-line text-[12px]">
-                      <div className="text-[10.5px] uppercase tracking-wide text-muted mb-1 font-semibold">
-                        Điều kiện vi phạm hủy bỏ
-                      </div>
-                      <ul className="space-y-1 text-secondary">
-                        {invalidations.map((inv, i) => (
-                          <li key={i} className="flex gap-1.5">
-                            <span className="text-loss">✗</span>
-                            {inv}
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 mt-4 pt-3 border-t border-line text-[11px] text-muted font-mono">
-                    <span title={t.thesis_id}>
-                      #{t.thesis_id.slice(0, 8)}
-                      {t.history_id ? ` · Bản lưu #${t.history_id}` : ""}
-                    </span>
-                    <div className="text-right space-y-0.5">
-                      {t.history_id && (
-                        <div className="text-secondary">
-                          {t.is_replay === true
-                            ? "Replay"
-                            : t.is_replay === false
-                              ? "Phân tích"
-                              : "Bản lưu cũ"}{" "}
-                          ·{" "}
-                          {t.analysis_date
-                            ? `Phiên ${displayDate(t.analysis_date)}`
-                            : "Chưa lưu ngày phân tích"}
-                        </div>
-                      )}
-                      <div>
-                        {t.history_id ? "Ghi bản lưu: " : "Lập luận điểm: "}
-                        {thesisDay(generatedAt)} ·{" "}
-                        {new Date(generatedAt).toLocaleTimeString("vi-VN", {
-                          timeZone: "Asia/Ho_Chi_Minh",
-                        })}
-                      </div>
-                    </div>
-                  </div>
-                </Panel>
-              )
-            })
-          )}
+      {/* Unified 48px Frameless Workspace Header */}
+      <header className="min-h-[48px] px-5 border-b border-[var(--color-line)] flex flex-wrap items-center justify-between gap-x-5 gap-y-2 bg-[var(--color-surface)]">
+        <div className="flex items-baseline gap-2.5 min-w-0 py-1.5">
+          <h1 className="text-[15px] font-semibold tracking-tight text-[var(--color-ink)] whitespace-nowrap">
+            Hồ sơ Luận điểm
+          </h1>
+          <span className="hidden xl:inline text-[12px] text-[var(--color-muted)] whitespace-nowrap">
+            Thư viện phân tích sống &amp; hậu kiểm thực tế
+          </span>
         </div>
 
-        {thesisView === "history" && history.data && (
-          <div className="flex items-center justify-between gap-3">
-            <Button
-              size="sm"
-              disabled={history.loading || historyPage <= 1}
-              onClick={() => setHistoryPage((p) => p - 1)}
-            >
-              Trang trước
-            </Button>
-            <span className="text-[12px] text-secondary font-mono tnum">
-              Trang {historyPage} /{" "}
-              {Math.max(1, Math.ceil(history.data.total / history.data.pageSize))}
-            </span>
-            <Button
-              size="sm"
-              disabled={
-                history.loading || historyPage * history.data.pageSize >= history.data.total
-              }
-              onClick={() => setHistoryPage((p) => p + 1)}
-            >
-              Trang sau
-            </Button>
-          </div>
-        )}
-      </div>
-    </Page>
+        {/* Center: WAI-ARIA 2-Tab Underline Navigation (NO sticky filter count on Tab 2!) */}
+        <div
+          role="tablist"
+          aria-label="Chế độ xem hồ sơ luận điểm"
+          onKeyDown={handleTabKeyDown}
+          className="flex items-center gap-6 h-12"
+        >
+          {TABS.map((tab) => {
+            const active = activeTab === tab.id
+            const count = tab.id === "latest" ? latestItems.length : null
+            return (
+              <button
+                key={tab.id}
+                id={`research-tab-${tab.id}`}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                aria-controls={`research-panel-${tab.id}`}
+                tabIndex={active ? 0 : -1}
+                onClick={() => setActiveTab(tab.id)}
+                className={`relative h-full inline-flex items-center gap-1.5 text-[12.5px] whitespace-nowrap transition-colors focus-visible:outline-none ${
+                  active
+                    ? "font-semibold text-[var(--color-ink)] after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-[var(--color-ink)]"
+                    : "font-medium text-[var(--color-muted)] hover:text-[var(--color-ink)]"
+                }`}
+              >
+                <span>{tab.label}</span>
+                {count !== null && count > 0 && (
+                  <span className="font-mono text-[11px] font-normal text-[var(--color-muted)] tabular-nums">
+                    ({count})
+                  </span>
+                )}
+              </button>
+            )
+          })}
+        </div>
+
+        {/* Right: Single Calm Refresh Control */}
+        <div className="flex shrink-0 items-center gap-2 py-1.5 whitespace-nowrap">
+          <button
+            type="button"
+            disabled={isFetching}
+            onClick={() => {
+              void resource.reload()
+              void snapshotResource.reload()
+              void accountResource.reload()
+              if (activeTab === "history") setHistoryRetry((n) => n + 1)
+            }}
+            title="Cập nhật thị giá hôm nay và danh sách hồ sơ luận điểm"
+            className="inline-flex h-7.5 items-center gap-1.5 rounded-[6px] border border-[var(--color-line)] px-2.5 text-[12px] font-medium text-[var(--color-ink-2)] hover:border-[var(--color-ink)] hover:text-[var(--color-ink)] disabled:opacity-50 transition-colors"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`} />
+            <span className="hidden md:inline">Làm mới</span>
+          </button>
+        </div>
+      </header>
+
+      {resource.error && (
+        <div
+          role="alert"
+          className="px-5 py-2.5 border-b border-[var(--color-loss)]/25 bg-[var(--color-loss-soft)] flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--color-loss)]"
+        >
+          <span>Không tải được dữ liệu luận điểm: {resource.error.message}</span>
+          <button
+            type="button"
+            onClick={() => void resource.reload()}
+            className="font-semibold underline hover:opacity-80"
+          >
+            Thử lại
+          </button>
+        </div>
+      )}
+
+      {activeTab === "latest" && (
+        <div
+          id="research-panel-latest"
+          role="tabpanel"
+          aria-labelledby="research-tab-latest"
+          className="flex-1 flex flex-col"
+        >
+          <ResearchDossierView
+            items={latestItems}
+            trackRecord={trackRecord}
+            activeTicker={effectiveTicker}
+            onSelectTicker={handleSelectTicker}
+            onOpenTickerHistory={handleOpenTickerHistory}
+          />
+        </div>
+      )}
+
+      {activeTab === "history" && (
+        <div
+          id="research-panel-history"
+          role="tabpanel"
+          aria-labelledby="research-tab-history"
+          className="flex-1 flex flex-col"
+        >
+          <ResearchHistoryView
+            items={visibleHistoryItems}
+            total={historyState.data?.total ?? 0}
+            page={historyPage}
+            pageSize={historyState.data?.pageSize ?? 20}
+            dates={historyState.data?.dates ?? highlightedDates}
+            highlightedDates={highlightedDates}
+            loading={historyState.loading}
+            error={historyState.error}
+            ticker={historyTicker}
+            date={historyDate}
+            includeSkipped={includeSkipped}
+            hiddenSkippedOnPage={hiddenSkippedOnPage}
+            onTickerChange={(val) => {
+              setHistoryTicker(val)
+              setHistoryPage(1)
+            }}
+            onDateChange={(val) => {
+              setHistoryDate(val)
+              setHistoryPage(1)
+            }}
+            onToggleIncludeSkipped={() => {
+              setIncludeSkipped((v) => !v)
+              setHistoryPage(1)
+            }}
+            onResetFilters={() => {
+              setHistoryTicker("")
+              setDebouncedTicker("")
+              setHistoryDate("")
+              setHistoryPage(1)
+            }}
+            onPageChange={setHistoryPage}
+            onRetry={() => setHistoryRetry((n) => n + 1)}
+            onOpenLatestDossier={handleOpenLatestDossier}
+          />
+        </div>
+      )}
+    </div>
   )
 }

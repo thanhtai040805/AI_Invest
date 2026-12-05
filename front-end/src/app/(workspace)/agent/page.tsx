@@ -4,11 +4,12 @@ import React, { Suspense, useCallback, useMemo, useState } from "react"
 import { useSearchParams } from "next/navigation"
 import { BookOpen, RefreshCw } from "lucide-react"
 import { FinancialCalendar } from "@/components/FinancialCalendar"
-import { workspaceApi } from "@/lib/api"
+import { marketApi, workspaceApi } from "@/lib/api"
 import { useResource } from "@/lib/api/use-resource"
 import { usePortfolio, type PortfolioSnapshot } from "@/lib/use-portfolio"
 import { displayDate, validDate, vietnamDate } from "@/lib/financial-date"
 import {
+  approvedOrder,
   logSymbol,
   newest,
   numeric,
@@ -18,18 +19,31 @@ import {
   type RecordData,
 } from "@/lib/agent-report"
 import {
+  buildEquitySeries,
+  normalizeOrdersAndRoundTrips,
+  signedPctVi,
+} from "@/lib/portfolio-analytics"
+import {
+  extractLivePriceMap,
+  filterAndSortTheses,
+  normalizeResearchThesis,
+  type RawResearchThesis,
+  type ResearchThesisView,
+} from "@/lib/research-analytics"
+import {
   buildMacroSeries,
   buildSessionMonitoredPositions,
   buildSessionScreeningSummary,
   buildTickerVerdictDossier,
-  extractRecentRecommendations,
   localizeWarRoomStatus,
 } from "@/lib/war-room-analytics"
 import {
   WarRoomVerdictView,
   type RailTickerItem,
 } from "./_components/WarRoomVerdictView"
-import { WarRoomMacroFundView } from "./_components/WarRoomMacroFundView"
+import { WarRoomMarketView } from "./_components/WarRoomMarketView"
+import { WarRoomFundView } from "./_components/WarRoomFundView"
+import type { SectorStrengthPayload } from "@/components/SectorStrengthChart"
 import { WarRoomAuditView, type AuditLogItem } from "./_components/WarRoomAuditView"
 import { WarRoomMethodologyModal } from "./_components/WarRoomMethodologyModal"
 
@@ -41,17 +55,19 @@ interface AgentResponse {
   decisions?: RecordData[]
   positionHealth?: RecordData[]
   msHistory?: RecordData[]
+  rlHistory?: RecordData[]
   logs?: { agent: string; entries?: RecordData[] }[]
   account?: RecordData
   mode?: string
 }
 
-type WarRoomTab = "verdicts" | "macro" | "audit"
+type WarRoomTab = "market" | "verdicts" | "fund" | "audit"
 
 const TABS: { id: WarRoomTab; label: string }[] = [
-  { id: "verdicts", label: "Khuyến nghị AI" },
-  { id: "macro", label: "Thị trường & Quỹ AI" },
-  { id: "audit", label: "Nhật ký phân tích" },
+  { id: "market", label: "Thị trường" },
+  { id: "verdicts", label: "Hành động phiên" },
+  { id: "fund", label: "Quỹ mẫu AI" },
+  { id: "audit", label: "Nhật ký quy trình" },
 ]
 
 function recordDate(row: RecordData): string {
@@ -147,7 +163,10 @@ function WarRoom({
   initialSymbol: string
   initialDate: string | null
 }) {
-  const [activeTab, setActiveTab] = useState<WarRoomTab>("verdicts")
+  // Default to Tab 1 (Thị trường) for Top-Down orientation, unless deep-linked to a specific ticker from /research!
+  const [activeTab, setActiveTab] = useState<WarRoomTab>(
+    initialSymbol ? "verdicts" : "market"
+  )
   const [selectedDate, setSelectedDate] = useState<string | null>(initialDate)
   const [symbol, setSymbol] = useState<string>(initialSymbol)
   const [methodologyOpen, setMethodologyOpen] = useState<boolean>(false)
@@ -179,12 +198,25 @@ function WarRoom({
 
   const accountResource = useResource<PortfolioSnapshot>(() => workspaceApi.agentPortfolio(), [])
   const researchResource = useResource<{ theses?: RecordData[] }>(() => workspaceApi.research(), [])
+  const snapshotResource = useResource<unknown>(() => marketApi.snapshot(), [])
+  const sectorStrengthResource = useResource<SectorStrengthPayload>(
+    () => marketApi.sectorStrength({ weighting: "cap_25" }) as Promise<SectorStrengthPayload>,
+    []
+  )
+  const indicesResource = useResource<{
+    indices?: { name?: string; value?: number; changePercent?: number }[]
+  }>(() => marketApi.indices(), [])
   const portfolio = usePortfolio(accountResource.data, accountResource.reload)
 
-  const recentRecommendations = useMemo(
-    () => extractRecentRecommendations(researchResource.data?.theses ?? [], 6),
-    [researchResource.data?.theses]
-  )
+  const liveVnIndex = useMemo(() => {
+    const list = indicesResource.data?.indices ?? []
+    const vni = list.find((i) => String(i.name || "").toUpperCase() === "VNINDEX")
+    if (!vni || typeof vni.value !== "number") return null
+    return {
+      value: vni.value,
+      changePercent: typeof vni.changePercent === "number" ? vni.changePercent : null,
+    }
+  }, [indicesResource.data?.indices])
 
   const thesisHighlightedDates = useMemo(() => {
     const raw = researchResource.data?.theses ?? []
@@ -211,6 +243,57 @@ function WarRoom({
 
   const latestDataDate = data?.dates?.[0] || todayDate
   const isCurrentSession = !date || date === todayDate || date === latestDataDate
+
+  const liveResearchTheses = useMemo<ResearchThesisView[]>(() => {
+    const rawList = (researchResource.data?.theses ?? []) as unknown as RawResearchThesis[]
+    if (rawList.length === 0) return []
+    const livePrices = extractLivePriceMap(snapshotResource.data)
+    const openPositions = new Map(
+      (portfolio?.positions ?? []).map((p) => [p.symbol.toUpperCase(), p])
+    )
+    const { closedTrades: closedList } = normalizeOrdersAndRoundTrips(portfolio?.orders ?? [])
+    const closedTrades = new Map(closedList.map((c) => [c.sym.toUpperCase(), c]))
+    const normalized = rawList.map((raw) =>
+      normalizeResearchThesis(raw, {
+        context: {
+          livePrices,
+          openPositions,
+          closedTrades,
+          referenceDate: latestDataDate,
+        },
+      })
+    )
+    return filterAndSortTheses(normalized, {
+      query: "",
+      lifecycleGroup: "all",
+      catalystFilter: "all",
+      sortBy: "smart",
+    })
+  }, [
+    researchResource.data?.theses,
+    snapshotResource.data,
+    portfolio?.positions,
+    portfolio?.orders,
+    latestDataDate,
+  ])
+
+  const fundAlphaSummary = useMemo(() => {
+    if (!portfolio?.performance?.equityCurve?.length) return null
+    const eq = buildEquitySeries(
+      portfolio.performance.equityCurve,
+      portfolio.performance.benchmarkCurve,
+      portfolio.summary.openingCash,
+      "all"
+    )
+    const last = eq.series[eq.series.length - 1]
+    if (!last) return null
+    return {
+      portRetPct: last.windowPortRetPct,
+      vniRetPct: last.vniRetPct,
+      alphaPct: last.alphaSpreadPct,
+      sessionsCount: eq.series.length,
+    }
+  }, [portfolio])
 
   const theses = useMemo(() => {
     if (!data) return []
@@ -251,8 +334,6 @@ function WarRoom({
     ]
   }, [theses, datedPlans])
 
-  const activeTicker = symbols.includes(symbol) ? symbol : symbols[0] || ""
-
   const entriesFor = useCallback(
     (agentCode: string) => datedLogs.filter((l) => l.agent === agentCode),
     [datedLogs]
@@ -266,7 +347,7 @@ function WarRoom({
   const pmEntries = useMemo(() => entriesFor("position_monitoring").map((l) => l.entry), [entriesFor])
 
   const sessionScreening = useMemo(
-    () => buildSessionScreeningSummary({ eqEntries, itEntries, udEntry, limit: 6 }),
+    () => buildSessionScreeningSummary({ eqEntries, itEntries, udEntry, limit: 200 }),
     [eqEntries, itEntries, udEntry]
   )
 
@@ -297,8 +378,24 @@ function WarRoom({
     [entriesFor]
   )
 
+  const allocatedTickersInSession = useMemo(() => {
+    const list: string[] = []
+    for (const sym of symbols) {
+      const plan = newest(datedPlans.filter((row) => String(row.ticker || "").toUpperCase() === sym))[0]
+      if (!plan) continue
+      const ord = approvedOrder(plan, riskLogs)
+      if (ord.code !== "BLOCK" && ord.shares !== null && ord.shares > 0) {
+        list.push(sym)
+      }
+    }
+    return list
+  }, [symbols, datedPlans, riskLogs])
+
   const dossiersByTicker = useMemo(() => {
     const map = new Map<string, ReturnType<typeof buildTickerVerdictDossier>>()
+    const maxSlotsFilled = allocatedTickersInSession.length > 0
+    const sessionAllocatedCount = allocatedTickersInSession.length || 3
+
     for (const sym of symbols) {
       const th = theses.find((row) => String(row.ticker || "").toUpperCase() === sym)
       const res = th ? related(resolutions, th) : undefined
@@ -323,12 +420,16 @@ function WarRoom({
           udEntry,
           valuedPosition: pos,
           summary: portfolio?.summary,
+          isCurrentSession,
+          maxSlotsFilled,
+          sessionAllocatedCount,
         })
       )
     }
     return map
   }, [
     symbols,
+    allocatedTickersInSession,
     theses,
     resolutions,
     counterTheses,
@@ -342,15 +443,17 @@ function WarRoom({
   ])
 
   const railItems = useMemo<RailTickerItem[]>(() => {
-    return symbols.map((sym) => {
+    const items = symbols.map((sym) => {
       const d = dossiersByTicker.get(sym)
       const isHeld = isCurrentSession && !!portfolio?.positions.some((p) => p.symbol.toUpperCase() === sym)
-      const badge = d?.cioDecision
-        ? { label: d.cioDecision.label, tone: d.cioDecision.tone }
-        : {
-            label: d?.orderDecision.label || "Chờ thẩm định",
-            tone: localizeWarRoomStatus(d?.orderDecision.code).tone,
-          }
+      const badge = d?.isSlotCappedReserve
+        ? { label: "Dự phòng · Hết slot", tone: "mineral" as const }
+        : d?.cioDecision
+          ? { label: d.cioDecision.label, tone: d.cioDecision.tone }
+          : {
+              label: d?.orderDecision.label || "Chờ thẩm định",
+              tone: localizeWarRoomStatus(d?.orderDecision.code).tone,
+            }
       return {
         ticker: sym,
         category: d?.verdictCategory ?? "pending",
@@ -359,17 +462,46 @@ function WarRoom({
         upsidePct: d?.upsidePct ?? null,
         css: d?.css ?? null,
         held: isHeld,
+        allocatedWeightPct: d?.allocatedWeightPct ?? null,
+        sizingShares: d?.sizingShares ?? 0,
+        isSlotCappedReserve: Boolean(d?.isSlotCappedReserve),
       }
+    })
+
+    // Investor priority order: (1) Allocated > 0% -> (2) Reserve -> (3) Pending -> (4) Blocked last!
+    const rank = (item: RailTickerItem) => {
+      if (item.category === "blocked") return 4
+      if (item.sizingShares > 0) return 1
+      if (item.isSlotCappedReserve) return 2
+      return 3
+    }
+
+    return items.sort((a, b) => {
+      const rA = rank(a)
+      const rB = rank(b)
+      if (rA !== rB) return rA - rB
+      const wCmp = (b.allocatedWeightPct ?? 0) - (a.allocatedWeightPct ?? 0)
+      if (Math.abs(wCmp) > 0.05) return wCmp
+      return (b.upsidePct ?? -Infinity) - (a.upsidePct ?? -Infinity)
     })
   }, [symbols, dossiersByTicker, isCurrentSession, portfolio])
 
-  const activeDossier = activeTicker ? (dossiersByTicker.get(activeTicker) ?? null) : null
+  const resolvedActiveTicker = symbols.includes(symbol)
+    ? symbol
+    : railItems[0]?.ticker || symbols[0] || ""
+
+  const activeDossier = resolvedActiveTicker
+    ? (dossiersByTicker.get(resolvedActiveTicker) ?? null)
+    : null
   const activeExecutionEntries = useMemo(
-    () => (activeTicker ? matchingForTicker("trade_execution", activeTicker).map((l) => l.entry) : []),
-    [activeTicker, matchingForTicker]
+    () =>
+      resolvedActiveTicker
+        ? matchingForTicker("trade_execution", resolvedActiveTicker).map((l) => l.entry)
+        : [],
+    [resolvedActiveTicker, matchingForTicker]
   )
   const activeValuedPosition = isCurrentSession
-    ? portfolio?.positions.find((p) => p.symbol.toUpperCase() === activeTicker)
+    ? portfolio?.positions.find((p) => p.symbol.toUpperCase() === resolvedActiveTicker)
     : undefined
 
   // Defense-mode summary props when 0 tickers appraised
@@ -389,6 +521,10 @@ function WarRoom({
     (macroSnapshot.points.length > 0
       ? macroSnapshot.points[macroSnapshot.points.length - 1].breadth20
       : null)
+  const prevBreadthMa20Pct =
+    macroSnapshot.points.length >= 2
+      ? macroSnapshot.points[macroSnapshot.points.length - 2].breadth20
+      : null
   const cashTargetPct = numeric(msOut.garch_cash_target_pct)
   const udCounts = object(udEntry?.filtered_counts)
   const exclusionsCount = Array.isArray(udCounts.exclusion_log)
@@ -459,7 +595,7 @@ function WarRoom({
   }
 
   return (
-    <div className="relative w-full min-h-[calc(100dvh-48px)] bg-[var(--color-surface)] flex flex-col">
+    <div className="relative w-full min-w-0 min-h-[calc(100dvh-48px)] bg-[var(--color-surface)] flex flex-col">
       {isFetching && (
         <div
           aria-hidden="true"
@@ -492,13 +628,11 @@ function WarRoom({
           {TABS.map((tab) => {
             const active = activeTab === tab.id
             const count =
-              tab.id === "verdicts"
-                ? symbols.length > 0
-                  ? symbols.length
-                  : null
-                : tab.id === "audit"
-                  ? datedLogs.length
-                  : null
+              tab.id === "verdicts" && symbols.length > 0 ? symbols.length : null
+            const fundBadge =
+              tab.id === "fund" && fundAlphaSummary
+                ? signedPctVi(fundAlphaSummary.portRetPct, 1)
+                : null
             return (
               <button
                 key={tab.id}
@@ -519,6 +653,17 @@ function WarRoom({
                 {count !== null && (
                   <span className="font-mono text-[11px] font-normal text-[var(--color-muted)] tabular-nums">
                     ({count})
+                  </span>
+                )}
+                {fundBadge !== null && (
+                  <span
+                    className={`font-mono text-[10.5px] font-semibold tabular-nums ${
+                      (fundAlphaSummary?.portRetPct ?? 0) >= 0
+                        ? "text-[var(--color-gain)]"
+                        : "text-[var(--color-loss)]"
+                    }`}
+                  >
+                    {fundBadge}
                   </span>
                 )}
               </button>
@@ -556,6 +701,9 @@ function WarRoom({
               void resource.reload()
               void accountResource.reload()
               void researchResource.reload()
+              void snapshotResource.reload()
+              void sectorStrengthResource.reload()
+              void indicesResource.reload()
             }}
             title="Cập nhật dữ liệu mới nhất"
             className="inline-flex h-7.5 items-center gap-1.5 rounded-[6px] border border-[var(--color-line)] px-2.5 text-[12px] font-medium text-[var(--color-ink-2)] hover:border-[var(--color-ink)] hover:text-[var(--color-ink)] disabled:opacity-50 transition-colors"
@@ -586,19 +734,43 @@ function WarRoom({
       )}
 
       {/* Main Content Area (Dims Cleanly While Switching Dates) */}
-      <div className={`flex-1 flex flex-col transition-opacity ${resource.fetching ? "opacity-65" : "opacity-100"}`}>
+      <div className={`flex-1 min-w-0 flex flex-col transition-opacity ${resource.fetching ? "opacity-65" : "opacity-100"}`}>
+        {activeTab === "market" && (
+          <div
+            id="warroom-panel-market"
+            role="tabpanel"
+            aria-labelledby="warroom-tab-market"
+            className="flex-1 min-w-0"
+          >
+            <WarRoomMarketView
+              key={date || "all"}
+              date={date}
+              isCurrentSession={isCurrentSession}
+              msEntry={msEntry}
+              msHistory={msHistorySeries}
+              rlHistory={data?.rlHistory ?? entriesFor("reinforcement_learning").map((l) => l.entry)}
+              udEntry={udEntry}
+              scoredCount={sessionScreening.scoredCount}
+              sectorStrength={sectorStrengthResource.data ?? null}
+              liveVnIndex={liveVnIndex}
+              onOpenVerdictsTab={() => setActiveTab("verdicts")}
+            />
+          </div>
+        )}
+
         {activeTab === "verdicts" && (
           <div
             id="warroom-panel-verdicts"
             role="tabpanel"
             aria-labelledby="warroom-tab-verdicts"
-            className="flex-1 flex flex-col"
+            className="flex-1 min-w-0 flex flex-col"
           >
             <WarRoomVerdictView
               date={date}
               latestDataDate={latestDataDate}
               railItems={railItems}
-              activeTicker={activeTicker}
+              allocatedTickers={allocatedTickersInSession}
+              activeTicker={resolvedActiveTicker}
               onSelectTicker={handleSelectTicker}
               dossier={activeDossier}
               executionEntries={activeExecutionEntries}
@@ -607,13 +779,16 @@ function WarRoom({
               regimeRaw={regimeRaw}
               regimeProbPct={dominantRegimeProb > 0 ? dominantRegimeProb : null}
               breadthMa20Pct={breadthMa20Pct}
+              prevBreadthMa20Pct={prevBreadthMa20Pct}
               cashTargetPct={cashTargetPct}
               exclusionsCount={exclusionsCount}
               sessionScreening={sessionScreening}
               sessionPositions={sessionPositions}
               liveHoldings={portfolio?.positions ?? []}
               fundSummary={
-                portfolio?.summary
+                portfolio?.summary &&
+                portfolio.summary.nav !== null &&
+                portfolio.summary.totalReturnPct !== null
                   ? {
                       nav: portfolio.summary.nav,
                       cash: portfolio.summary.cash,
@@ -621,29 +796,27 @@ function WarRoom({
                     }
                   : undefined
               }
-              recentRecommendations={recentRecommendations}
+              fundAlphaSummary={fundAlphaSummary}
+              liveResearchTheses={liveResearchTheses}
               onSelectDate={handleSelectDate}
               onJumpToRecommendation={handleJumpToRecommendation}
-              onOpenMacroTab={() => setActiveTab("macro")}
-              onOpenAuditTab={() => setActiveTab("audit")}
+              onOpenMacroTab={() => setActiveTab("fund")}
             />
           </div>
         )}
 
-        {activeTab === "macro" && (
+        {activeTab === "fund" && (
           <div
-            id="warroom-panel-macro"
+            id="warroom-panel-fund"
             role="tabpanel"
-            aria-labelledby="warroom-tab-macro"
-            className="flex-1"
+            aria-labelledby="warroom-tab-fund"
+            className="flex-1 min-w-0"
           >
-            <WarRoomMacroFundView
-              key={date || "all"}
-              date={date}
-              msEntry={msEntry}
-              msHistory={msHistorySeries}
-              udEntry={udEntry}
+            <WarRoomFundView
+              latestDataDate={latestDataDate}
               portfolio={portfolio}
+              positionHealth={data?.positionHealth ?? []}
+              liveResearchTheses={liveResearchTheses}
               accountError={accountResource.error}
               onRetryAccount={() => void accountResource.reload()}
             />
@@ -655,12 +828,12 @@ function WarRoom({
             id="warroom-panel-audit"
             role="tabpanel"
             aria-labelledby="warroom-tab-audit"
-            className="flex-1"
+            className="flex-1 min-w-0"
           >
             <WarRoomAuditView
               key={date || "all"}
               date={date}
-              activeTicker={activeTicker}
+              activeTicker={resolvedActiveTicker}
               logs={datedLogs}
               govEntry={govEntry}
             />

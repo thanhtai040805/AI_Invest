@@ -65,9 +65,11 @@ export function Link({
   onClick?: () => void
   title?: string
 }) {
+  const path = usePathname()
   const stockSym = extractStockModalSymbol(to)
   if (stockSym) {
-    const fallbackHref = `/trade?symbol=${encodeURIComponent(stockSym)}`
+    const fallbackHref = `${path || "/agent"}?stock=${encodeURIComponent(stockSym)}`
+    const resolvedTitle = title ?? `Mở biểu đồ & chi tiết cổ phiếu ${stockSym}`
     const handleStockClick = (e: MouseEvent<HTMLAnchorElement>) => {
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
         onClick?.()
@@ -79,7 +81,7 @@ export function Link({
       openStockModal(stockSym)
     }
     return (
-      <a href={fallbackHref} className={className} title={title} onClick={handleStockClick}>
+      <a href={fallbackHref} className={className} title={resolvedTitle} onClick={handleStockClick}>
         {children}
       </a>
     )

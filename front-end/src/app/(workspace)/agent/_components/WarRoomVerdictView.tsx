@@ -13,10 +13,10 @@ import {
   signedPctVi,
   signedVnd,
 } from "@/lib/portfolio-analytics"
+import type { ResearchThesisView } from "@/lib/research-analytics"
 import {
   localizeRegime,
   scrubResearchProse,
-  type RecentRecommendationItem,
   type SessionMonitoredPosition,
   type SessionScreeningSummary,
   type TickerVerdictDossier,
@@ -33,22 +33,27 @@ export interface RailTickerItem {
   upsidePct: number | null
   css: number | null
   held: boolean
+  allocatedWeightPct: number | null
+  sizingShares: number
+  isSlotCappedReserve: boolean
 }
 
 export interface WarRoomVerdictViewProps {
   date: string
   latestDataDate: string
   railItems: RailTickerItem[]
+  allocatedTickers: string[]
   activeTicker: string
   onSelectTicker: (ticker: string) => void
   dossier: TickerVerdictDossier | null
   executionEntries: RecordData[]
   valuedPosition?: PortfolioPosition
   isCurrentSession: boolean
-  // Market stance + live holdings & recent stock recommendations
+  // Market stance + live holdings & verified thesis outcomes
   regimeRaw: string
   regimeProbPct: number | null
   breadthMa20Pct: number | null
+  prevBreadthMa20Pct: number | null
   cashTargetPct: number | null
   exclusionsCount: number
   sessionScreening: SessionScreeningSummary
@@ -59,11 +64,16 @@ export interface WarRoomVerdictViewProps {
     cash: number
     totalReturnPct: number
   }
-  recentRecommendations: RecentRecommendationItem[]
+  fundAlphaSummary: {
+    portRetPct: number
+    vniRetPct: number
+    alphaPct: number
+    sessionsCount: number
+  } | null
+  liveResearchTheses: ResearchThesisView[]
   onSelectDate: (date: string) => void
   onJumpToRecommendation: (date: string, ticker: string) => void
   onOpenMacroTab: () => void
-  onOpenAuditTab: () => void
 }
 
 function toneTextClass(tone: WarRoomTone): string {
@@ -106,6 +116,7 @@ export function WarRoomVerdictView({
   date,
   latestDataDate,
   railItems,
+  allocatedTickers,
   activeTicker,
   onSelectTicker,
   dossier,
@@ -115,24 +126,28 @@ export function WarRoomVerdictView({
   regimeRaw,
   regimeProbPct,
   breadthMa20Pct,
+  prevBreadthMa20Pct,
   cashTargetPct,
   exclusionsCount,
   sessionScreening,
   sessionPositions,
   liveHoldings,
   fundSummary,
-  recentRecommendations,
+  fundAlphaSummary,
+  liveResearchTheses,
   onSelectDate,
   onJumpToRecommendation,
   onOpenMacroTab,
-  onOpenAuditTab,
 }: WarRoomVerdictViewProps) {
   const [search, setSearch] = useState("")
-  const [statusFilter, setStatusFilter] = useState<"all" | "actionable" | "blocked">("all")
+  const [statusFilter, setStatusFilter] = useState<"all" | "allocated" | "other">("all")
   const [rightTabOverride, setRightTabOverride] = useState<{
     date: string
     tab: "screening" | "recent"
   } | null>(null)
+  const [scanQuery, setScanQuery] = useState("")
+  const [scanStageFilter, setScanStageFilter] = useState<"all" | "passed_v1" | "thesis">("all")
+  const [scanExpanded, setScanExpanded] = useState(false)
 
   const defaultRightTab: "screening" | "recent" =
     sessionScreening.candidates.length > 0 ? "screening" : "recent"
@@ -141,11 +156,50 @@ export function WarRoomVerdictView({
 
   const regime = localizeRegime(regimeRaw)
 
+  const researchByTicker = useMemo(() => {
+    const map = new Map<string, ResearchThesisView>()
+    for (const item of liveResearchTheses) {
+      map.set(item.ticker.toUpperCase(), item)
+    }
+    return map
+  }, [liveResearchTheses])
+
+  const recentThesesList = useMemo(() => {
+    return [...liveResearchTheses]
+      .sort((a, b) => {
+        const dCmp = b.analysisDate.localeCompare(a.analysisDate)
+        if (dCmp !== 0) return dCmp
+        return a.lifecyclePriority - b.lifecyclePriority
+      })
+      .slice(0, 8)
+  }, [liveResearchTheses])
+
+  const filteredScanCandidates = useMemo(() => {
+    const q = scanQuery.trim().toLowerCase()
+    return sessionScreening.candidates.filter((cand) => {
+      if (scanStageFilter === "passed_v1" && !cand.passedV1) return false
+      if (scanStageFilter === "thesis" && !cand.enteredThesisStage) return false
+      if (
+        q &&
+        !cand.ticker.toLowerCase().includes(q) &&
+        !cand.reasonSummary.toLowerCase().includes(q)
+      ) {
+        return false
+      }
+      return true
+    })
+  }, [sessionScreening.candidates, scanQuery, scanStageFilter])
+
+  const visibleScanCandidates = useMemo(() => {
+    if (scanQuery.trim() || scanExpanded) return filteredScanCandidates
+    return filteredScanCandidates.slice(0, 8)
+  }, [filteredScanCandidates, scanQuery, scanExpanded])
+
   const filteredRail = useMemo(() => {
     const q = search.trim().toLowerCase()
     return railItems.filter((item) => {
-      if (statusFilter === "actionable" && item.category === "blocked") return false
-      if (statusFilter === "blocked" && item.category !== "blocked") return false
+      if (statusFilter === "allocated" && item.sizingShares <= 0) return false
+      if (statusFilter === "other" && item.sizingShares > 0) return false
       if (q && !item.ticker.toLowerCase().includes(q)) return false
       return true
     })
@@ -163,14 +217,6 @@ export function WarRoomVerdictView({
     [executionEntries]
   )
 
-  const recentByTicker = useMemo(() => {
-    const m = new Map<string, RecentRecommendationItem>()
-    for (const r of recentRecommendations) {
-      m.set(r.ticker.toUpperCase(), r)
-    }
-    return m
-  }, [recentRecommendations])
-
   const handleRailKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (filteredRail.length === 0) return
     const idx = filteredRail.findIndex((i) => i.ticker === activeTicker)
@@ -183,7 +229,12 @@ export function WarRoomVerdictView({
     }
   }
 
-  // Plain-Vietnamese 1-line Market Advice Strip (answers "Hôm nay có nên mua không?" immediately)
+  const breadthDelta =
+    breadthMa20Pct !== null && prevBreadthMa20Pct !== null
+      ? breadthMa20Pct - prevBreadthMa20Pct
+      : null
+
+  // Plain-Vietnamese 1-line Market Advice Strip + Core Alpha Proof
   const marketStanceHeadline = (() => {
     if (regime.code === "BEAR_MARKET" || regime.code === "BEAR" || regime.code === "CRISIS") {
       return "Chưa nên mua mới — ưu tiên giữ tiền mặt"
@@ -218,7 +269,18 @@ export function WarRoomVerdictView({
             <strong className="font-mono font-semibold text-[var(--color-ink)] tabular-nums">
               {fmtPctVi(breadthMa20Pct, 1)}
             </strong>{" "}
-            CP giữ đà tăng (tốt ≥ 50%)
+            CP giữ đà tăng
+            {breadthDelta !== null && Math.abs(breadthDelta) >= 0.05 ? (
+              <span
+                className={`ml-1 font-mono text-[11px] font-medium tabular-nums ${
+                  breadthDelta > 0 ? "text-[var(--color-gain)]" : "text-[var(--color-loss)]"
+                }`}
+              >
+                ({signedPctVi(breadthDelta, 1)} vs phiên trước)
+              </span>
+            ) : (
+              " (tốt ≥ 50%)"
+            )}
           </span>
         )}
         {cashTargetPct !== null && (
@@ -231,23 +293,43 @@ export function WarRoomVerdictView({
         )}
       </div>
 
-      <div className="flex items-center gap-3 whitespace-nowrap">
+      <div className="flex flex-wrap items-center gap-3 whitespace-nowrap">
+        {fundAlphaSummary && (
+          <button
+            type="button"
+            onClick={onOpenMacroTab}
+            title="Xem biểu đồ NAV Quỹ mẫu AI đối chiếu VN-Index"
+            className="inline-flex items-center gap-1.5 rounded-[5px] border border-[var(--color-line)] bg-[var(--color-surface)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--color-ink)] hover:border-[var(--color-ink)] transition-colors"
+          >
+            <span className="text-[var(--color-muted)]">Quỹ mẫu AI</span>
+            <span
+              className={`font-mono font-semibold tabular-nums ${
+                fundAlphaSummary.portRetPct >= 0
+                  ? "text-[var(--color-gain)]"
+                  : "text-[var(--color-loss)]"
+              }`}
+            >
+              {signedPctVi(fundAlphaSummary.portRetPct, 2)}
+            </span>
+            <span className="text-[var(--color-muted)]">·</span>
+            <span
+              className={`font-mono font-semibold tabular-nums ${
+                fundAlphaSummary.alphaPct >= 0
+                  ? "text-[var(--color-gain)]"
+                  : "text-[var(--color-loss)]"
+              }`}
+            >
+              Vượt VNI {signedPctVi(fundAlphaSummary.alphaPct, 2)} →
+            </span>
+          </button>
+        )}
         {!isCurrentSession && latestDataDate && (
           <button
             type="button"
             onClick={() => onSelectDate(latestDataDate)}
-            className="text-[11.5px] font-medium text-[var(--color-ink)] hover:underline"
-          >
-            Về phiên mới nhất ({displayDate(latestDataDate).slice(0, 5)})
-          </button>
-        )}
-        {railItems.length > 0 && (
-          <button
-            type="button"
-            onClick={onOpenMacroTab}
             className="text-[11.5px] font-medium text-[var(--color-mineral)] hover:underline"
           >
-            Biểu đồ thị trường →
+            Về phiên mới nhất ({displayDate(latestDataDate).slice(0, 5)})
           </button>
         )}
       </div>
@@ -257,7 +339,6 @@ export function WarRoomVerdictView({
   // Quiet / Screening-Only / Crisis Session View (0 new Vòng 2 stock theses on this exact date)
   if (railItems.length === 0) {
     const stopAlerts = sessionPositions.filter((p) => p.stopLossTriggered || p.thesisInvalidated)
-    const quickJumpRecs = recentRecommendations.filter((r) => r.statusTone !== "loss").slice(0, 4)
 
     return (
       <div className="flex-1 bg-[var(--color-surface)] flex flex-col">
@@ -328,27 +409,25 @@ export function WarRoomVerdictView({
                     ? "Khóa phòng thủ 100%"
                     : "Giữ tiền mặt · 0 lệnh mua"}
               </div>
-              <div className="flex items-center gap-2.5 text-[11px]">
-                <button
-                  type="button"
-                  onClick={onOpenMacroTab}
-                  className="font-medium text-[var(--color-mineral)] hover:underline"
-                >
-                  Biểu đồ thị trường →
-                </button>
-                <button
-                  type="button"
-                  onClick={onOpenAuditTab}
-                  className="text-[var(--color-muted)] hover:text-[var(--color-ink)] hover:underline"
-                >
-                  Nhật ký phiên
-                </button>
+              <div className="text-[11px] text-[var(--color-muted)]">
+                {fundAlphaSummary ? (
+                  <button
+                    type="button"
+                    onClick={onOpenMacroTab}
+                    className="font-mono font-medium text-[var(--color-mineral)] hover:underline tabular-nums"
+                  >
+                    {fundAlphaSummary.sessionsCount}P: Quỹ {signedPctVi(fundAlphaSummary.portRetPct, 2)}{" "}
+                    vs VNI {signedPctVi(fundAlphaSummary.vniRetPct, 2)} →
+                  </button>
+                ) : (
+                  <span>Bảo toàn vốn khi thị trường chưa thuận lợi</span>
+                )}
               </div>
             </div>
           </div>
         </section>
 
-        {/* Actionable 2-Column Split: Date-Accurate Positions (Left 5) + Per-Day Screening / Recent Picks (Right 7) */}
+        {/* Actionable 2-Column Split: Date-Accurate Positions (Left 5) + Searchable Screening / Live Theses (Right 7) */}
         <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--color-line)]">
           {/* LEFT 5/12: Live Holdings on Current Session OR Exact Monitored Positions on Historical Dates */}
           <section
@@ -367,7 +446,7 @@ export function WarRoomVerdictView({
                       Quỹ mẫu AI đang nắm giữ ({liveHoldings.length} mã)
                     </h3>
                     <p className="mt-0.5 text-[11.5px] text-[var(--color-muted)]">
-                      Các mã đã mua ở phiên trước — AI đang theo dõi sát điểm cắt lỗ
+                      Giám sát trực tiếp mốc cắt lỗ kỷ luật &amp; mục tiêu từng vị thế
                     </p>
                   </div>
                   <button
@@ -375,7 +454,7 @@ export function WarRoomVerdictView({
                     onClick={onOpenMacroTab}
                     className="text-[11.5px] font-medium text-[var(--color-mineral)] hover:underline whitespace-nowrap"
                   >
-                    Quỹ mẫu →
+                    Chi tiết Quỹ →
                   </button>
                 </div>
 
@@ -383,26 +462,62 @@ export function WarRoomVerdictView({
                   <div className="divide-y divide-[var(--color-line)]/70">
                     {liveHoldings.map((pos) => {
                       const sym = pos.symbol.toUpperCase()
-                      const rec = recentByTicker.get(sym)
+                      const th = researchByTicker.get(sym)
+                      const stopVnd = th?.stopVnd ?? null
+                      const targetVnd = th?.targetBaseVnd ?? null
+                      const stopDistPct =
+                        pos.currentPrice !== null && pos.currentPrice > 0 && stopVnd !== null
+                          ? ((pos.currentPrice - stopVnd) / pos.currentPrice) * 100
+                          : th?.stopDistancePct ?? null
+                      const isNearStop = stopDistPct !== null && stopDistPct <= 1.5
+                      const progressPct =
+                        pos.currentPrice !== null &&
+                        stopVnd !== null &&
+                        targetVnd !== null &&
+                        targetVnd > stopVnd
+                          ? Math.min(
+                              100,
+                              Math.max(
+                                2,
+                                ((pos.currentPrice - stopVnd) / (targetVnd - stopVnd)) * 100
+                              )
+                            )
+                          : null
+
                       const pnlClass =
-                        pos.pnl > 0
+                        (pos.pnl ?? 0) > 0
                           ? "text-[var(--color-gain)]"
-                          : pos.pnl < 0
+                          : (pos.pnl ?? 0) < 0
                             ? "text-[var(--color-loss)]"
                             : "text-[var(--color-ink)]"
                       return (
                         <div
                           key={sym}
-                          className="px-5 py-3.5 hover:bg-[var(--color-paper)]/45 transition-colors"
+                          className={`px-5 py-3.5 transition-colors ${
+                            isNearStop
+                              ? "bg-[var(--color-loss-soft)]/35 hover:bg-[var(--color-loss-soft)]/50"
+                              : "hover:bg-[var(--color-paper)]/45"
+                          }`}
                         >
-                          <div className="flex items-baseline justify-between gap-3">
-                            <div className="flex items-baseline gap-2 min-w-0">
+                          <div className="flex items-center justify-between gap-3">
+                            <div className="flex flex-wrap items-center gap-2 min-w-0">
                               <span className="font-mono text-[15px] font-bold text-[var(--color-ink)]">
                                 {sym}
                               </span>
                               <span className="font-mono text-[11.5px] text-[var(--color-muted)] tabular-nums">
                                 {fmtNumberVi(pos.quantity)} cp
                               </span>
+                              {isNearStop && (
+                                <span
+                                  className={`inline-flex items-center rounded-[4px] px-1.5 py-0.5 text-[10.5px] font-semibold whitespace-nowrap ${toneBadgeClass(
+                                    stopDistPct !== null && stopDistPct <= 0 ? "loss" : "warning"
+                                  )}`}
+                                >
+                                  {stopDistPct !== null && stopDistPct <= 0
+                                    ? "Chạm mốc cắt lỗ!"
+                                    : `Sát cắt lỗ (${fmtNumberVi(Math.max(0, stopDistPct ?? 0), 2)}%)`}
+                                </span>
+                              )}
                             </div>
                             <div className="text-right font-mono tabular-nums whitespace-nowrap">
                               <span className={`text-[13px] font-semibold ${pnlClass}`}>
@@ -414,31 +529,73 @@ export function WarRoomVerdictView({
                             </div>
                           </div>
 
-                          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
-                            <span className="font-mono text-[var(--color-muted)] tabular-nums">
+                          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 font-mono text-[11.5px] tabular-nums">
+                            <span className="text-[var(--color-muted)]">
                               Giá vốn {fmtVnd(pos.avgPrice)} · Thị giá{" "}
-                              <strong className="font-medium text-[var(--color-ink)]">
+                              <strong className="font-semibold text-[var(--color-ink)]">
                                 {fmtVnd(pos.currentPrice)}
                               </strong>
                             </span>
+                            {(stopVnd !== null || targetVnd !== null) && (
+                              <span className="text-[11px] whitespace-nowrap">
+                                {stopVnd !== null && (
+                                  <span className="text-[var(--color-loss)] font-medium">
+                                    Cắt lỗ {fmtVnd(stopVnd)}
+                                  </span>
+                                )}
+                                {stopVnd !== null && targetVnd !== null && (
+                                  <span className="text-[var(--color-muted)]"> · </span>
+                                )}
+                                {targetVnd !== null && (
+                                  <span className="text-[var(--color-gain)] font-medium">
+                                    Mục tiêu {fmtVnd(targetVnd)}
+                                  </span>
+                                )}
+                              </span>
+                            )}
+                          </div>
 
-                            <div className="flex items-center gap-3">
-                              {rec && (
-                                <button
-                                  type="button"
-                                  onClick={() => onJumpToRecommendation(rec.date, rec.ticker)}
-                                  className="font-medium text-[var(--color-mineral)] hover:underline whitespace-nowrap"
-                                >
-                                  Xem phân tích ({displayDate(rec.date).slice(0, 5)})
-                                </button>
-                              )}
-                              <Link
-                                to={`/trade?symbol=${encodeURIComponent(sym)}`}
-                                className="font-medium text-[var(--color-ink)] hover:underline whitespace-nowrap"
-                              >
-                                Khớp lệnh →
-                              </Link>
+                          {progressPct !== null && (
+                            <div
+                              aria-hidden="true"
+                              className="mt-2 relative h-1.5 w-full rounded-full bg-[var(--color-paper)] overflow-hidden"
+                            >
+                              <div
+                                className={`h-full rounded-full ${
+                                  isNearStop ? "bg-[var(--color-loss)]" : "bg-[var(--color-mineral)]"
+                                }`}
+                                style={{ width: `${progressPct}%` }}
+                              />
                             </div>
+                          )}
+
+                          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+                            <div className="flex items-center gap-3">
+                              {th && (
+                                <>
+                                  <Link
+                                    to={`/research?ticker=${encodeURIComponent(sym)}`}
+                                    className="font-medium text-[var(--color-mineral)] hover:underline whitespace-nowrap"
+                                  >
+                                    Luận điểm sống →
+                                  </Link>
+                                  <button
+                                    type="button"
+                                    onClick={() => onJumpToRecommendation(th.analysisDate, sym)}
+                                    className="text-[var(--color-muted)] hover:text-[var(--color-ink)] hover:underline whitespace-nowrap"
+                                  >
+                                    Phiên mua ({displayDate(th.analysisDate).slice(0, 5)})
+                                  </button>
+                                </>
+                              )}
+                            </div>
+
+                            <Link
+                              to={`/trade?symbol=${encodeURIComponent(sym)}`}
+                              className="font-medium text-[var(--color-ink)] hover:underline whitespace-nowrap"
+                            >
+                              Khớp lệnh →
+                            </Link>
                           </div>
                         </div>
                       )
@@ -516,7 +673,7 @@ export function WarRoomVerdictView({
                 })()}
 
                 <div className="mt-auto px-5 py-3 border-t border-[var(--color-line)]/70 bg-[var(--color-paper)]/35 text-[11.5px] text-[var(--color-muted)]">
-                  Đây là danh mục mẫu 1 tỷ ₫ của AI để bạn tham khảo hiệu suất thực tế — tách biệt với tài khoản trong{" "}
+                  Danh mục mẫu 1 tỷ ₫ của AI dùng để kiểm chứng hiệu suất thực tế — tách biệt với tài khoản trong{" "}
                   <Link to="/portfolio" className="font-medium text-[var(--color-mineral)] hover:underline">
                     Danh mục cá nhân
                   </Link>
@@ -539,7 +696,7 @@ export function WarRoomVerdictView({
                 {sessionPositions.length > 0 ? (
                   <div className="divide-y divide-[var(--color-line)]/70">
                     {sessionPositions.map((pos) => {
-                      const rec = recentByTicker.get(pos.ticker)
+                      const th = researchByTicker.get(pos.ticker)
                       const isAlert = pos.stopLossTriggered || pos.thesisInvalidated
                       const pnlClass =
                         pos.pnlPct !== null && pos.pnlPct > 0
@@ -583,14 +740,13 @@ export function WarRoomVerdictView({
                                 : "Chưa vi phạm điểm cắt lỗ hay điều kiện hủy kèo"}
                             </span>
                             <div className="flex items-center gap-3 whitespace-nowrap">
-                              {rec && (
-                                <button
-                                  type="button"
-                                  onClick={() => onJumpToRecommendation(rec.date, rec.ticker)}
+                              {th && (
+                                <Link
+                                  to={`/research?ticker=${encodeURIComponent(pos.ticker)}`}
                                   className="font-medium text-[var(--color-mineral)] hover:underline"
                                 >
-                                  Hồ sơ ({displayDate(rec.date).slice(0, 5)})
-                                </button>
+                                  Hồ sơ sống →
+                                </Link>
                               )}
                               <Link
                                 to={`/stock/${encodeURIComponent(pos.ticker)}`}
@@ -627,7 +783,7 @@ export function WarRoomVerdictView({
             )}
           </section>
 
-          {/* RIGHT 7/12: Per-Day Screening Results (Default!) + Recent Approved Recommendations Tab */}
+          {/* RIGHT 7/12: Full Searchable Per-Day Screening Results + Live Verified Theses */}
           <section aria-label="Kết quả quét phiên và khuyến nghị gần nhất" className="lg:col-span-7 flex flex-col">
             <div className="px-5 border-b border-[var(--color-line)] flex flex-wrap items-center justify-between gap-2 min-h-[48px]">
               <div role="tablist" aria-label="Chọn góc nhìn cổ phiếu" className="flex items-center gap-5 h-12">
@@ -660,7 +816,7 @@ export function WarRoomVerdictView({
                 >
                   <span>Khuyến nghị gần nhất</span>
                   <span className="font-mono text-[11px] font-normal text-[var(--color-muted)] tabular-nums">
-                    ({recentRecommendations.length})
+                    ({recentThesesList.length})
                   </span>
                 </button>
               </div>
@@ -669,65 +825,166 @@ export function WarRoomVerdictView({
                 to="/research"
                 className="text-[11.5px] font-medium text-[var(--color-mineral)] hover:underline whitespace-nowrap"
               >
-                Tất cả luận điểm →
+                Tất cả 24 hồ sơ sống →
               </Link>
             </div>
 
             {activeRightTab === "screening" ? (
               <div className="flex-1 flex flex-col">
                 {sessionScreening.candidates.length > 0 ? (
-                  <div className="divide-y divide-[var(--color-line)]/70">
-                    {sessionScreening.candidates.map((cand) => (
-                      <div
-                        key={cand.ticker}
-                        className="px-5 py-3 hover:bg-[var(--color-paper)]/55 transition-colors"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-2 min-w-0">
-                            <span className="font-mono text-[14.5px] font-bold text-[var(--color-ink)]">
-                              {cand.ticker}
-                            </span>
-                            {cand.conviction && (
-                              <span className="rounded-[4px] bg-[var(--color-soft)] px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-[var(--color-ink-2)]">
-                                Hạng {cand.conviction}
-                              </span>
-                            )}
-                            <span
-                              className={`inline-flex items-center rounded-[4px] px-1.5 py-0.5 text-[10.5px] font-medium whitespace-nowrap ${toneBadgeClass(cand.stageTone)}`}
-                            >
-                              {cand.stageLabel}
-                            </span>
-                          </div>
-
-                          <div className="flex items-center gap-3 font-mono text-[12px] whitespace-nowrap tabular-nums">
-                            {cand.css !== null && (
-                              <span className="font-semibold text-[var(--color-ink)]">
-                                {fmtNumberVi(cand.css, 1)}{" "}
-                                <span className="font-sans text-[10.5px] font-normal text-[var(--color-muted)]">
-                                  điểm
-                                </span>
-                              </span>
-                            )}
-                            {cand.priceVnd !== null && (
-                              <span className="text-[var(--color-ink-2)]">{fmtVnd(cand.priceVnd)}</span>
-                            )}
-                            <Link
-                              to={`/stock/${encodeURIComponent(cand.ticker)}`}
-                              className="inline-flex items-center gap-0.5 font-sans text-[11.5px] font-medium text-[var(--color-mineral)] hover:underline"
-                            >
-                              <span>Biểu đồ</span>
-                              <ArrowUpRight className="h-3 w-3" />
-                            </Link>
-                          </div>
-                        </div>
-
-                        <p className="mt-1 text-[11.5px] text-[var(--color-ink-2)]">
-                          <span className="text-[var(--color-muted)]">Lý do chưa mở mua: </span>
-                          {cand.reasonSummary}
-                        </p>
+                  <>
+                    {/* Search & Stage Filter across ALL scored stocks in session */}
+                    <div className="px-5 py-2.5 border-b border-[var(--color-line)]/70 bg-[var(--color-paper)]/35 flex flex-wrap items-center justify-between gap-2">
+                      <div className="relative flex-1 min-w-[200px] max-w-[300px]">
+                        <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[var(--color-muted)]" />
+                        <input
+                          type="text"
+                          value={scanQuery}
+                          onChange={(e) => setScanQuery(e.target.value)}
+                          placeholder={`Tìm trong ${sessionScreening.scoredCount} mã đã chấm điểm…`}
+                          aria-label="Tìm mã trong danh sách quét phiên"
+                          className="h-7.5 w-full rounded-[6px] border border-[var(--color-line)] bg-[var(--color-surface)] pl-8 pr-6 text-[12px] text-[var(--color-ink)] placeholder:text-[var(--color-muted)] focus:border-[var(--color-ink)] focus:outline-none"
+                        />
+                        {scanQuery && (
+                          <button
+                            type="button"
+                            onClick={() => setScanQuery("")}
+                            aria-label="Xóa tìm mã quét"
+                            className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--color-muted)] hover:text-[var(--color-ink)]"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        )}
                       </div>
-                    ))}
-                  </div>
+
+                      <div className="flex items-center gap-1 rounded-[6px] bg-[var(--color-paper)] p-0.5 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setScanStageFilter("all")}
+                          className={`rounded-[5px] px-2 py-1 font-medium transition-colors ${
+                            scanStageFilter === "all"
+                              ? "bg-[var(--color-surface)] text-[var(--color-ink)] shadow-2xs ring-1 ring-black/[0.06]"
+                              : "text-[var(--color-muted)] hover:text-[var(--color-ink)]"
+                          }`}
+                        >
+                          Tất cả ({sessionScreening.scoredCount})
+                        </button>
+                        {sessionScreening.passedV1Count > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setScanStageFilter("passed_v1")}
+                            className={`rounded-[5px] px-2 py-1 font-medium transition-colors ${
+                              scanStageFilter === "passed_v1"
+                                ? "bg-[var(--color-surface)] text-[var(--color-ink)] shadow-2xs ring-1 ring-black/[0.06]"
+                                : "text-[var(--color-muted)] hover:text-[var(--color-ink)]"
+                            }`}
+                          >
+                            Đạt vòng 1 ({sessionScreening.passedV1Count})
+                          </button>
+                        )}
+                        {sessionScreening.thesisSkippedCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setScanStageFilter("thesis")}
+                            className={`rounded-[5px] px-2 py-1 font-medium transition-colors ${
+                              scanStageFilter === "thesis"
+                                ? "bg-[var(--color-surface)] text-[var(--color-ink)] shadow-2xs ring-1 ring-black/[0.06]"
+                                : "text-[var(--color-muted)] hover:text-[var(--color-ink)]"
+                            }`}
+                          >
+                            Vào vòng 2 ({sessionScreening.thesisSkippedCount})
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {visibleScanCandidates.length > 0 ? (
+                      <div className="divide-y divide-[var(--color-line)]/70">
+                        {visibleScanCandidates.map((cand) => {
+                          const existingThesis = researchByTicker.get(cand.ticker.toUpperCase())
+                          return (
+                            <div
+                              key={cand.ticker}
+                              className="px-5 py-3 hover:bg-[var(--color-paper)]/55 transition-colors"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                  <span className="font-mono text-[14.5px] font-bold text-[var(--color-ink)]">
+                                    {cand.ticker}
+                                  </span>
+                                  {cand.conviction && (
+                                    <span className="rounded-[4px] bg-[var(--color-soft)] px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-[var(--color-ink-2)]">
+                                      Hạng {cand.conviction}
+                                    </span>
+                                  )}
+                                  <span
+                                    className={`inline-flex items-center rounded-[4px] px-1.5 py-0.5 text-[10.5px] font-medium whitespace-nowrap ${toneBadgeClass(cand.stageTone)}`}
+                                  >
+                                    {cand.stageLabel}
+                                  </span>
+                                </div>
+
+                                <div className="flex items-center gap-3 font-mono text-[12px] whitespace-nowrap tabular-nums">
+                                  {cand.css !== null && (
+                                    <span className="font-semibold text-[var(--color-ink)]">
+                                      {fmtNumberVi(cand.css, 1)}{" "}
+                                      <span className="font-sans text-[10.5px] font-normal text-[var(--color-muted)]">
+                                        điểm
+                                      </span>
+                                    </span>
+                                  )}
+                                  {cand.priceVnd !== null && (
+                                    <span className="text-[var(--color-ink-2)]">{fmtVnd(cand.priceVnd)}</span>
+                                  )}
+                                  {existingThesis && (
+                                    <Link
+                                      to={`/research?ticker=${encodeURIComponent(cand.ticker)}`}
+                                      className="font-sans text-[11.5px] font-medium text-[var(--color-mineral)] hover:underline"
+                                    >
+                                      Luận điểm ({displayDate(existingThesis.analysisDate).slice(0, 5)}) →
+                                    </Link>
+                                  )}
+                                  <Link
+                                    to={`/stock/${encodeURIComponent(cand.ticker)}`}
+                                    className="inline-flex items-center gap-0.5 font-sans text-[11.5px] font-medium text-[var(--color-ink)] hover:underline"
+                                  >
+                                    <span>Biểu đồ</span>
+                                    <ArrowUpRight className="h-3 w-3" />
+                                  </Link>
+                                </div>
+                              </div>
+
+                              <p className="mt-1 text-[11.5px] text-[var(--color-ink-2)]">
+                                <span className="text-[var(--color-muted)]">Lý do chưa mở mua: </span>
+                                {cand.reasonSummary}
+                              </p>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    ) : (
+                      <div className="px-5 py-8 text-center text-[12px] text-[var(--color-muted)]">
+                        Không có mã nào khớp từ khóa &ldquo;{scanQuery}&rdquo; trong phiên này.
+                      </div>
+                    )}
+
+                    {!scanQuery.trim() && filteredScanCandidates.length > 8 && (
+                      <div className="mt-auto px-5 py-2.5 border-t border-[var(--color-line)]/70 bg-[var(--color-paper)]/35 flex items-center justify-between gap-2 text-[11.5px]">
+                        <span className="text-[var(--color-muted)]">
+                          Đang hiển thị {visibleScanCandidates.length}/{filteredScanCandidates.length} cổ phiếu đã chấm điểm
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setScanExpanded((v) => !v)}
+                          className="font-medium text-[var(--color-mineral)] hover:underline whitespace-nowrap"
+                        >
+                          {scanExpanded
+                            ? "Thu gọn danh sách"
+                            : `Xem toàn bộ ${filteredScanCandidates.length} mã →`}
+                        </button>
+                      </div>
+                    )}
+                  </>
                 ) : (
                   <div className="px-5 py-10 text-center text-[12px] text-[var(--color-muted)]">
                     <p className="font-medium text-[var(--color-ink)]">
@@ -738,37 +995,13 @@ export function WarRoomVerdictView({
                     </p>
                   </div>
                 )}
-
-                {/* Quick-Jump Footer to Real Latest Stock Recommendations */}
-                {quickJumpRecs.length > 0 && (
-                  <div className="mt-auto px-5 py-3 border-t border-[var(--color-line)]/70 bg-[var(--color-paper)]/35 flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
-                    <span className="text-[var(--color-muted)]">Xem khuyến nghị gần nhất:</span>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {quickJumpRecs.map((rec) => (
-                        <button
-                          key={`quick-${rec.ticker}-${rec.date}`}
-                          type="button"
-                          onClick={() => onJumpToRecommendation(rec.date, rec.ticker)}
-                          className="inline-flex items-center gap-1 rounded-[5px] border border-[var(--color-line)] bg-[var(--color-surface)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--color-ink)] hover:border-[var(--color-ink)] transition-colors"
-                        >
-                          <span className="font-bold">{rec.ticker}</span>
-                          <span className="text-[var(--color-muted)]">
-                            {displayDate(rec.date).slice(0, 5)}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
               </div>
-            ) : recentRecommendations.length > 0 ? (
+            ) : recentThesesList.length > 0 ? (
               <div className="divide-y divide-[var(--color-line)]/70">
-                {recentRecommendations.map((item) => (
-                  <button
-                    key={`${item.ticker}-${item.date}`}
-                    type="button"
-                    onClick={() => onJumpToRecommendation(item.date, item.ticker)}
-                    className="group w-full px-5 py-3.5 text-left hover:bg-[var(--color-paper)]/65 transition-colors focus-visible:outline-none focus-visible:bg-[var(--color-soft)]"
+                {recentThesesList.map((item) => (
+                  <div
+                    key={item.key}
+                    className="px-5 py-3.5 hover:bg-[var(--color-paper)]/65 transition-colors"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -776,45 +1009,64 @@ export function WarRoomVerdictView({
                           {item.ticker}
                         </span>
                         <span
-                          className={`inline-flex items-center rounded-[4px] px-1.5 py-0.5 text-[10.5px] font-medium whitespace-nowrap ${toneBadgeClass(item.statusTone)}`}
+                          className={`inline-flex items-center rounded-[4px] px-1.5 py-0.5 text-[10.5px] font-semibold whitespace-nowrap ${toneBadgeClass(item.lifecycleTone)}`}
                         >
-                          {item.statusLabel}
+                          {item.lifecycleBadge}
                         </span>
                         <span className="font-mono text-[11px] text-[var(--color-muted)] whitespace-nowrap tabular-nums">
-                          Phiên {displayDate(item.date)}
+                          Phiên {displayDate(item.analysisDate)}
                         </span>
                         <span className="hidden sm:inline text-[11px] text-[var(--color-muted)]">
-                          · {item.catalystType}
+                          · {item.catalystLabel}
                         </span>
                       </div>
 
-                      <div className="flex items-center gap-3 font-mono text-[12px] whitespace-nowrap tabular-nums">
-                        {item.statusTone === "loss" ? (
-                          <span className="font-sans text-[11px] font-medium text-[var(--color-muted)]">
-                            Không khuyến nghị mua
-                          </span>
-                        ) : item.upsidePct !== null ? (
-                          <span className="font-semibold text-[var(--color-gain)]">
-                            {signedPctVi(item.upsidePct, 1)}
-                            {item.targetVnd !== null ? (
-                              <span className="ml-1 font-normal text-[var(--color-ink-2)]">
-                                → {fmtVnd(item.targetVnd)}
+                      <div className="flex items-center gap-3 font-mono text-[11.5px] whitespace-nowrap tabular-nums">
+                        {item.entryVnd !== null && item.livePriceVnd !== null && (
+                          <span className="text-[var(--color-ink-2)]">
+                            {fmtVnd(item.entryVnd)} →{" "}
+                            <strong className="font-semibold text-[var(--color-ink)]">
+                              {fmtVnd(item.livePriceVnd)}
+                            </strong>{" "}
+                            {item.sinceThesisPct !== null && (
+                              <span
+                                className={
+                                  item.sinceThesisPct > 0
+                                    ? "text-[var(--color-gain)] font-medium"
+                                    : item.sinceThesisPct < 0
+                                      ? "text-[var(--color-loss)] font-medium"
+                                      : "text-[var(--color-muted)]"
+                                }
+                              >
+                                ({signedPctVi(item.sinceThesisPct, 1)})
                               </span>
-                            ) : null}
+                            )}
                           </span>
-                        ) : item.targetVnd !== null ? (
-                          <span className="text-[var(--color-ink-2)]">Mục tiêu {fmtVnd(item.targetVnd)}</span>
-                        ) : null}
-                        <span className="font-sans text-[11.5px] font-medium text-[var(--color-mineral)] group-hover:underline">
-                          Xem hồ sơ →
-                        </span>
+                        )}
                       </div>
                     </div>
 
-                    <p className="mt-1 line-clamp-1 text-[12px] text-[var(--color-ink-2)]">
-                      {item.summary}
-                    </p>
-                  </button>
+                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+                      <p className="line-clamp-1 flex-1 min-w-[200px] text-[var(--color-ink-2)]">
+                        {item.catalystSummary || item.lifecycleHeadline}
+                      </p>
+                      <div className="flex items-center gap-3 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => onJumpToRecommendation(item.analysisDate, item.ticker)}
+                          className="font-medium text-[var(--color-ink-2)] hover:text-[var(--color-ink)] hover:underline"
+                        >
+                          Phiên {displayDate(item.analysisDate).slice(0, 5)}
+                        </button>
+                        <Link
+                          to={`/research?ticker=${encodeURIComponent(item.ticker)}`}
+                          className="font-medium text-[var(--color-mineral)] hover:underline"
+                        >
+                          Hồ sơ sống →
+                        </Link>
+                      </div>
+                    </div>
+                  </div>
                 ))}
               </div>
             ) : (
@@ -867,17 +1119,26 @@ export function WarRoomVerdictView({
   const actionBorderClass = dossier
     ? dossier.isBlockedOrZero
       ? "border-l-[var(--color-loss)] bg-[var(--color-loss-soft)]/50"
-      : dossier.orderDecision.code === "SELL" || dossier.orderDecision.code === "REDUCE"
-        ? "border-l-[var(--color-warning)] bg-[#FEF6E7]/65"
-        : "border-l-[var(--color-gain)] bg-[var(--color-gain-soft)]/55"
+      : dossier.isSlotCappedReserve
+        ? "border-l-[var(--color-mineral)] bg-[var(--color-soft)]/70"
+        : dossier.orderDecision.code === "SELL" || dossier.orderDecision.code === "REDUCE"
+          ? "border-l-[var(--color-warning)] bg-[#FEF6E7]/65"
+          : "border-l-[var(--color-gain)] bg-[var(--color-gain-soft)]/55"
     : ""
+
+  const isSecondaryCta =
+    !dossier ||
+    dossier.isBlockedOrZero ||
+    dossier.isSlotCappedReserve ||
+    !isCurrentSession ||
+    dossier.sizingShares <= 0
 
   return (
     <div className="flex-1 flex flex-col bg-[var(--color-surface)]">
       {marketAdviceBanner}
 
       <div className="flex-1 grid grid-cols-1 lg:grid-cols-[264px_minmax(0,1fr)] divide-y lg:divide-y-0 lg:divide-x divide-[var(--color-line)]">
-        {/* LEFT 264px: Sticky Stock Selector Rail */}
+        {/* LEFT 264px: Sticky Stock Selector Rail (Sorted: Allocated -> Reserve -> Blocked!) */}
         <aside
           aria-label="Danh sách cổ phiếu AI phân tích trong phiên"
           onKeyDown={handleRailKeyDown}
@@ -917,8 +1178,8 @@ export function WarRoomVerdictView({
               {(
                 [
                   { id: "all", label: "Tất cả" },
-                  { id: "actionable", label: "Nên mua" },
-                  { id: "blocked", label: "Chưa mua" },
+                  { id: "allocated", label: "Được mua" },
+                  { id: "other", label: "Chưa mua" },
                 ] as const
               ).map((opt) => (
                 <button
@@ -966,19 +1227,25 @@ export function WarRoomVerdictView({
                         )}
                       </div>
                       <span
-                        className={`font-mono text-[12px] font-semibold tabular-nums whitespace-nowrap ${
+                        className={`font-mono text-[11.5px] font-semibold tabular-nums whitespace-nowrap ${
                           item.category === "blocked"
-                            ? "text-[var(--color-muted)] font-normal"
-                            : item.upsidePct !== null && item.upsidePct > 0
-                              ? "text-[var(--color-gain)]"
-                              : "text-[var(--color-muted)]"
+                            ? "text-[var(--color-loss)] font-medium"
+                            : item.allocatedWeightPct !== null && item.allocatedWeightPct > 0
+                              ? "text-[var(--color-ink)]"
+                              : item.isSlotCappedReserve
+                                ? "text-[var(--color-mineral)]"
+                                : "text-[var(--color-muted)]"
                         }`}
                       >
                         {item.category === "blocked"
-                          ? "0%"
-                          : item.upsidePct !== null
-                            ? signedPctVi(item.upsidePct, 1)
-                            : "—"}
+                          ? "0% · Chặn"
+                          : item.allocatedWeightPct !== null && item.allocatedWeightPct > 0
+                            ? `${fmtPctVi(item.allocatedWeightPct, 1)} vốn`
+                            : item.isSlotCappedReserve
+                              ? "Dự phòng"
+                              : item.upsidePct !== null
+                                ? signedPctVi(item.upsidePct, 1)
+                                : "—"}
                       </span>
                     </div>
 
@@ -986,11 +1253,13 @@ export function WarRoomVerdictView({
                       <span className={`font-medium truncate ${toneTextClass(item.badgeTone)}`}>
                         {item.badgeLabel}
                       </span>
-                      {item.css !== null && (
-                        <span className="font-mono text-[10.5px] text-[var(--color-muted)] whitespace-nowrap tabular-nums">
-                          Điểm {fmtNumberVi(item.css, 1)}
-                        </span>
-                      )}
+                      <span className="font-mono text-[10.5px] text-[var(--color-muted)] whitespace-nowrap tabular-nums">
+                        {item.category !== "blocked" && item.upsidePct !== null
+                          ? `Mục tiêu ${signedPctVi(item.upsidePct, 1)}`
+                          : item.css !== null
+                            ? `Điểm ${fmtNumberVi(item.css, 1)}`
+                            : "—"}
+                      </span>
                     </div>
                   </button>
                 )
@@ -1031,18 +1300,26 @@ export function WarRoomVerdictView({
                         {dossier.cioDecision.label}
                       </span>
                     )}
-                    {(!dossier.cioDecision || dossier.orderDecision.code) && (
+                    {dossier.isSlotCappedReserve ? (
                       <span
-                        className={`inline-flex items-center rounded-[5px] px-2 py-0.5 text-[11.5px] font-medium whitespace-nowrap ${toneBadgeClass(
-                          dossier.orderDecision.code === "BLOCK"
-                            ? "loss"
-                            : dossier.orderDecision.code === "BUY"
-                              ? "gain"
-                              : "neutral"
-                        )}`}
+                        className={`inline-flex items-center rounded-[5px] px-2 py-0.5 text-[11.5px] font-medium whitespace-nowrap ${toneBadgeClass("mineral")}`}
                       >
-                        {dossier.orderDecision.label}
+                        Dự phòng · Đã kín {allocatedTickers.length}/{allocatedTickers.length} vị thế
                       </span>
+                    ) : (
+                      (!dossier.cioDecision || dossier.orderDecision.code) && (
+                        <span
+                          className={`inline-flex items-center rounded-[5px] px-2 py-0.5 text-[11.5px] font-medium whitespace-nowrap ${toneBadgeClass(
+                            dossier.orderDecision.code === "BLOCK"
+                              ? "loss"
+                              : dossier.orderDecision.code === "BUY"
+                                ? "gain"
+                                : "neutral"
+                          )}`}
+                        >
+                          {dossier.orderDecision.label}
+                        </span>
+                      )
                     )}
                   </div>
                   <p className="mt-1.5 text-[12px] text-[var(--color-muted)]">
@@ -1058,12 +1335,14 @@ export function WarRoomVerdictView({
                   </p>
                 </div>
 
-                {/* Right: Expected Return (muted when blocked!), R:R, Chart Link & Primary Trade CTA */}
+                {/* Right: Expected Return, R:R, Live Check Link, Chart & Safe Trade CTA */}
                 <div className="flex flex-wrap items-center gap-4">
                   {dossier.upsidePct !== null && !dossier.isBlockedOrZero && (
                     <div className="flex items-center gap-4">
                       <div>
-                        <div className="text-[10.5px] text-[var(--color-muted)]">Tiềm năng tăng giá</div>
+                        <div className="text-[10.5px] text-[var(--color-muted)]">
+                          Tiềm năng lúc phân tích
+                        </div>
                         <div className="flex items-baseline gap-1.5 whitespace-nowrap">
                           <span className="text-[20px] font-semibold tracking-tight text-[var(--color-gain)]">
                             {signedPctVi(dossier.upsidePct, 1)}
@@ -1085,6 +1364,14 @@ export function WarRoomVerdictView({
                   )}
 
                   <div className="flex items-center gap-2">
+                    {!isCurrentSession && (
+                      <Link
+                        to={`/research?ticker=${encodeURIComponent(dossier.ticker)}`}
+                        className="inline-flex h-8 items-center rounded-[6px] border border-[var(--color-line)] px-2.5 text-[12px] font-medium text-[var(--color-mineral)] hover:border-[var(--color-ink)] transition-colors whitespace-nowrap"
+                      >
+                        Kiểm chứng hôm nay →
+                      </Link>
+                    )}
                     <Link
                       to={`/stock/${encodeURIComponent(dossier.ticker)}`}
                       className="inline-flex h-8 items-center gap-1 rounded-[6px] border border-[var(--color-line)] px-2.5 text-[12px] font-medium text-[var(--color-ink-2)] hover:border-[var(--color-ink)] hover:text-[var(--color-ink)] transition-colors whitespace-nowrap"
@@ -1095,7 +1382,7 @@ export function WarRoomVerdictView({
                     <Link
                       to={dossier.tradeHref}
                       className={`inline-flex h-8 items-center rounded-[6px] px-3.5 text-[12px] font-semibold transition-opacity whitespace-nowrap ${
-                        dossier.isBlockedOrZero
+                        isSecondaryCta
                           ? "border border-[var(--color-line-strong)] bg-[var(--color-surface)] text-[var(--color-ink)] hover:bg-[var(--color-soft)]"
                           : "bg-[var(--color-ink)] text-[var(--color-paper)] hover:opacity-90"
                       }`}
@@ -1163,16 +1450,22 @@ export function WarRoomVerdictView({
                   <div className="mt-0.5 font-mono text-[15px] font-semibold text-[var(--color-ink)] whitespace-nowrap tabular-nums">
                     {dossier.isBlockedOrZero
                       ? "0% tài sản"
-                      : dossier.allocatedWeightPct !== null && dossier.allocatedWeightPct > 0
-                        ? `${fmtPctVi(dossier.allocatedWeightPct, 1)} tài sản`
-                        : "Chưa phân bổ"}
+                      : dossier.isSlotCappedReserve
+                        ? "0% (Dự phòng)"
+                        : dossier.allocatedWeightPct !== null && dossier.allocatedWeightPct > 0
+                          ? `${fmtPctVi(dossier.allocatedWeightPct, 1)} tài sản`
+                          : "Chưa phân bổ"}
                   </div>
                   <div className="font-mono text-[10.5px] text-[var(--color-muted)] whitespace-nowrap tabular-nums">
                     {dossier.isBlockedOrZero
                       ? "Đứng ngoài · giữ tiền mặt"
-                      : dossier.sizingShares > 0 && dossier.allocatedVnd > 0
-                        ? `Quỹ mẫu 1 tỷ: ${fmtNumberVi(dossier.sizingShares)} cp`
-                        : "Áp dụng theo vốn của bạn"}
+                      : dossier.isSlotCappedReserve
+                        ? allocatedTickers.length > 0
+                          ? `Đã kín ${allocatedTickers.length}/${allocatedTickers.length} vị thế danh mục`
+                          : "Đã kín hạn mức số mã"
+                        : dossier.sizingShares > 0 && dossier.allocatedVnd > 0
+                          ? `Quỹ mẫu 1 tỷ: ${fmtNumberVi(dossier.sizingShares)} cp`
+                          : "Áp dụng theo vốn của bạn"}
                   </div>
                 </div>
               </div>
@@ -1286,7 +1579,98 @@ export function WarRoomVerdictView({
               )}
             </section>
 
-            {/* BAND B: Profit/Loss Scenario & 3 Safety Checks (Left 6) + Stock Quality Score (Right 6) */}
+            {/* BAND B (MOVED UP!): Why AI Picked This Stock & Key Risks (Investor Story First!) */}
+            <section aria-label="Lý do chọn mã và rủi ro cốt lõi" className="px-5 py-4 bg-[var(--color-paper)]/25">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-[13px] font-semibold text-[var(--color-ink)]">
+                    Vì sao AI chọn {dossier.ticker} &amp; Rủi ro cốt lõi
+                  </h3>
+                  <span className="rounded-[5px] bg-[var(--color-paper)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-ink-2)]">
+                    {dossier.catalystType}
+                  </span>
+                  {dossier.ctsScore !== null && (
+                    <span className="font-mono text-[11px] text-[var(--color-muted)] tabular-nums">
+                      · Điểm rủi ro phản biện: {fmtNumberVi(dossier.ctsScore, 1)}/100 (chặn &gt; 60)
+                    </span>
+                  )}
+                </div>
+                <Link
+                  to={`/research?ticker=${encodeURIComponent(dossier.ticker)}`}
+                  className="text-[12px] font-medium text-[var(--color-mineral)] hover:underline whitespace-nowrap"
+                >
+                  Xem kiểm chứng thực tế &amp; bài phân tích đầy đủ →
+                </Link>
+              </div>
+
+              <div className="mt-3 grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-[var(--color-line)] text-[12px]">
+                <div className="py-2 md:py-0 md:pr-4">
+                  <div className="text-[11px] font-semibold text-[var(--color-ink)]">
+                    1. Động lực tăng giá
+                  </div>
+                  <p className="mt-1 leading-relaxed text-[var(--color-ink-2)]">
+                    {dossier.catalystSummary ||
+                      dossier.whyStock ||
+                      dossier.whyNow ||
+                      "Chưa có tóm tắt luận điểm."}
+                  </p>
+                </div>
+
+                <div className="py-2 md:py-0 md:px-4">
+                  <div className="text-[11px] font-semibold text-[var(--color-ink)]">
+                    2. Điểm cần cảnh giác
+                  </div>
+                  {dossier.holes.length > 0 ? (
+                    <ul className="mt-1 space-y-1 text-[var(--color-ink-2)]">
+                      {dossier.holes.slice(0, 3).map((hole, idx) => (
+                        <li key={idx} className="leading-relaxed">
+                          • {hole}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="mt-1 leading-relaxed text-[var(--color-muted)]">
+                      {dossier.counterRationale
+                        ? dossier.counterRationale.slice(0, 180) +
+                          (dossier.counterRationale.length > 180 ? "…" : "")
+                        : "Chưa ghi nhận điểm yếu trọng yếu."}
+                    </p>
+                  )}
+                </div>
+
+                <div className="py-2 md:py-0 md:pl-4">
+                  <div className="text-[11px] font-semibold text-[var(--color-ink)]">
+                    3. Khi nào nên hủy kèo
+                  </div>
+                  {dossier.invalidations.length > 0 ? (
+                    <ul className="mt-1 space-y-1 text-[var(--color-ink-2)]">
+                      {dossier.invalidations.slice(0, 3).map((inv, idx) => (
+                        <li key={idx} className="leading-relaxed">
+                          • {inv}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="mt-1 text-[var(--color-muted)]">
+                      Cắt lỗ dứt khoát nếu giá thủng {fmtVnd(dossier.stopVnd)}.
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {dossier.counterRationale && (
+                <details className="mt-3 pt-2.5 border-t border-[var(--color-line)]/60">
+                  <summary className="cursor-pointer text-[11.5px] font-medium text-[var(--color-mineral)] hover:underline">
+                    Đọc lập luận phản biện chi tiết
+                  </summary>
+                  <p className="mt-2 max-w-[95ch] text-[12px] leading-relaxed text-[var(--color-ink-2)]">
+                    {dossier.counterRationale}
+                  </p>
+                </details>
+              )}
+            </section>
+
+            {/* BAND C: Profit/Loss Scenario & 3 Safety Checks (Left 6) + Stock Quality Hexagon (Right 6) */}
             <div className="grid grid-cols-1 xl:grid-cols-12 divide-y xl:divide-y-0 xl:divide-x divide-[var(--color-line)]">
               {/* LEFT 6/12 */}
               <section
@@ -1301,7 +1685,7 @@ export function WarRoomVerdictView({
                       </h3>
                       {!dossier.isBlockedOrZero && dossier.allocatedVnd > 0 && (
                         <p className="text-[11px] text-[var(--color-muted)]">
-                          Ví dụ minh họa theo Quỹ mẫu 1 tỷ ₫ (bạn áp dụng cùng tỷ lệ % cho vốn cá nhân)
+                          Ví dụ minh họa theo Quỹ mẫu 1 tỷ ₫ (áp dụng cùng tỷ lệ % cho vốn cá nhân)
                         </p>
                       )}
                     </div>
@@ -1329,6 +1713,24 @@ export function WarRoomVerdictView({
                       </div>
                       <p className="mt-1 text-[11.5px] text-[var(--color-muted)]">
                         AI chưa kích hoạt lệnh mua để bảo vệ vốn vì điều kiện thị trường hoặc giới hạn rủi ro chưa đạt ngưỡng an toàn.
+                      </p>
+                    </div>
+                  ) : dossier.isSlotCappedReserve ? (
+                    <div className="mt-3 border-y border-[var(--color-line)]/70 py-3 text-[12px]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium text-[var(--color-mineral)]">
+                          Danh sách dự phòng đạt chuẩn (0 cp trên Quỹ mẫu)
+                        </span>
+                        <span className="font-mono text-[11px] text-[var(--color-muted)]">
+                          Đã kín {allocatedTickers.length}/{allocatedTickers.length} slot
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[11.5px] leading-relaxed text-[var(--color-muted)]">
+                        Quỹ mẫu AI đã phân bổ đủ hạn mức số mã tối đa trong chế độ thị trường này (
+                        <strong className="font-mono font-medium text-[var(--color-ink)]">
+                          {allocatedTickers.join(", ")}
+                        </strong>
+                        ) nên giữ {dossier.ticker} làm phương án dự phòng theo dõi.
                       </p>
                     </div>
                   ) : dossier.allocatedVnd > 0 ? (
@@ -1426,6 +1828,56 @@ export function WarRoomVerdictView({
                       </div>
                     ))}
                   </div>
+
+                  {executions.length > 0 && (
+                    <details className="mt-3 pt-2.5 border-t border-[var(--color-line)]/60">
+                      <summary className="cursor-pointer text-[11.5px] font-medium text-[var(--color-ink)] hover:underline">
+                        Lịch sử lệnh của Quỹ mẫu AI ({executions.length} bản ghi)
+                      </summary>
+                      <div className="mt-2 overflow-x-auto">
+                        <table className="w-full text-left font-mono text-[11.5px] tabular-nums whitespace-nowrap">
+                          <thead className="border-b border-[var(--color-line)] text-[10px] uppercase tracking-[0.06em] text-[var(--color-muted)]">
+                            <tr>
+                              <th className="py-1.5 pr-3 font-medium">Chiều</th>
+                              <th className="px-3 py-1.5 font-medium">Trạng thái</th>
+                              <th className="px-3 py-1.5 text-right font-medium">Khối lượng</th>
+                              <th className="px-3 py-1.5 text-right font-medium">Giá khớp</th>
+                              <th className="py-1.5 pl-3 text-right font-medium">Thời gian</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[var(--color-line)]/55">
+                            {executions.map(({ row, record }, idx) => (
+                              <tr key={record.id || idx}>
+                                <td
+                                  className={`py-1.5 pr-3 font-sans font-semibold ${
+                                    record.side.code === "BUY"
+                                      ? "text-[var(--color-gain)]"
+                                      : record.side.code === "SELL"
+                                        ? "text-[var(--color-loss)]"
+                                        : "text-[var(--color-ink-2)]"
+                                  }`}
+                                >
+                                  {record.side.label}
+                                </td>
+                                <td className="px-3 py-1.5 font-sans text-[var(--color-ink-2)]">
+                                  {record.label}
+                                </td>
+                                <td className="px-3 py-1.5 text-right text-[var(--color-ink)]">
+                                  {record.shares !== null ? `${fmtNumberVi(record.shares)} cp` : "—"}
+                                </td>
+                                <td className="px-3 py-1.5 text-right text-[var(--color-ink)]">
+                                  {fmtVnd(record.price)}
+                                </td>
+                                <td className="py-1.5 pl-3 text-right text-[var(--color-muted)]">
+                                  {fmtExecutionTime(row.generated_at || row.created_at)}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </details>
+                  )}
                 </div>
               </section>
 
@@ -1461,56 +1913,87 @@ export function WarRoomVerdictView({
                         factors={dossier.factors}
                       />
 
-                      <div className="mt-4 pt-3 border-t border-[var(--color-line)]/70">
-                        {dossier.hasFundamentals ? (
-                          <div className="grid grid-cols-4 divide-x divide-[var(--color-line)] text-center font-mono tabular-nums">
-                            <div className="pr-2">
-                              <div className="font-sans text-[10.5px] text-[var(--color-muted)]">P/E</div>
-                              <div className="mt-0.5 text-[12.5px] font-semibold text-[var(--color-ink)]">
-                                {dossier.fundamentals.pe !== null
-                                  ? `${fmtNumberVi(dossier.fundamentals.pe, 1)}×`
-                                  : "—"}
-                              </div>
-                            </div>
-                            <div className="px-2">
-                              <div className="font-sans text-[10.5px] text-[var(--color-muted)]">P/B</div>
-                              <div className="mt-0.5 text-[12.5px] font-semibold text-[var(--color-ink)]">
-                                {dossier.fundamentals.pb !== null
-                                  ? `${fmtNumberVi(dossier.fundamentals.pb, 2)}×`
-                                  : "—"}
-                              </div>
-                            </div>
-                            <div className="px-2">
-                              <div className="font-sans text-[10.5px] text-[var(--color-muted)]">ROE</div>
-                              <div
-                                className={`mt-0.5 text-[12.5px] font-semibold ${
-                                  dossier.fundamentals.roe !== null && dossier.fundamentals.roe > 0
-                                    ? "text-[var(--color-gain)]"
-                                    : dossier.fundamentals.roe !== null && dossier.fundamentals.roe < 0
-                                      ? "text-[var(--color-loss)]"
-                                      : "text-[var(--color-ink)]"
-                                }`}
-                              >
-                                {dossier.fundamentals.roe !== null
-                                  ? fmtPctVi(dossier.fundamentals.roe, 1)
-                                  : "—"}
-                              </div>
-                            </div>
-                            <div className="pl-2">
-                              <div className="font-sans text-[10.5px] text-[var(--color-muted)]">Nợ/Vốn</div>
-                              <div className="mt-0.5 text-[12.5px] font-semibold text-[var(--color-ink)]">
-                                {dossier.fundamentals.de !== null
-                                  ? `${fmtNumberVi(dossier.fundamentals.de, 2)}×`
-                                  : "—"}
-                              </div>
+                      {dossier.hasFundamentals ? (
+                        <div className="mt-4 pt-3 border-t border-[var(--color-line)]/70 grid grid-cols-4 divide-x divide-[var(--color-line)] text-center font-mono tabular-nums">
+                          <div className="pr-2">
+                            <div className="font-sans text-[10.5px] text-[var(--color-muted)]">P/E</div>
+                            <div className="mt-0.5 text-[12.5px] font-semibold text-[var(--color-ink)]">
+                              {dossier.fundamentals.pe !== null
+                                ? `${fmtNumberVi(dossier.fundamentals.pe, 1)}×`
+                                : "—"}
                             </div>
                           </div>
-                        ) : (
-                          <p className="text-[11.5px] text-[var(--color-muted)]">
-                            Chỉ số tài chính cơ bản (P/E, P/B, ROE, Nợ/Vốn) chưa đồng bộ cho phiên này.
-                          </p>
-                        )}
-                      </div>
+                          <div className="px-2">
+                            <div className="font-sans text-[10.5px] text-[var(--color-muted)]">P/B</div>
+                            <div className="mt-0.5 text-[12.5px] font-semibold text-[var(--color-ink)]">
+                              {dossier.fundamentals.pb !== null
+                                ? `${fmtNumberVi(dossier.fundamentals.pb, 2)}×`
+                                : "—"}
+                            </div>
+                          </div>
+                          <div className="px-2">
+                            <div className="font-sans text-[10.5px] text-[var(--color-muted)]">ROE</div>
+                            <div
+                              className={`mt-0.5 text-[12.5px] font-semibold ${
+                                dossier.fundamentals.roe !== null && dossier.fundamentals.roe > 0
+                                  ? "text-[var(--color-gain)]"
+                                  : dossier.fundamentals.roe !== null && dossier.fundamentals.roe < 0
+                                    ? "text-[var(--color-loss)]"
+                                    : "text-[var(--color-ink)]"
+                              }`}
+                            >
+                              {dossier.fundamentals.roe !== null
+                                ? fmtPctVi(dossier.fundamentals.roe, 1)
+                                : "—"}
+                            </div>
+                          </div>
+                          <div className="pl-2">
+                            <div className="font-sans text-[10.5px] text-[var(--color-muted)]">Nợ/Vốn</div>
+                            <div className="mt-0.5 text-[12.5px] font-semibold text-[var(--color-ink)]">
+                              {dossier.fundamentals.de !== null
+                                ? `${fmtNumberVi(dossier.fundamentals.de, 2)}×`
+                                : "—"}
+                            </div>
+                          </div>
+                        </div>
+                      ) : dossier.rs20dPct !== null || dossier.trendScore !== null || dossier.percentile !== null ? (
+                        <div className="mt-4 pt-3 border-t border-[var(--color-line)]/70 grid grid-cols-3 divide-x divide-[var(--color-line)] text-center font-mono tabular-nums">
+                          <div className="pr-2">
+                            <div className="font-sans text-[10.5px] text-[var(--color-muted)]">
+                              Sức mạnh giá 20P
+                            </div>
+                            <div
+                              className={`mt-0.5 text-[12.5px] font-semibold ${
+                                dossier.rs20dPct !== null && dossier.rs20dPct > 0
+                                  ? "text-[var(--color-gain)]"
+                                  : dossier.rs20dPct !== null && dossier.rs20dPct < 0
+                                    ? "text-[var(--color-loss)]"
+                                    : "text-[var(--color-ink)]"
+                              }`}
+                            >
+                              {dossier.rs20dPct !== null ? signedPctVi(dossier.rs20dPct, 1) : "—"}
+                            </div>
+                          </div>
+                          <div className="px-2">
+                            <div className="font-sans text-[10.5px] text-[var(--color-muted)]">
+                              Điểm xu hướng VSA
+                            </div>
+                            <div className="mt-0.5 text-[12.5px] font-semibold text-[var(--color-ink)]">
+                              {dossier.trendScore !== null ? fmtNumberVi(dossier.trendScore, 1) : "—"}
+                            </div>
+                          </div>
+                          <div className="pl-2">
+                            <div className="font-sans text-[10.5px] text-[var(--color-muted)]">
+                              Vị thế toàn sàn
+                            </div>
+                            <div className="mt-0.5 text-[12.5px] font-semibold text-[var(--color-mineral)]">
+                              {dossier.percentile !== null
+                                ? `Top ${fmtPctVi(Math.max(0.1, 100 - dossier.percentile), 1)}`
+                                : "—"}
+                            </div>
+                          </div>
+                        </div>
+                      ) : null}
                     </>
                   ) : (
                     <p className="mt-4 text-[12px] text-[var(--color-muted)]">
@@ -1520,147 +2003,6 @@ export function WarRoomVerdictView({
                 </div>
               </section>
             </div>
-
-            {/* BAND C: Why AI Picked This Stock & Key Risks */}
-            <section aria-label="Lý do chọn mã và rủi ro cần lưu ý" className="px-5 py-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-[13px] font-semibold text-[var(--color-ink)]">
-                    Vì sao AI chọn {dossier.ticker} &amp; Rủi ro cần lưu ý
-                  </h3>
-                  <span className="rounded-[5px] bg-[var(--color-paper)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-ink-2)]">
-                    {dossier.catalystType}
-                  </span>
-                  {dossier.ctsScore !== null && (
-                    <span className="font-mono text-[11px] text-[var(--color-muted)] tabular-nums">
-                      · Độ thuyết phục sau phản biện: {fmtNumberVi(dossier.ctsScore, 1)}/100
-                    </span>
-                  )}
-                </div>
-                <Link
-                  to="/research"
-                  className="text-[12px] font-medium text-[var(--color-mineral)] hover:underline whitespace-nowrap"
-                >
-                  Đọc bài phân tích đầy đủ →
-                </Link>
-              </div>
-
-              <div className="mt-3 grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-[var(--color-line)] text-[12px]">
-                <div className="py-2 md:py-0 md:pr-4">
-                  <div className="text-[11px] font-semibold text-[var(--color-ink)]">
-                    1. Động lực tăng giá
-                  </div>
-                  <p className="mt-1 leading-relaxed text-[var(--color-ink-2)]">
-                    {dossier.catalystSummary ||
-                      dossier.whyStock ||
-                      dossier.whyNow ||
-                      "Chưa có tóm tắt luận điểm."}
-                  </p>
-                </div>
-
-                <div className="py-2 md:py-0 md:px-4">
-                  <div className="text-[11px] font-semibold text-[var(--color-ink)]">
-                    2. Điểm cần cảnh giác
-                  </div>
-                  {dossier.holes.length > 0 ? (
-                    <ul className="mt-1 space-y-1 text-[var(--color-ink-2)]">
-                      {dossier.holes.slice(0, 3).map((hole, idx) => (
-                        <li key={idx} className="leading-relaxed">
-                          • {hole}
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p className="mt-1 leading-relaxed text-[var(--color-muted)]">
-                      {dossier.counterRationale
-                        ? dossier.counterRationale.slice(0, 180) +
-                          (dossier.counterRationale.length > 180 ? "…" : "")
-                        : "Chưa ghi nhận điểm yếu trọng yếu."}
-                    </p>
-                  )}
-                </div>
-
-                <div className="py-2 md:py-0 md:pl-4">
-                  <div className="text-[11px] font-semibold text-[var(--color-ink)]">
-                    3. Khi nào nên hủy kèo
-                  </div>
-                  {dossier.invalidations.length > 0 ? (
-                    <ul className="mt-1 space-y-1 text-[var(--color-ink-2)]">
-                      {dossier.invalidations.slice(0, 3).map((inv, idx) => (
-                        <li key={idx} className="leading-relaxed">
-                          • {inv}
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p className="mt-1 text-[var(--color-muted)]">
-                      Cắt lỗ dứt khoát nếu giá thủng {fmtVnd(dossier.stopVnd)}.
-                    </p>
-                  )}
-                </div>
-              </div>
-
-              {dossier.counterRationale && (
-                <details className="mt-3 pt-2.5 border-t border-[var(--color-line)]/60">
-                  <summary className="cursor-pointer text-[11.5px] font-medium text-[var(--color-mineral)] hover:underline">
-                    Đọc lập luận phản biện chi tiết
-                  </summary>
-                  <p className="mt-2 max-w-[95ch] text-[12px] leading-relaxed text-[var(--color-ink-2)]">
-                    {dossier.counterRationale}
-                  </p>
-                </details>
-              )}
-
-              {executions.length > 0 && (
-                <details className="mt-3 pt-2.5 border-t border-[var(--color-line)]/60">
-                  <summary className="cursor-pointer text-[11.5px] font-medium text-[var(--color-ink)] hover:underline">
-                    Lịch sử lệnh của Quỹ mẫu AI ({executions.length} bản ghi)
-                  </summary>
-                  <div className="mt-2 overflow-x-auto">
-                    <table className="w-full text-left font-mono text-[11.5px] tabular-nums whitespace-nowrap">
-                      <thead className="border-b border-[var(--color-line)] text-[10px] uppercase tracking-[0.06em] text-[var(--color-muted)]">
-                        <tr>
-                          <th className="py-1.5 pr-3 font-medium">Chiều</th>
-                          <th className="px-3 py-1.5 font-medium">Trạng thái</th>
-                          <th className="px-3 py-1.5 text-right font-medium">Khối lượng</th>
-                          <th className="px-3 py-1.5 text-right font-medium">Giá khớp</th>
-                          <th className="py-1.5 pl-3 text-right font-medium">Thời gian</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[var(--color-line)]/55">
-                        {executions.map(({ row, record }, idx) => (
-                          <tr key={record.id || idx}>
-                            <td
-                              className={`py-1.5 pr-3 font-sans font-semibold ${
-                                record.side.code === "BUY"
-                                  ? "text-[var(--color-gain)]"
-                                  : record.side.code === "SELL"
-                                    ? "text-[var(--color-loss)]"
-                                    : "text-[var(--color-ink-2)]"
-                              }`}
-                            >
-                              {record.side.label}
-                            </td>
-                            <td className="px-3 py-1.5 font-sans text-[var(--color-ink-2)]">
-                              {record.label}
-                            </td>
-                            <td className="px-3 py-1.5 text-right text-[var(--color-ink)]">
-                              {record.shares !== null ? `${fmtNumberVi(record.shares)} cp` : "—"}
-                            </td>
-                            <td className="px-3 py-1.5 text-right text-[var(--color-ink)]">
-                              {fmtVnd(record.price)}
-                            </td>
-                            <td className="py-1.5 pl-3 text-right text-[var(--color-muted)]">
-                              {fmtExecutionTime(row.generated_at || row.created_at)}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </details>
-              )}
-            </section>
           </div>
         ) : (
           <div className="flex items-center justify-center px-6 py-16 text-[12.5px] text-[var(--color-muted)]">

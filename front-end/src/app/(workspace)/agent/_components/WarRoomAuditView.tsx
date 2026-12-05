@@ -338,6 +338,21 @@ function AuditRow({ agent, entry, index }: { agent: string; entry: RecordData; i
   )
 }
 
+const PIPELINE_EXECUTION_ORDER: Record<string, number> = {
+  market_surveillance: 1,
+  reinforcement_learning: 2,
+  universe_discovery: 3,
+  equity_research: 4,
+  investment_thesis: 5,
+  counter_thesis: 6,
+  strategy_cio: 7,
+  portfolio_allocation: 8,
+  portfolio_risk: 9,
+  trade_execution: 10,
+  position_monitoring: 11,
+  system_governance: 12,
+}
+
 export function WarRoomAuditView({
   date,
   activeTicker,
@@ -348,6 +363,7 @@ export function WarRoomAuditView({
   const [agentFilter, setAgentFilter] = useState<string>("all")
   const [scopeFilter, setScopeFilter] = useState<"all" | "symbol" | "system">("all")
   const [hideHeartbeats, setHideHeartbeats] = useState<boolean>(true)
+  const [sortOrder, setSortOrder] = useState<"pipeline" | "newest">("pipeline")
   const [visibleLimit, setVisibleLimit] = useState<number>(30)
 
   const gov = useMemo(() => extractGovernanceAudit(govEntry), [govEntry])
@@ -379,13 +395,19 @@ export function WarRoomAuditView({
     return baseLogs.filter((l) => stageAgents.includes(l.agent))
   }, [baseLogs, stageFilter, stageAgents])
 
-  const shownLogs = useMemo(
-    () =>
+  const shownLogs = useMemo(() => {
+    const filtered =
       agentFilter === "all"
         ? stageFilteredLogs
-        : stageFilteredLogs.filter((l) => l.agent === agentFilter),
-    [stageFilteredLogs, agentFilter]
-  )
+        : stageFilteredLogs.filter((l) => l.agent === agentFilter)
+    if (sortOrder === "newest") return filtered
+    return [...filtered].sort((a, b) => {
+      const stepA = PIPELINE_EXECUTION_ORDER[a.agent] ?? 99
+      const stepB = PIPELINE_EXECUTION_ORDER[b.agent] ?? 99
+      if (stepA !== stepB) return stepA - stepB
+      return (Date.parse(timestamp(a.entry)) || 0) - (Date.parse(timestamp(b.entry)) || 0)
+    })
+  }, [stageFilteredLogs, agentFilter, sortOrder])
 
   const hasFilters =
     stageFilter !== "all" || agentFilter !== "all" || scopeFilter !== "all"
@@ -510,6 +532,14 @@ export function WarRoomAuditView({
             {activeTicker && <option value="symbol">Riêng mã {activeTicker}</option>}
             <option value="system">Chỉ bản ghi toàn thị trường</option>
           </select>
+
+          <button
+            type="button"
+            onClick={() => setSortOrder((s) => (s === "pipeline" ? "newest" : "pipeline"))}
+            className="h-7.5 rounded-[6px] border border-[var(--color-line)] bg-[var(--color-surface)] px-2.5 text-[11.5px] font-medium text-[var(--color-ink-2)] hover:border-[var(--color-ink)] hover:text-[var(--color-ink)] transition-colors whitespace-nowrap"
+          >
+            {sortOrder === "pipeline" ? "Thứ tự: Bước 01 → 12" : "Thứ tự: Mới nhất trước"}
+          </button>
 
           {heartbeatCount > 0 && (
             <button

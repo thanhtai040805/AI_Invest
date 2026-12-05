@@ -17,8 +17,8 @@ const GLOSSARY_ITEMS = [
     desc: "Mỗi cổ phiếu vượt qua bộ lọc an toàn được chấm trên 6 tiêu chí rõ ràng: Định giá hấp dẫn, Sức khỏe tài chính, Đà tăng giá, Tăng trưởng lợi nhuận, Dòng tiền lớn và Tín hiệu kỹ thuật.",
   },
   {
-    term: "4. Phản biện độc lập & Giá mua tối đa",
-    desc: "Trước khi khuyến nghị, một AI phản biện độc lập sẽ tìm mọi điểm yếu của cổ phiếu, chốt giá mua tối đa (không mua đuổi), điều kiện hủy kèo và chấm độ thuyết phục sau phản biện (0–100).",
+    term: "4. Phản biện độc lập & Điểm rủi ro phản biện (CTS)",
+    desc: "Trước khi khuyến nghị, AI phản biện độc lập sẽ tìm mọi điểm yếu, chốt giá mua tối đa (không mua đuổi), điều kiện hủy kèo và chấm điểm rủi ro 0–100 (càng thấp càng an toàn: ≤ 30 thấp, 31–60 duyệt có điều kiện, > 60 tự động chặn đầu tư).",
   },
   {
     term: "5. Tỷ trọng gợi ý & Giới hạn lỗ tối đa 2% tài sản",

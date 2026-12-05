@@ -133,7 +133,17 @@ export const portfolioApi = {
 }
 export const workspaceApi = {
   agentPortfolio: () => clientCached("workspace:agentPortfolio", 15_000, () => apiClient.get("/workspace/agent/portfolio").then(r => r.data)),
-  thesisHistory: (params: { page: number; ticker?: string; date?: string }) => apiClient.get("/workspace/research/thesis-history", { params }).then(r => r.data),
+  thesisHistory: (params: { page: number; ticker?: string; date?: string; includeSkipped?: boolean }) =>
+    apiClient
+      .get("/workspace/research/thesis-history", {
+        params: {
+          page: params.page,
+          ticker: params.ticker,
+          date: params.date,
+          includeSkipped: params.includeSkipped ? "true" : "false",
+        },
+      })
+      .then(r => r.data),
   overview: () => clientCached("workspace:overview", 30_000, () => apiClient.get("/workspace/overview").then(r => r.data)),
   agent: (date?: string) => apiClient.get("/workspace/agent", { params: { date } }).then(r => r.data),
   research: () => clientCached("workspace:research", 30_000, () => apiClient.get("/workspace/research").then(r => r.data)),

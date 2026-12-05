@@ -17,12 +17,12 @@ import {
 } from "./portfolio-analytics"
 import type { PortfolioPosition, PortfolioSnapshot } from "./use-portfolio"
 
-// Validated via dataviz/scripts/validate_palette.js (--mode light --pairs all, EXIT=0)
+// Validated via dataviz/scripts/validate_palette.js (--mode light, ALL CHECKS PASS, EXIT=0)
 export const WAR_ROOM_MACRO_COLORS = {
   breadth20: "#2B6CB0",
   breadth50: "#1F8A68",
   cash: "#C85A32",
-  vix: "#3D5D6E",
+  vix: "#6250D6",
 } as const
 
 // Validated via dataviz/scripts/validate_palette.js (--mode light, EXIT=0)
@@ -199,6 +199,7 @@ export function localizeCatalystType(raw: unknown): string {
     EARNINGS_SURPRISE: "Đột biến lợi nhuận",
     EARNINGS_GROWTH: "Tăng trưởng lợi nhuận",
     VALUATION_RERATING: "Định giá lại",
+    UNDERVALUATION: "Định giá thấp hơn giá trị",
     MEAN_REVERSION: "Hồi phục định giá",
     MOMENTUM_BREAKOUT: "Động lượng bứt phá",
     SECTOR_ROTATION: "Xoay vòng dòng tiền ngành",
@@ -210,7 +211,8 @@ export function localizeCatalystType(raw: unknown): string {
 export function scrubResearchProse(raw: unknown): string {
   const text = investmentText(raw)
   if (!text) return ""
-  return text
+  const cleaned = text
+    .replace(/^Trigger\s*\d+\s*[:.-]\s*/i, "")
     .replace(/\bTHESIS_[A-Za-z0-9_-]+\b/g, "")
     .replace(
       /LLM_FATAL_FLAW\s*:\s*Devil['’]s Advocate flagged a thesis-breaking issue;?\s*the flag blocks independently of CTS\.?/gi,
@@ -222,6 +224,7 @@ export function scrubResearchProse(raw: unknown): string {
       "Tạm bỏ qua: Thiếu dữ liệu định giá cơ bản (P/E và EV/EBITDA chưa đủ điều kiện)"
     )
     .replace(/biên lợi nhuận gộp\s*\(\s*biên lợi nhuận gộp\s*\)/gi, "biên lợi nhuận gộp")
+    .replace(/\bgate_checks\.[a-z0-9_]+=(?:true|false)\b/gi, "điều kiện lọc cơ bản chưa đạt")
     .replace(/\b(?:PUBLISHED_SECTOR_PEERS_MEDIAN|STANDARD_SWING|RANGE_BOUND|BEAR_MARKET|BULL_MARKET|IDIOSYNCRATIC_VETO|NEUTRAL|PASS)\b/g, (m) => {
       const rep: Record<string, string> = {
         PUBLISHED_SECTOR_PEERS_MEDIAN: "trung vị ngành",
@@ -242,11 +245,33 @@ export function scrubResearchProse(raw: unknown): string {
     })
     .replace(/\bmacro HMM\b/gi, "xu hướng thị trường")
     .replace(/\bRegime\s*=\s*/gi, "Thị trường: ")
+    .replace(/\bSector\s+rotation\s+dòng\s+tiền\b/gi, "luân chuyển dòng tiền")
+    .replace(/\bSector\s+rotation\b/gi, "luân chuyển dòng tiền ngành")
+    .replace(/\brotation\b/gi, "luân chuyển")
+    .replace(/\bEarnings\s+expansion\b/gi, "mở rộng lợi nhuận")
+    .replace(/\bUndervaluation\b/gi, "định giá thấp")
+    .replace(/\bFinancial\s+Quality\b/gi, "Sức khỏe tài chính")
+    .replace(/\bF4\s*earnings\b/gi, "Tăng trưởng lợi nhuận")
+    .replace(/\bF5\s*Flow\b/gi, "Dòng tiền lớn")
+    .replace(/\bF3\s*Momentum\b/gi, "Đà tăng giá")
+    .replace(/\bbreakout\s+uptrend\b/gi, "bứt phá xu hướng tăng")
+    .replace(/\bbreakout\b/gi, "bứt phá")
+    .replace(/\baccumulating\b/gi, "gom hàng tích lũy")
+    .replace(/\bCatalyst\b/gi, "Động lực")
+    .replace(/\bthesis\b/gi, "luận điểm")
+    .replace(/\bevidence\b/gi, "bằng chứng số liệu")
+    .replace(/\bscore\s+cao\b/gi, "điểm số cao")
     .replace(/xuất hiện ở cả\s+và\s*\/?\s*;?/gi, "")
-    .replace(/(\d+)\.(\d+)(?=%|[x×]|\s*(?:tỷ|triệu|lần|NAV|điểm))/g, "$1,$2")
+    // Convert US comma thousands separators in VND prices (e.g. 17,818 -> 17.818)
+    .replace(/\b([1-9]\d{0,2}),(\d{3})(?!\d)/g, "$1.$2")
+    // Convert 1-or-2-digit English decimals (e.g. 93.25/100, +5.3%, 3.0x) without touching 3-digit VN thousands
+    .replace(/(\d+)\.(\d{1,2})(?!\d)/g, "$1,$2")
     .replace(/\s{2,}/g, " ")
     .replace(/\s+([,.;:])/g, "$1")
     .trim()
+
+  if (!cleaned) return ""
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1)
 }
 
 export interface RecentRecommendationItem {
@@ -603,12 +628,18 @@ export interface MacroPoint {
   pBull: number
   pRange: number
   pBear: number
+  advDeclRatio: number | null
+  ceilingCount: number
+  floorLockedCount: number
+  vniReturnPct: number | null
+  regimeCode: string
 }
 
 export function buildMacroSeries(
   msHistory: RecordData[],
   msEntry?: RecordData,
-  selectedDate?: string
+  selectedDate?: string,
+  limit = 30
 ): {
   points: MacroPoint[]
   vixBounds: LinearAxisBounds
@@ -639,7 +670,7 @@ export function buildMacroSeries(
   }
 
   const points: MacroPoint[] = [...uniqueByDay.entries()]
-    .slice(0, 15)
+    .slice(0, Math.max(2, limit))
     .reverse()
     .map(([d, row]) => {
       const out = object(row.outputs)
@@ -648,6 +679,9 @@ export function buildMacroSeries(
       const b50 = numeric(out.breadth_above_ma50_pct) ?? 0
       const cash = numeric(out.garch_cash_target_pct) ?? 0
       const vix = numeric(out.vix_vn_analog)
+      const rawVni = numeric(out.vni_return ?? out.vnindex_change_pct)
+      const vniReturnPct =
+        rawVni !== null ? (Math.abs(rawVni) <= 0.5 ? rawVni * 100 : rawVni) : null
       return {
         fullDate: d,
         shortDate: displayDate(d).slice(0, 5),
@@ -658,6 +692,11 @@ export function buildMacroSeries(
         pBull: hmm.bull,
         pRange: hmm.range,
         pBear: hmm.bear,
+        advDeclRatio: numeric(out.adv_decl_ratio),
+        ceilingCount: Math.max(0, Math.round(numeric(out.ceiling_count) ?? 0)),
+        floorLockedCount: Math.max(0, Math.round(numeric(out.floor_locked_count) ?? 0)),
+        vniReturnPct,
+        regimeCode: String(out.current_regime || "").trim().toUpperCase(),
       }
     })
 
@@ -700,6 +739,7 @@ export interface TickerVerdictDossier {
   rewardRiskRatio: number | null
   // Honest Kelly & Real-VND sizing (ZERO fabricated fallback prices or blocked-order hallucinations)
   isBlockedOrZero: boolean
+  isSlotCappedReserve: boolean
   isHeldPositionSizing: boolean
   sizingShares: number
   sizingPriceVnd: number | null
@@ -729,6 +769,8 @@ export interface TickerVerdictDossier {
   factors: { key: string; label: string; score: number | null }[]
   fundamentals: { pe: number | null; pb: number | null; roe: number | null; de: number | null }
   hasFundamentals: boolean
+  rs20dPct: number | null
+  trendScore: number | null
   // Concise research brief (scrubbed)
   catalystType: string
   catalystSummary: string
@@ -756,6 +798,9 @@ export function buildTickerVerdictDossier(params: {
   udEntry?: RecordData
   valuedPosition?: PortfolioPosition
   summary?: PortfolioSnapshot["summary"]
+  isCurrentSession?: boolean
+  maxSlotsFilled?: boolean
+  sessionAllocatedCount?: number
 }): TickerVerdictDossier {
   const {
     ticker,
@@ -769,6 +814,9 @@ export function buildTickerVerdictDossier(params: {
     udEntry,
     valuedPosition,
     summary,
+    isCurrentSession = true,
+    maxSlotsFilled = false,
+    sessionAllocatedCount = 3,
   } = params
 
   const matchedCounter =
@@ -860,6 +908,12 @@ export function buildTickerVerdictDossier(params: {
   const heldQty = valuedPosition && valuedPosition.quantity > 0 ? valuedPosition.quantity : 0
   const isHeldPositionSizing = approvedQty === 0 && !isBlockedOrZero && heldQty > 0
   const sizingShares = isBlockedOrZero ? 0 : approvedQty > 0 ? approvedQty : heldQty
+  const isSlotCappedReserve =
+    !isBlockedOrZero &&
+    sizingShares === 0 &&
+    !plan &&
+    (verdictCategory === "approved" || verdictCategory === "conditional") &&
+    maxSlotsFilled
   const sizingPriceVnd =
     orderDecision.price !== null && orderDecision.price > 0
       ? Math.round(orderDecision.price)
@@ -927,6 +981,9 @@ export function buildTickerVerdictDossier(params: {
     fundamentals.pb !== null ||
     fundamentals.roe !== null ||
     fundamentals.de !== null
+  const rawRs20 = numeric(eqMetrics.rs_20d)
+  const rs20dPct = rawRs20 !== null ? (Math.abs(rawRs20) <= 5 ? rawRs20 * 100 : rawRs20) : null
+  const trendScore = numeric(eqMetrics.vsa_swing_score) ?? numeric(eqMetrics.playbook_score)
 
   // Honest 3-step execution checklist (ZERO hardcoded passed: true!)
   const udCounts = object(udEntry?.filtered_counts)
@@ -1042,23 +1099,30 @@ export function buildTickerVerdictDossier(params: {
 
   const tradeSide =
     orderDecision.code === "SELL" || orderDecision.code === "REDUCE" ? "SELL" : "BUY"
+  const canPrefillOrderPrice =
+    isCurrentSession && !isBlockedOrZero && !isSlotCappedReserve && sizingShares > 0
   const priceParam =
-    !isBlockedOrZero && (ceilingVnd ?? entryVnd)
+    canPrefillOrderPrice && (ceilingVnd ?? entryVnd)
       ? `&price=${encodeURIComponent(String(ceilingVnd ?? entryVnd))}`
       : ""
-  const tradeHref = `/trade?symbol=${encodeURIComponent(ticker)}&side=${tradeSide}${priceParam}`
-  const tradeActionLabel = isBlockedOrZero
-    ? `Xem ${ticker} trên Khớp lệnh →`
-    : tradeSide === "SELL"
-      ? `Đặt lệnh bán ${ticker} →`
-      : `Đặt lệnh mua ${ticker} →`
+  const tradeHref = canPrefillOrderPrice
+    ? `/trade?symbol=${encodeURIComponent(ticker)}&side=${tradeSide}${priceParam}`
+    : `/trade?symbol=${encodeURIComponent(ticker)}`
+  const tradeActionLabel =
+    isBlockedOrZero || isSlotCappedReserve || !isCurrentSession
+      ? `Xem ${ticker} hiện tại →`
+      : tradeSide === "SELL"
+        ? `Đặt lệnh bán ${ticker} →`
+        : `Đặt lệnh mua ${ticker} →`
 
   // 1-sentence plain-Vietnamese recommendation answering "Nên làm gì với mã này?"
   const actionSummary = isBlockedOrZero
     ? `Chưa nên mua ${ticker} (tỷ trọng 0%) — AI tạm đứng ngoài để bảo vệ vốn vì phản biện phát hiện rủi ro hoặc điều kiện thị trường chưa đạt chuẩn.`
-    : tradeSide === "SELL"
-      ? `Cân nhắc hạ tỷ trọng / bán ${ticker} theo kỷ luật quản trị rủi ro.`
-      : `Có thể mua thăm dò ${ticker}${allocatedWeightPct !== null && allocatedWeightPct > 0 ? ` tối đa ${fmtNumberVi(allocatedWeightPct, 1)}% tài sản` : ""}${ceilingVnd !== null ? ` ở vùng giá ≤ ${fmtNumberVi(ceilingVnd)} ₫` : ""}${stopVnd !== null ? ` — cắt lỗ dứt khoát nếu thủng ${fmtNumberVi(stopVnd)} ₫` : ""}${targetVnd !== null ? `, kỳ vọng mục tiêu ${fmtNumberVi(targetVnd)} ₫` : ""}.`
+    : isSlotCappedReserve
+      ? `Phương án dự phòng đạt chuẩn: ${ticker} vượt qua thẩm định nhưng Quỹ mẫu AI dừng mở thêm vì danh mục phiên này đã kín tối đa ${sessionAllocatedCount}/${sessionAllocatedCount} vị thế${ceilingVnd !== null ? ` (vùng tham khảo lúc phân tích ≤ ${fmtNumberVi(ceilingVnd)} ₫, cắt lỗ ${fmtNumberVi(stopVnd)} ₫)` : ""}.`
+      : tradeSide === "SELL"
+        ? `Cân nhắc hạ tỷ trọng / bán ${ticker} theo kỷ luật quản trị rủi ro.`
+        : `Có thể mua thăm dò ${ticker}${allocatedWeightPct !== null && allocatedWeightPct > 0 ? ` tối đa ${fmtNumberVi(allocatedWeightPct, 1)}% tài sản` : ""}${ceilingVnd !== null ? ` ở vùng giá ≤ ${fmtNumberVi(ceilingVnd)} ₫` : ""}${stopVnd !== null ? ` — cắt lỗ dứt khoát nếu thủng ${fmtNumberVi(stopVnd)} ₫` : ""}${targetVnd !== null ? `, kỳ vọng mục tiêu ${fmtNumberVi(targetVnd)} ₫` : ""}.`
 
   return {
     ticker,
@@ -1076,6 +1140,7 @@ export function buildTickerVerdictDossier(params: {
     upsidePct,
     rewardRiskRatio,
     isBlockedOrZero,
+    isSlotCappedReserve,
     isHeldPositionSizing,
     sizingShares,
     sizingPriceVnd,
@@ -1097,6 +1162,8 @@ export function buildTickerVerdictDossier(params: {
     factors,
     fundamentals,
     hasFundamentals,
+    rs20dPct,
+    trendScore,
     catalystType,
     catalystSummary,
     whyNow,
@@ -1109,6 +1176,451 @@ export function buildTickerVerdictDossier(params: {
     tradeHref,
     tradeActionLabel,
   }
+}
+
+export interface MarketMicrostructureSummary {
+  hasData: boolean
+  vniReturnPct: number | null
+  advDeclRatio: number | null
+  ceilingCount: number | null
+  floorLockedCount: number | null
+  vn30Distorted: boolean
+  vn30ConcentrationPct: number | null
+  herdingLabel: string
+  herdingTone: WarRoomTone
+  csadScore: number | null
+  atcAnomaliesCount: number | null
+  isDerivativesExpiry: boolean
+  topContributors: { ticker: string; returnPct: number; contributionPct: number }[]
+  anomalies: { severity: string; description: string }[]
+}
+
+export function extractMarketMicrostructure(msEntry?: RecordData): MarketMicrostructureSummary {
+  if (!msEntry) {
+    return {
+      hasData: false,
+      vniReturnPct: null,
+      advDeclRatio: null,
+      ceilingCount: null,
+      floorLockedCount: null,
+      vn30Distorted: false,
+      vn30ConcentrationPct: null,
+      herdingLabel: "Chưa có dữ liệu",
+      herdingTone: "neutral",
+      csadScore: null,
+      atcAnomaliesCount: null,
+      isDerivativesExpiry: false,
+      topContributors: [],
+      anomalies: [],
+    }
+  }
+
+  const out = object(msEntry.outputs)
+  const trace = object(msEntry.computation_trace)
+  const dist = object(trace.distortion_details)
+
+  const rawVniRet = numeric(out.vni_return ?? out.vnindex_change_pct)
+  const vniReturnPct =
+    rawVniRet !== null ? (Math.abs(rawVniRet) <= 0.5 ? rawVniRet * 100 : rawVniRet) : null
+
+  const advDeclRatio = numeric(out.adv_decl_ratio)
+  const ceilingCount = numeric(out.ceiling_count)
+  const floorLockedCount = numeric(out.floor_locked_count)
+  const vn30Distorted = Boolean(out.vn30_distortion ?? dist.is_distorted)
+
+  const rawConc = numeric(dist.concentration_ratio)
+  const vn30ConcentrationPct =
+    rawConc !== null ? (rawConc <= 1 ? rawConc * 100 : rawConc) : null
+
+  const herdingCode = String(out.herding_status || "").trim().toUpperCase()
+  let herdingLabel = "Phân hóa tự nhiên"
+  let herdingTone: WarRoomTone = "gain"
+  if (herdingCode.includes("PANIC")) {
+    herdingLabel = "Bán tháo bầy đàn"
+    herdingTone = "loss"
+  } else if (herdingCode.includes("FOMO") || herdingCode.includes("EUPHORIA")) {
+    herdingLabel = "Mua đuổi hưng phấn"
+    herdingTone = "warning"
+  } else if (!herdingCode) {
+    herdingLabel = "Ổn định"
+    herdingTone = "neutral"
+  }
+
+  const csadScore = numeric(out.csad_score)
+  const atcAnomaliesCount = numeric(out.atc_anomalies_count)
+  const isDerivativesExpiry = Boolean(out.is_derivatives_expiry)
+
+  const rawContribs = Array.isArray(dist.top_contributors) ? dist.top_contributors : []
+  const topContributors = rawContribs
+    .map((item) => {
+      const c = object(item)
+      const ticker = String(c.ticker || "").trim().toUpperCase()
+      const r = numeric(c.return)
+      const contrib = numeric(c.contribution_pct)
+      if (!ticker || r === null) return null
+      return {
+        ticker,
+        returnPct: Math.abs(r) <= 0.5 ? r * 100 : r,
+        contributionPct: contrib !== null ? (Math.abs(contrib) <= 1 ? contrib * 100 : contrib) : 0,
+      }
+    })
+    .filter((x): x is { ticker: string; returnPct: number; contributionPct: number } => x !== null)
+    .slice(0, 4)
+
+  const rawAnoms = Array.isArray(trace.anomalies_detected) ? trace.anomalies_detected : []
+  const anomalies = rawAnoms
+    .map((item) => {
+      const a = object(item)
+      const desc = scrubResearchProse(a.description)
+      if (!desc) return null
+      return {
+        severity: String(a.severity || "INFO").toUpperCase(),
+        description: desc,
+      }
+    })
+    .filter((x): x is { severity: string; description: string } => x !== null)
+
+  return {
+    hasData: true,
+    vniReturnPct,
+    advDeclRatio,
+    ceilingCount,
+    floorLockedCount,
+    vn30Distorted,
+    vn30ConcentrationPct,
+    herdingLabel,
+    herdingTone,
+    csadScore,
+    atcAnomaliesCount,
+    isDerivativesExpiry,
+    topContributors,
+    anomalies,
+  }
+}
+
+export interface FactorIcItem {
+  key: string
+  label: string
+  ic: number
+  prevIc: number | null
+  delta: number | null
+}
+
+export interface FactorIcProfile {
+  hasData: boolean
+  date: string
+  items: FactorIcItem[]
+  maxAbsIc: number
+  bestFactor: FactorIcItem | null
+  worstFactor: FactorIcItem | null
+  summary: string
+}
+
+const FACTOR_IC_META: { key: string; label: string }[] = [
+  { key: "F2_Quality", label: "Sức khỏe tài chính" },
+  { key: "F4_Earnings", label: "Tăng trưởng lợi nhuận" },
+  { key: "F1_Value", label: "Định giá hấp dẫn" },
+  { key: "F5_Flow", label: "Dòng tiền lớn" },
+  { key: "F6_Technical", label: "Tín hiệu kỹ thuật" },
+  { key: "F3_Momentum", label: "Đà tăng giá" },
+]
+
+export function extractFactorIcProfile(
+  rlHistory: RecordData[],
+  selectedDate?: string
+): FactorIcProfile {
+  const filtered = (rlHistory || [])
+    .filter((row) => {
+      const scores = object(row.ic_rolling_scores)
+      if (Object.keys(scores).length === 0) return false
+      if (!selectedDate) return true
+      const d = vietnamDate(row.analysis_date || row.date || timestamp(row))
+      return !d || d <= selectedDate
+    })
+    .sort((a, b) =>
+      vietnamDate(b.analysis_date || b.date || timestamp(b)).localeCompare(
+        vietnamDate(a.analysis_date || a.date || timestamp(a))
+      )
+    )
+
+  const latest = filtered[0]
+  if (!latest) {
+    return {
+      hasData: false,
+      date: "",
+      items: [],
+      maxAbsIc: 0.05,
+      bestFactor: null,
+      worstFactor: null,
+      summary: "Chưa ghi nhận dữ liệu tự hiệu chỉnh 6 nhân tố cho phiên này.",
+    }
+  }
+
+  const latestScores = object(latest.ic_rolling_scores)
+  const latestSignature = JSON.stringify(latestScores)
+  const prevRow = filtered.find(
+    (r, idx) => idx > 0 && JSON.stringify(object(r.ic_rolling_scores)) !== latestSignature
+  )
+  const prevScores = prevRow ? object(prevRow.ic_rolling_scores) : null
+
+  const items: FactorIcItem[] = FACTOR_IC_META.map((meta) => {
+    const ic = numeric(latestScores[meta.key])
+    if (ic === null) return null
+    const prevIc = prevScores ? numeric(prevScores[meta.key]) : null
+    return {
+      key: meta.key,
+      label: meta.label,
+      ic,
+      prevIc,
+      delta: prevIc !== null ? ic - prevIc : null,
+    }
+  })
+    .filter((x): x is FactorIcItem => x !== null)
+    .sort((a, b) => b.ic - a.ic)
+
+  const maxAbsIc = Math.max(0.04, ...items.map((i) => Math.abs(i.ic)))
+  const bestFactor = items[0] ?? null
+  const worstFactor = items[items.length - 1] ?? null
+
+  let summary = ""
+  if (bestFactor && worstFactor) {
+    if (worstFactor.ic < 0) {
+      summary = `Thị trường đang tưởng thưởng nhóm ${bestFactor.label.toLowerCase()} (+${fmtNumberVi(bestFactor.ic, 3)}), trong khi đuổi theo ${worstFactor.label.toLowerCase()} đang có hiệu suất âm (−${fmtNumberVi(Math.abs(worstFactor.ic), 3)}).`
+    } else {
+      summary = `Cả 6 nhân tố đều dương; dẫn dắt là ${bestFactor.label.toLowerCase()} (+${fmtNumberVi(bestFactor.ic, 3)}).`
+    }
+  }
+
+  return {
+    hasData: items.length > 0,
+    date: vietnamDate(latest.analysis_date || latest.date || timestamp(latest)),
+    items,
+    maxAbsIc,
+    bestFactor,
+    worstFactor,
+    summary,
+  }
+}
+
+export type RrgQuadrant = "leading" | "improving" | "weakening" | "lagging"
+
+export interface SectorRrgPoint {
+  sector: string
+  label: string
+  rs20d: number
+  rs5d: number
+  clampedX: number
+  clampedY: number
+  isOutlier: boolean
+  quadrant: RrgQuadrant
+  quadrantLabel: string
+  count: number
+  latestChangePct: number | null
+  topStocks: { symbol: string; changePct: number | null }[]
+}
+
+export interface SectorRrgSummary {
+  effectiveDate: string
+  points: SectorRrgPoint[]
+  xLimit: number
+  yLimit: number
+  counts: Record<RrgQuadrant, number>
+}
+
+export function buildSectorRrgSummary(params: {
+  dates: string[]
+  vnindexReturns: number[]
+  sectors: {
+    sector: string
+    label?: string
+    count: number
+    dailyReturns: number[]
+    latestChangePct: number | null
+    topStocks?: { symbol: string; changePct: number | null }[]
+  }[]
+  selectedDate?: string
+  formatLabel: (code: string) => string
+}): SectorRrgSummary | null {
+  const { dates, vnindexReturns, sectors, selectedDate, formatLabel } = params
+  if (dates.length < 6 || sectors.length === 0) return null
+
+  let cutIdx = dates.length - 1
+  if (selectedDate) {
+    for (let i = dates.length - 1; i >= 0; i--) {
+      if (dates[i] <= selectedDate) {
+        cutIdx = i
+        break
+      }
+    }
+  }
+  const endSlice = Math.max(6, cutIdx + 1)
+  const effectiveDate = dates[endSlice - 1] || selectedDate || ""
+
+  const computeWindowRatioRs = (secDaily: number[], windowN: number): number => {
+    const startIdx = Math.max(0, endSlice - windowN)
+    let sFac = 1
+    let vFac = 1
+    for (let i = startIdx; i < endSlice; i++) {
+      sFac *= 1 + (Number(secDaily[i] ?? 0) / 100)
+      vFac *= 1 + (Number(vnindexReturns[i] ?? 0) / 100)
+    }
+    return vFac > 0 ? ((sFac / vFac) - 1) * 100 : 0
+  }
+
+  const rawPoints = sectors.map((sec) => {
+    const rs20d = computeWindowRatioRs(sec.dailyReturns || [], 20)
+    const rs5d = computeWindowRatioRs(sec.dailyReturns || [], 5)
+    let quadrant: RrgQuadrant
+    let quadrantLabel: string
+    if (rs20d >= 0 && rs5d >= 0) {
+      quadrant = "leading"
+      quadrantLabel = "Dẫn dắt · Hút tiền"
+    } else if (rs20d < 0 && rs5d >= 0) {
+      quadrant = "improving"
+      quadrantLabel = "Hồi phục · Tiền vào"
+    } else if (rs20d >= 0 && rs5d < 0) {
+      quadrant = "weakening"
+      quadrantLabel = "Suy yếu · Chốt lời"
+    } else {
+      quadrant = "lagging"
+      quadrantLabel = "Tụt hậu · Rút tiền"
+    }
+    return {
+      sector: sec.sector,
+      label: sec.label || formatLabel(sec.sector),
+      rs20d,
+      rs5d,
+      quadrant,
+      quadrantLabel,
+      count: sec.count || 0,
+      latestChangePct: sec.latestChangePct,
+      topStocks: (sec.topStocks || []).slice(0, 3).map((s) => ({
+        symbol: s.symbol,
+        changePct: s.changePct,
+      })),
+    }
+  })
+
+  // Outlier-resistant symmetric bounds (90th percentile abs * 1.25, min 6%, max 18%) so 1 outlier (-56%) never squashes 21 sectors!
+  const absX = rawPoints.map((p) => Math.abs(p.rs20d)).sort((a, b) => a - b)
+  const absY = rawPoints.map((p) => Math.abs(p.rs5d)).sort((a, b) => a - b)
+  const p90 = (arr: number[]) => arr[Math.min(arr.length - 1, Math.floor(arr.length * 0.9))] ?? 6
+  const xLimit = Math.min(18, Math.max(6, Math.ceil(p90(absX) * 1.22)))
+  const yLimit = Math.min(14, Math.max(5, Math.ceil(p90(absY) * 1.22)))
+
+  const counts: Record<RrgQuadrant, number> = {
+    leading: 0,
+    improving: 0,
+    weakening: 0,
+    lagging: 0,
+  }
+
+  const points: SectorRrgPoint[] = rawPoints.map((p) => {
+    counts[p.quadrant] += 1
+    const clampedX = Math.max(-xLimit, Math.min(xLimit, p.rs20d))
+    const clampedY = Math.max(-yLimit, Math.min(yLimit, p.rs5d))
+    const isOutlier = Math.abs(p.rs20d) > xLimit || Math.abs(p.rs5d) > yLimit
+    return { ...p, clampedX, clampedY, isOutlier }
+  })
+
+  return { effectiveDate, points, xLimit, yLimit, counts }
+}
+
+export interface TradeScatterPoint {
+  key: string
+  symbol: string
+  sectorLabel: string
+  isOpen: boolean
+  holdingDays: number
+  retPct: number
+  pnlVnd: number
+  capitalVnd: number
+  entryPrice: number
+  exitOrCurrentPrice: number | null
+  dateSpan: string
+  statusLabel: string
+}
+
+export function buildTradeScatterPoints(params: {
+  positions: PortfolioPosition[]
+  closedTrades: {
+    sym: string
+    sectorLabel: string
+    matchedQty: number
+    avgBuy: number
+    avgSell: number
+    investedVnd: number
+    retPct: number
+    pnlVnd: number
+    holdingDays: number | null
+    firstDate: string
+    lastDate: string
+  }[]
+  normalizedOrders: {
+    symbol: string
+    side: "BUY" | "SELL"
+    createdAt: string
+    executedAt?: string | null
+  }[]
+  referenceDate: string
+  resolveSectorLabel: (symbol: string, rawSector?: unknown) => string
+}): TradeScatterPoint[] {
+  const { positions, closedTrades, normalizedOrders, referenceDate, resolveSectorLabel } = params
+  const points: TradeScatterPoint[] = []
+
+  for (const t of closedTrades) {
+    points.push({
+      key: `closed-${t.sym}`,
+      symbol: t.sym.toUpperCase(),
+      sectorLabel: t.sectorLabel,
+      isOpen: false,
+      holdingDays: Math.max(1, t.holdingDays ?? 1),
+      retPct: t.retPct,
+      pnlVnd: t.pnlVnd,
+      capitalVnd: Math.max(1, t.investedVnd),
+      entryPrice: t.avgBuy,
+      exitOrCurrentPrice: t.avgSell,
+      dateSpan:
+        t.firstDate && t.lastDate
+          ? `${displayDate(t.firstDate).slice(0, 5)}–${displayDate(t.lastDate).slice(0, 5)}`
+          : "",
+      statusLabel: t.pnlVnd >= 0 ? "Đã chốt lời" : "Cắt lỗ kỷ luật",
+    })
+  }
+
+  const refTs = Date.parse(`${referenceDate}T00:00:00Z`)
+  for (const pos of positions) {
+    const sym = pos.symbol.toUpperCase()
+    const buyOrders = normalizedOrders
+      .filter((o) => o.symbol.toUpperCase() === sym && o.side === "BUY")
+      .map((o) => vietnamDate(o.executedAt || o.createdAt))
+      .filter(Boolean)
+      .sort()
+    const earliestBuy = buyOrders[0]
+    let holdDays = 1
+    if (earliestBuy && Number.isFinite(refTs)) {
+      const buyTs = Date.parse(`${earliestBuy}T00:00:00Z`)
+      if (Number.isFinite(buyTs)) {
+        holdDays = Math.max(1, Math.round((refTs - buyTs) / 86_400_000))
+      }
+    }
+    points.push({
+      key: `open-${sym}`,
+      symbol: sym,
+      sectorLabel: resolveSectorLabel(sym, pos.sector),
+      isOpen: true,
+      holdingDays: holdDays,
+      retPct: pos.pnlPercent ?? 0,
+      pnlVnd: pos.pnl ?? 0,
+      capitalVnd: Math.max(1, pos.costBasis ?? pos.avgPrice * pos.quantity),
+      entryPrice: pos.avgPrice,
+      exitOrCurrentPrice: pos.currentPrice,
+      dateSpan: earliestBuy ? `Từ ${displayDate(earliestBuy).slice(0, 5)}` : "Đang mở",
+      statusLabel: "Đang nắm giữ",
+    })
+  }
+
+  return points
 }
 
 export interface GovernanceAuditSummary {

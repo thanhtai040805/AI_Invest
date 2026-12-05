@@ -28,10 +28,14 @@ if (typeof Module.registerHooks === "function") {
 
 const {
   buildMacroSeries,
+  buildSectorRrgSummary,
   buildSessionMonitoredPositions,
   buildSessionScreeningSummary,
   buildTickerVerdictDossier,
+  buildTradeScatterPoints,
+  extractFactorIcProfile,
   extractGovernanceAudit,
+  extractMarketMicrostructure,
   extractRecentRecommendations,
   formatExclusionMetric,
   getAgentsForStage,
@@ -130,7 +134,7 @@ test("buildTickerVerdictDossier marks CIO/Counter-blocked stocks (no plan/risk l
   assert.equal(d.sizingShares, 0)
   assert.equal(d.allocatedWeightPct, 0)
   assert.match(d.actionSummary, /Chưa nên mua HDC/)
-  assert.match(d.tradeActionLabel, /Xem HDC trên Khớp lệnh/)
+  assert.equal(d.tradeActionLabel, "Xem HDC hiện tại →")
   assert.doesNotMatch(d.holes[0], /LLM_FATAL_FLAW|Devil's Advocate/)
   assert.match(d.holes[0], /lỗ hổng nghiêm trọng/)
 })
@@ -294,9 +298,172 @@ test("Empty/phantom dossier guard and ROE decimal normalization work cleanly", (
     eqEntry: { factor_raw_metrics: { roe: 0.196898 } },
   })
   assert.equal(ghost.isBlockedOrZero, true)
-  assert.match(ghost.tradeActionLabel, /Xem DIG trên Khớp lệnh/)
+  assert.equal(ghost.tradeActionLabel, "Xem DIG hiện tại →")
   assert.doesNotMatch(ghost.tradeActionLabel, /Đặt lệnh mua/)
   assert.ok(ghost.fundamentals.roe > 19.6 && ghost.fundamentals.roe < 19.7)
+
+  // Slot-capped reserve stock (e.g. DIG on 13/11 when 3/3 portfolio slots are filled)
+  const reserve = buildTickerVerdictDossier({
+    ticker: "DIG",
+    thesis: {
+      thesis_id: "t-dig",
+      ticker: "DIG",
+      entry_price_estimated: 10250,
+      target_price: 12824,
+    },
+    counter: {
+      thesis_id: "t-dig",
+      verdict: "CONDITIONAL",
+      execution_constraints: { entry_ceiling_price: 10455, stop_loss_pct_override: 0.05 },
+    },
+    resolution: {
+      thesis_id: "t-dig",
+      final_resolution: "PROCEED_WITH_PENALTY",
+    },
+    riskLogs: [],
+    isCurrentSession: true,
+    maxSlotsFilled: true,
+    sessionAllocatedCount: 3,
+  })
+  assert.equal(reserve.isSlotCappedReserve, true)
+  assert.match(reserve.actionSummary, /3\/3 vị thế/)
+  assert.doesNotMatch(reserve.tradeHref, /price=/)
+
+  // Historical session safety: NEVER pre-fill stale buy price when isCurrentSession === false!
+  const histPvp = buildTickerVerdictDossier({
+    ticker: "PVP",
+    thesis: {
+      thesis_id: "t-pvp",
+      ticker: "PVP",
+      entry_price_estimated: 18500,
+      target_price: 22500,
+    },
+    counter: {
+      thesis_id: "t-pvp",
+      execution_constraints: { entry_ceiling_price: 18870, stop_loss_pct_override: 0.05 },
+    },
+    plan: { decision_id: "d-pvp", ticker: "PVP", action: "BUY" },
+    riskLogs: [
+      {
+        es_97_5_inputs: { proposed_order: { decision_id: "d-pvp", side: "BUY" } },
+        garch_cash_trace: { decision: { action: "PASS", approved_shares: 3000, price: 18500 } },
+      },
+    ],
+    isCurrentSession: false,
+  })
+  assert.equal(histPvp.tradeHref, "/trade?symbol=PVP")
+  assert.equal(histPvp.tradeActionLabel, "Xem PVP hiện tại →")
+
+  // US thousands comma + English decimal scrubbing without touching 3-digit VN thousands
+  const numScrubbed = scrubResearchProse(
+    "Sector rotation với F2=93.25/100, breakout uptrend hướng tới vùng giá 17,818 - 18,709 VND"
+  )
+  assert.match(numScrubbed, /^Luân chuyển dòng tiền ngành/)
+  assert.match(numScrubbed, /93,25\/100/)
+  assert.match(numScrubbed, /17\.818 - 18\.709/)
+
+  // HOSE Market Microstructure extractor normalizes decimal returns, VN30 contributors, and CSAD herding
+  const micro = extractMarketMicrostructure({
+    outputs: {
+      vni_return: 0.005946,
+      adv_decl_ratio: 1.047,
+      ceiling_count: 4,
+      floor_locked_count: 4,
+      vn30_distortion: false,
+      herding_status: "BALANCED_DISPERSION",
+      csad_score: 0.0135,
+      atc_anomalies_count: 0,
+      is_derivatives_expiry: false,
+    },
+    computation_trace: {
+      distortion_details: {
+        concentration_ratio: 0.3272,
+        top_contributors: [
+          { ticker: "VCB", return: 0.0122, contribution_pct: 0.1372 },
+          { ticker: "TCB", return: 0.019, contribution_pct: 0.1171 },
+        ],
+      },
+    },
+  })
+  assert.equal(micro.hasData, true)
+  assert.ok(micro.vniReturnPct !== null && micro.vniReturnPct > 0.59 && micro.vniReturnPct < 0.6)
+  assert.equal(micro.herdingLabel, "Phân hóa tự nhiên")
+  assert.ok(micro.vn30ConcentrationPct !== null && micro.vn30ConcentrationPct > 32.7)
+  assert.equal(micro.topContributors.length, 2)
+  assert.equal(micro.topContributors[0].ticker, "VCB")
+  assert.ok(micro.topContributors[0].returnPct > 1.2 && micro.topContributors[0].returnPct < 1.3)
+
+  // MRAL 6-Factor Rank IC profile sorts best->worst and flags negative momentum honestly
+  const ic = extractFactorIcProfile([
+    {
+      date: "2026-12-04",
+      ic_rolling_scores: {
+        F1_Value: 0.055,
+        F2_Quality: 0.07,
+        F3_Momentum: -0.015,
+        F4_Earnings: 0.06,
+        F5_Flow: 0.04,
+        F6_Technical: 0.01,
+      },
+    },
+    {
+      date: "2026-12-02",
+      ic_rolling_scores: {
+        F1_Value: 0.04,
+        F2_Quality: 0.05,
+        F3_Momentum: 0.025,
+        F4_Earnings: 0.075,
+        F5_Flow: 0.065,
+        F6_Technical: 0.03,
+      },
+    },
+  ])
+  assert.equal(ic.hasData, true)
+  assert.equal(ic.items[0].key, "F2_Quality")
+  assert.equal(ic.items[ic.items.length - 1].key, "F3_Momentum")
+  assert.ok(ic.items[ic.items.length - 1].delta < 0)
+  assert.match(ic.summary, /hiệu suất âm/)
+
+  // 4-Quadrant RRG sector summary clamps extreme -56% outlier without squashing normal sectors
+  const dates20 = Array.from({ length: 20 }, (_, i) => `2026-11-${String(i + 1).padStart(2, "0")}`)
+  const zeros20 = Array(20).fill(0)
+  const rrg = buildSectorRrgSummary({
+    dates: dates20,
+    vnindexReturns: zeros20,
+    sectors: [
+      { sector: "LEAD", count: 10, dailyReturns: Array(20).fill(0.4), latestChangePct: 0.4 },
+      { sector: "IMP", count: 8, dailyReturns: [...Array(15).fill(-0.5), ...Array(5).fill(1.2)], latestChangePct: 1.2 },
+      { sector: "WEAK", count: 6, dailyReturns: [...Array(15).fill(0.8), ...Array(5).fill(-0.6)], latestChangePct: -0.6 },
+      { sector: "OUTLIER", count: 1, dailyReturns: Array(20).fill(-4.0), latestChangePct: -4.0 },
+    ],
+    formatLabel: (c) => c,
+  })
+  assert.ok(rrg !== null)
+  assert.equal(rrg.counts.leading, 1)
+  assert.equal(rrg.counts.improving, 1)
+  assert.equal(rrg.counts.weakening, 1)
+  assert.equal(rrg.counts.lagging, 1)
+  assert.ok(rrg.xLimit <= 18)
+  assert.equal(rrg.points.find((p) => p.sector === "OUTLIER").isOutlier, true)
+
+  // Trade scatter points combine closed round-trips + open positions with hold days
+  const scatter = buildTradeScatterPoints({
+    positions: [
+      { symbol: "NAB", quantity: 4800, avgPrice: 13050, currentPrice: 12400, pnl: -3182640, pnlPercent: -5.08, costBasis: 62640000 },
+    ],
+    closedTrades: [
+      { sym: "PVP", sectorLabel: "Vận tải", matchedQty: 2900, avgBuy: 18500, avgSell: 22075, investedVnd: 53650000, retPct: 19.3, pnlVnd: 10370000, holdingDays: 28, firstDate: "2026-09-17", lastDate: "2026-10-15" },
+    ],
+    normalizedOrders: [
+      { symbol: "NAB", side: "BUY", createdAt: "2026-11-13T03:00:00Z" },
+    ],
+    referenceDate: "2026-12-04",
+    resolveSectorLabel: () => "Ngân hàng",
+  })
+  assert.equal(scatter.length, 2)
+  assert.equal(scatter.find((p) => p.symbol === "PVP").holdingDays, 28)
+  assert.equal(scatter.find((p) => p.symbol === "NAB").holdingDays, 21)
+  assert.equal(scatter.find((p) => p.symbol === "NAB").isOpen, true)
 })
 
 test("buildSessionScreeningSummary & buildSessionMonitoredPositions accurately reflect 30/11 screening, 04/12 WAIT_OR_SKIP, 26/11 STOP-LOSS, and 27/11 CRISIS", () => {
