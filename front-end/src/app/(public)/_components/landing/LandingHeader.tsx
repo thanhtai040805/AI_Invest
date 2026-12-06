@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { ArrowUpRight, Menu, X } from "lucide-react"
 
 interface LandingHeaderProps {
@@ -8,10 +8,10 @@ interface LandingHeaderProps {
 }
 
 const NAV_ITEMS = [
-  { label: "Phân tích AI", href: "#ai-showcase" },
-  { label: "Máy quét", href: "#scanner" },
-  { label: "12 Tác tử", href: "#agents" },
-  { label: "Liên hệ", href: "#footer" },
+  { label: "Phân tích mẫu", href: "#ai-showcase" },
+  { label: "Bằng chứng", href: "#scanner" },
+  { label: "Cách hoạt động", href: "#agents" },
+  { label: "Giải đáp", href: "#faq" },
 ] as const
 
 export function BrandMark({ onClick }: { onClick?: () => void }) {
@@ -55,6 +55,8 @@ export function BrandMark({ onClick }: { onClick?: () => void }) {
 export function LandingHeader({ onNavigate }: LandingHeaderProps) {
   const [menuOpen, setMenuOpen] = useState(false)
   const [scrolled, setScrolled] = useState(false)
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  const menuTriggerRef = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 28)
@@ -64,37 +66,42 @@ export function LandingHeader({ onNavigate }: LandingHeaderProps) {
   }, [])
 
   useEffect(() => {
-    if (!menuOpen) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMenuOpen(false)
-    }
+    const dialog = dialogRef.current
+    if (!menuOpen || !dialog) return
+    const menuTrigger = menuTriggerRef.current
+    const previousOverflow = document.body.style.overflow
     const onResize = () => {
       if (window.innerWidth >= 1024) setMenuOpen(false)
     }
     document.body.style.overflow = "hidden"
-    window.addEventListener("keydown", onKeyDown)
+    dialog.showModal()
     window.addEventListener("resize", onResize)
     return () => {
-      document.body.style.overflow = ""
-      window.removeEventListener("keydown", onKeyDown)
+      dialog.close()
+      document.body.style.overflow = previousOverflow
+      menuTrigger?.focus({ preventScroll: true })
       window.removeEventListener("resize", onResize)
     }
   }, [menuOpen])
 
   return (
     <>
+      <a
+        href="#landing-main"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-5 focus:top-4 focus:z-[100] focus:rounded-lg focus:bg-white focus:px-5 focus:py-3 focus:text-sm focus:font-medium focus:text-black"
+      >
+        Đi tới nội dung chính
+      </a>
       <header className="sticky top-0 z-50 px-4 pt-3 sm:px-6">
         <div
-          className={`mx-auto flex h-[56px] max-w-[1280px] items-center justify-between rounded-full px-4 transition-colors duration-200 sm:px-6 ${
+          className={`mx-auto flex h-[56px] max-w-[1280px] items-center justify-between rounded-full px-3 transition-colors duration-200 sm:px-6 ${
             scrolled
               ? "border border-white/[0.12] bg-[#070a10]/94 shadow-[0_14px_36px_-14px_rgba(0,0,0,0.92)]"
               : "border border-transparent bg-transparent"
           }`}
         >
-          {/* Left: Minimal crisp logo mark */}
           <BrandMark onClick={() => onNavigate("/")} />
 
-          {/* Center: Whisper-clean floating text nav inside ONE subtle track (0 backdrop-blur GPU readback!) */}
           <nav
             aria-label="Điều hướng chính"
             className="hidden items-center gap-1 rounded-full border border-white/[0.09] bg-[#0a0e16]/88 px-1.5 py-1 lg:flex"
@@ -103,14 +110,13 @@ export function LandingHeader({ onNavigate }: LandingHeaderProps) {
               <a
                 key={item.href}
                 href={item.href}
-                className="rounded-full px-4 py-1.5 text-[13px] font-medium text-[#a2b0be] transition-colors duration-200 hover:bg-white/[0.07] hover:text-white"
+                className="rounded-full px-4 py-1.5 text-[13px] font-medium text-[#b4c2d0] transition-colors duration-200 hover:bg-white/[0.07] hover:text-white"
               >
                 {item.label}
               </a>
             ))}
           </nav>
 
-          {/* Right: Minimal Sign-in text + crisp pill CTA */}
           <div className="flex items-center gap-2 sm:gap-3">
             <button
               type="button"
@@ -122,18 +128,19 @@ export function LandingHeader({ onNavigate }: LandingHeaderProps) {
             <button
               type="button"
               onClick={() => onNavigate("/signup")}
-              className="lm-btn lm-btn-solid h-9 px-4 text-[13px]"
+              className="lm-btn lm-btn-solid h-9 px-4 text-[13px] max-[359px]:!hidden"
             >
-              <span>Bắt đầu</span>
+              <span>Tạo tài khoản</span>
               <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
             <button
               type="button"
-              onClick={() => setMenuOpen((prev) => !prev)}
+              ref={menuTriggerRef}
+              onClick={() => setMenuOpen(true)}
               aria-expanded={menuOpen}
               aria-controls="landing-mobile-nav"
               aria-label={menuOpen ? "Đóng menu" : "Mở menu điều hướng"}
-              className="grid h-9 w-9 place-items-center rounded-full border border-white/14 bg-white/[0.04] text-white transition-colors hover:bg-white/[0.1] lg:hidden"
+              className="grid h-11 w-11 place-items-center rounded-full border border-white/14 bg-white/[0.04] text-white transition-colors hover:bg-white/[0.1] lg:hidden"
             >
               {menuOpen ? (
                 <X className="h-4 w-4" aria-hidden="true" />
@@ -145,19 +152,29 @@ export function LandingHeader({ onNavigate }: LandingHeaderProps) {
         </div>
       </header>
 
-      {/* Full-screen frosted mobile drawer */}
-      {menuOpen && (
-        <div
+        <dialog
+          ref={dialogRef}
           id="landing-mobile-nav"
-          className="fixed inset-0 z-40 flex flex-col justify-between bg-black/92 px-6 pb-10 pt-28 backdrop-blur-2xl lg:hidden"
+          aria-label="Menu điều hướng"
+          onCancel={() => setMenuOpen(false)}
+          className="fixed inset-0 m-0 h-dvh max-h-none w-screen max-w-none flex-col border-0 bg-[#070a10] px-6 pb-8 pt-6 text-white open:flex backdrop:bg-black/80"
         >
-          <nav aria-label="Điều hướng di động" className="flex flex-col divide-y divide-white/[0.08]">
+          <div className="flex items-center justify-between">
+            <BrandMark onClick={() => {
+              setMenuOpen(false)
+              onNavigate("/")
+            }} />
+            <button type="button" onClick={() => setMenuOpen(false)} aria-label="Đóng menu" className="grid h-11 w-11 place-items-center rounded-full border border-white/15">
+              <X className="h-5 w-5" aria-hidden="true" />
+            </button>
+          </div>
+          <nav aria-label="Điều hướng di động" className="mt-12 flex flex-col divide-y divide-white/[0.1]">
             {NAV_ITEMS.map((item) => (
               <a
                 key={item.href}
                 href={item.href}
                 onClick={() => setMenuOpen(false)}
-                className="flex items-center justify-between py-4 text-[19px] font-medium text-[#e4edf6] transition-colors hover:text-white"
+                className="flex items-center justify-between py-5 text-[22px] font-medium text-[#e4edf6] transition-colors hover:text-white"
               >
                 <span>{item.label}</span>
                 <ArrowUpRight className="h-4.5 w-4.5 text-[#7c8b9a]" aria-hidden="true" />
@@ -165,7 +182,7 @@ export function LandingHeader({ onNavigate }: LandingHeaderProps) {
             ))}
           </nav>
 
-          <div className="flex flex-col gap-3 border-t border-white/10 pt-6">
+          <div className="mt-auto flex flex-col gap-3 pt-10">
             <button
               type="button"
               onClick={() => {
@@ -174,7 +191,7 @@ export function LandingHeader({ onNavigate }: LandingHeaderProps) {
               }}
               className="lm-btn lm-btn-solid h-12 w-full text-[15px]"
             >
-              Mở tài khoản miễn phí
+              Tạo tài khoản
             </button>
             <button
               type="button"
@@ -187,8 +204,7 @@ export function LandingHeader({ onNavigate }: LandingHeaderProps) {
               Đăng nhập
             </button>
           </div>
-        </div>
-      )}
+        </dialog>
     </>
   )
 }

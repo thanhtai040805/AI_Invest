@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
-import { ArrowDown, ArrowUpRight } from "lucide-react"
+import { ArrowDown, ArrowUpRight, Pause, Play } from "lucide-react"
 import { marketApi, stockApi } from "@/lib/api"
 import { useRealtimeMarket } from "@/lib/use-realtime"
 import type { ApiMarketIndex, ApiMarketStock } from "@/types"
@@ -11,58 +11,15 @@ interface HeroKineticStageProps {
 }
 
 const MARQUEE_TICKERS = [
-  { symbol: "FPT", tag: "CNTT · CSS 82", accent: "#34D399" },
-  { symbol: "HPG", tag: "Thép · CSS 74", accent: "#38BDF8" },
-  { symbol: "MBB", tag: "Ngân hàng · CSS 78", accent: "#34D399" },
-  { symbol: "VCB", tag: "Ngân hàng · CSS 71", accent: "#F5B942" },
-  { symbol: "SSI", tag: "Chứng khoán · CSS 73", accent: "#38BDF8" },
-  { symbol: "MWG", tag: "Bán lẻ · CSS 76", accent: "#34D399" },
-  { symbol: "TCB", tag: "Ngân hàng · CSS 79", accent: "#34D399" },
-  { symbol: "VNM", tag: "Tiêu dùng · CSS 68", accent: "#F5B942" },
+  { symbol: "FPT", tag: "Công nghệ", accent: "#34D399" },
+  { symbol: "HPG", tag: "Thép", accent: "#38BDF8" },
+  { symbol: "MBB", tag: "Ngân hàng", accent: "#34D399" },
+  { symbol: "VCB", tag: "Ngân hàng", accent: "#F5B942" },
+  { symbol: "SSI", tag: "Chứng khoán", accent: "#38BDF8" },
+  { symbol: "MWG", tag: "Bán lẻ", accent: "#34D399" },
+  { symbol: "TCB", tag: "Ngân hàng", accent: "#34D399" },
+  { symbol: "VNM", tag: "Tiêu dùng", accent: "#F5B942" },
 ] as const
-
-function getHoseSessionInfo(now: Date): { clock: string; label: string; active: boolean } {
-  const vnTime = new Intl.DateTimeFormat("vi-VN", {
-    timeZone: "Asia/Ho_Chi_Minh",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  }).format(now)
-
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Asia/Ho_Chi_Minh",
-    weekday: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).formatToParts(now)
-
-  const weekday = parts.find((p) => p.type === "weekday")?.value ?? "Mon"
-  const hour = Number(parts.find((p) => p.type === "hour")?.value ?? 0)
-  const minute = Number(parts.find((p) => p.type === "minute")?.value ?? 0)
-  const mins = hour * 60 + minute
-
-  if (weekday === "Sat" || weekday === "Sun") {
-    return { clock: `${vnTime} ICT`, label: "HOSE · Cuối tuần", active: false }
-  }
-  if (mins >= 540 && mins < 555) {
-    return { clock: `${vnTime} ICT`, label: "HOSE · Phiên ATO", active: true }
-  }
-  if (mins >= 555 && mins < 690) {
-    return { clock: `${vnTime} ICT`, label: "HOSE · Khớp lệnh sáng", active: true }
-  }
-  if (mins >= 690 && mins < 780) {
-    return { clock: `${vnTime} ICT`, label: "HOSE · Nghỉ trưa", active: false }
-  }
-  if (mins >= 780 && mins < 870) {
-    return { clock: `${vnTime} ICT`, label: "HOSE · Khớp lệnh chiều", active: true }
-  }
-  if (mins >= 870 && mins <= 885) {
-    return { clock: `${vnTime} ICT`, label: "HOSE · Phiên ATC", active: true }
-  }
-  return { clock: `${vnTime} ICT`, label: "HOSE · Đóng cửa phiên", active: false }
-}
 
 const VELVET_VERT = `#version 300 es
 in vec2 a_pos;
@@ -208,7 +165,7 @@ void main() {
  * Featherlight Quantitative Numeric Data Sky (sits BEHIND the translucent upper sky of the WebGL2 velvet wave).
  * Throttled to ~9fps so CPU usage stays near 0.05ms while creating authentic living financial-data texture.
  */
-function QuantMatrixSky() {
+function QuantMatrixSky({ paused }: { paused: boolean }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
 
   useEffect(() => {
@@ -217,7 +174,8 @@ function QuantMatrixSky() {
     const ctx = canvas.getContext("2d", { alpha: true })
     if (!ctx) return
 
-    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)")
+    let reducedMotion = paused || motionPreference.matches
     const GLYPHS = ["0", "1", "2", "4", "6", "8", "9", "0", "0", ".", "%", "+"]
     let cols = 0
     let rows = 0
@@ -309,6 +267,12 @@ function QuantMatrixSky() {
       }
     }
 
+    const onMotionPreference = () => {
+      reducedMotion = paused || motionPreference.matches
+      if (reducedMotion) stopLoop()
+      else startLoop()
+    }
+    motionPreference.addEventListener("change", onMotionPreference)
     resize()
 
     const io = new IntersectionObserver(
@@ -334,10 +298,11 @@ function QuantMatrixSky() {
     return () => {
       stopLoop()
       io.disconnect()
+      motionPreference.removeEventListener("change", onMotionPreference)
       window.removeEventListener("resize", resize)
       document.removeEventListener("visibilitychange", onVisibility)
     }
-  }, [])
+  }, [paused])
 
   return (
     <canvas
@@ -351,14 +316,15 @@ function QuantMatrixSky() {
 /**
  * Full-bleed WebGL2 Sculpted Velvet Double-Wave Horizon (AI Runtime–inspired craft, 60–120fps GPU).
  */
-function VelvetWaveStage() {
+function VelvetWaveStage({ paused }: { paused: boolean }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
 
   useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas) return
 
-    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)")
+    let reducedMotion = paused || motionPreference.matches
     let rafId = 0
     let visible = true
     let tabVisible = !document.hidden
@@ -441,7 +407,6 @@ function VelvetWaveStage() {
             gl.viewport(0, 0, canvas.width, canvas.height)
           }
           resize()
-          window.addEventListener("resize", resize)
 
           const start = performance.now()
           const drawOnce = (now: number) => {
@@ -456,6 +421,12 @@ function VelvetWaveStage() {
             gl.uniform2f(mouseLoc, mx, my)
             gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
           }
+
+          const onResize = () => {
+            resize()
+            drawOnce(performance.now())
+          }
+          window.addEventListener("resize", onResize)
 
           const startLoop = () => {
             if (rafId !== 0 || !visible || !tabVisible || reducedMotion) return
@@ -476,6 +447,13 @@ function VelvetWaveStage() {
               rafId = 0
             }
           }
+
+          const onMotionPreference = () => {
+            reducedMotion = paused || motionPreference.matches
+            if (reducedMotion) stopLoop()
+            else startLoop()
+          }
+          motionPreference.addEventListener("change", onMotionPreference)
 
           const io = new IntersectionObserver(
             (entries) => {
@@ -501,7 +479,8 @@ function VelvetWaveStage() {
           return () => {
             stopLoop()
             io.disconnect()
-            window.removeEventListener("resize", resize)
+            motionPreference.removeEventListener("change", onMotionPreference)
+            window.removeEventListener("resize", onResize)
             window.removeEventListener("scroll", syncBounds)
             window.removeEventListener("pointermove", onPointerMove)
             document.removeEventListener("visibilitychange", onVisibility)
@@ -518,7 +497,7 @@ function VelvetWaveStage() {
       window.removeEventListener("pointermove", onPointerMove)
       window.removeEventListener("scroll", syncBounds)
     }
-  }, [])
+  }, [paused])
 
   return (
     <canvas
@@ -529,29 +508,10 @@ function VelvetWaveStage() {
   )
 }
 
-/**
- * Isolated 1-second clock & HOSE live status badge so HeroKineticStage NEVER re-renders every second!
- */
-function LiveSessionBadge({ vnVal, vnPct }: { vnVal: string | null; vnPct: number | null }) {
-  const [sessionInfo, setSessionInfo] = useState<{ clock: string; label: string; active: boolean }>(
-    () => ({ clock: "--:--:-- ICT", label: "HOSE · Việt Nam", active: false }),
-  )
-
-  useEffect(() => {
-    const update = () => setSessionInfo(getHoseSessionInfo(new Date()))
-    update()
-    const timer = window.setInterval(update, 1000)
-    return () => window.clearInterval(timer)
-  }, [])
-
+function MarketReference({ vnVal, vnPct, hasPrices }: { vnVal: string | null; vnPct: number | null; hasPrices: boolean }) {
   return (
-    <div className="hero-soft-rise inline-flex flex-wrap items-center justify-center gap-2.5 rounded-full border border-white/[0.14] bg-[#06090f]/86 px-4 py-1.5 text-[12px] shadow-[0_8px_28px_rgba(0,0,0,0.65)]">
-      <span
-        className={`h-1.5 w-1.5 rounded-full ${
-          sessionInfo.active ? "bg-[#34d399] animate-pulse" : "bg-[#38bdf8]"
-        }`}
-      />
-      <span className="font-mono text-[#e4edf6]">{sessionInfo.label}</span>
+    <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 px-5 text-[11px] leading-5 text-[#91a5b8]">
+      <span>{vnVal || hasPrices ? "Dữ liệu tham chiếu · Có thể có độ trễ" : "Một số doanh nghiệp trên HOSE"}</span>
       {vnVal && (
         <>
           <span className="text-white/25">·</span>
@@ -574,13 +534,12 @@ function LiveSessionBadge({ vnVal, vnPct }: { vnVal: string | null; vnPct: numbe
           )}
         </>
       )}
-      <span className="hidden text-white/25 sm:inline">·</span>
-      <span className="tnum hidden font-mono text-[#a6b8ca] sm:inline">{sessionInfo.clock}</span>
     </div>
   )
 }
 
 export function HeroKineticStage({ onNavigate }: HeroKineticStageProps) {
+  const [motionPaused, setMotionPaused] = useState(false)
   const [indexSeed, setIndexSeed] = useState<
     { vnIndexVal: string; vnIndexPct: number | null } | undefined
   >()
@@ -661,97 +620,100 @@ export function HeroKineticStage({ onNavigate }: HeroKineticStageProps) {
   const vnPct = liveIndices?.vnIndexPct ?? null
 
   return (
-    <section className="relative -mt-[68px] flex min-h-[100svh] flex-col justify-between overflow-hidden border-b border-white/[0.08] bg-black pt-[68px]">
-      {/* Layer 0: Luminous Quantitative Data Sky behind the wave horizon */}
-      <QuantMatrixSky />
+    <section data-motion-paused={motionPaused} className="relative -mt-[68px] flex min-h-[min(820px,100svh)] flex-col justify-between overflow-hidden border-b border-white/[0.08] bg-black pt-[68px] sm:min-h-[min(900px,100svh)]">
+      <QuantMatrixSky paused={motionPaused} />
+      <VelvetWaveStage paused={motionPaused} />
 
-      {/* Layer 1: Sculpted WebGL2 Velvet Double-Wave Horizon with Tactile Film Grain */}
-      <VelvetWaveStage />
-
-      {/* Layer 2: Centered Editorial Monument + Clean Flagship CTAs */}
-      <div className="relative z-20 mx-auto flex w-full max-w-[1180px] flex-1 flex-col items-center justify-center px-5 pb-12 pt-14 text-center sm:px-8 sm:pt-20">
-        <LiveSessionBadge vnVal={vnVal} vnPct={vnPct} />
-
+      <div className="relative z-20 mx-auto flex w-full max-w-[1180px] flex-1 flex-col items-center justify-center px-5 pb-14 pt-16 text-center sm:px-8 sm:pb-24 sm:pt-24">
+        <div className="mb-7 inline-flex items-center gap-2.5 rounded-full border border-white/15 bg-[#06090f]/85 px-4 py-2 text-[12px] text-[#c2d1e0] shadow-[0_0_28px_-10px_rgba(56,189,248,0.35)]">
+          <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-[#38bdf8] shadow-[0_0_10px_rgba(56,189,248,0.65)]" />
+          Nghiên cứu doanh nghiệp niêm yết Việt Nam
+        </div>
         <h1
-          className="mt-7 font-semibold leading-[1.07] tracking-[-0.038em] text-white"
+          className="font-semibold leading-[1.13] tracking-[-0.035em] text-white"
           style={{
-            fontSize: "clamp(34px, 4.5vw, 64px)",
+            fontSize: "clamp(34px, 5.2vw, 72px)",
             textShadow: "0 10px 44px rgba(0, 0, 0, 0.92), 0 2px 8px rgba(0, 0, 0, 0.96)",
           }}
         >
           <span className="hero-headline-line md:whitespace-nowrap">
             <span className="hero-mask-inner" style={{ ["--d" as string]: "0.08s" }}>
-              Trí tuệ đầu tư <em className="hero-italic-em">thế hệ mới.</em>
+              Hiểu doanh nghiệp.
             </span>
           </span>
-          <span className="hero-headline-line mt-1 md:whitespace-nowrap">
+          <span className="hero-headline-line mt-2 md:whitespace-nowrap">
             <span className="hero-mask-inner" style={{ ["--d" as string]: "0.22s" }}>
-              Giải mã doanh nghiệp <em className="hero-italic-em">bằng AI.</em>
+              Đầu tư{" "}<em className="hero-italic-em">có cơ sở.</em>
             </span>
           </span>
         </h1>
 
         <p
-          className="hero-soft-rise mx-auto mt-6 max-w-[54ch] text-[15.5px] leading-[1.68] text-[#c7d4e2] sm:text-[17.5px]"
+          className="hero-soft-rise mx-auto mt-6 max-w-[51ch] text-[15px] leading-[1.8] text-[#c7d4e2] sm:mt-7 sm:text-[17px]"
           style={{
             ["--d" as string]: "0.34s",
-            textShadow: "0 4px 24px rgba(0, 0, 0, 0.95)",
+            textShadow: "0 2px 12px rgba(0, 0, 0, 0.5)",
           }}
         >
-          Hỏi đáp trực tiếp báo cáo tài chính bằng AI phân tích doanh nghiệp, kiểm định qua hội
-          đồng 12 tác tử phản biện độc lập và cổng rủi ro T+2.5 trên toàn sàn HOSE.
+          Hỏi AI về báo cáo tài chính, đối chiếu từng nhận định với nguồn và nhìn rõ rủi ro của doanh nghiệp bạn đang quan tâm.
         </p>
 
-        {/* Clean High-Craft SaaS CTA Row (AI Runtime restraint — zero cliché AI prompt bar!) */}
         <div
-          className="hero-soft-rise mt-9 flex flex-wrap items-center justify-center gap-3.5"
+          className="hero-soft-rise mt-8 flex w-full flex-col items-center justify-center gap-3 min-[420px]:w-auto min-[420px]:flex-row sm:mt-10"
           style={{ ["--d" as string]: "0.46s" }}
         >
-          <div className="beam-border-shell rounded-full shadow-[0_20px_50px_-14px_rgba(0,0,0,0.9)]">
-            <button
-              type="button"
-              onClick={() => onNavigate("/signup")}
-              className="lm-btn lm-btn-solid h-12 px-7 text-[14.5px]"
+          <div className="beam-border-shell w-full rounded-full shadow-[0_20px_50px_-14px_rgba(0,0,0,0.9)] min-[420px]:w-auto">
+            <a
+              href="#ai-showcase"
+              className="lm-btn lm-btn-solid h-12 w-full px-6 text-[14px] min-[420px]:w-auto"
             >
-              <span>Bắt đầu miễn phí</span>
-              <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
-            </button>
+              <span>Xem phân tích mẫu</span>
+              <ArrowDown className="h-4 w-4" aria-hidden="true" />
+            </a>
           </div>
           <button
             type="button"
-            onClick={() =>
-              document.querySelector("#ai-showcase")?.scrollIntoView({ behavior: "smooth" })
-            }
-            className="lm-btn lm-btn-ghost h-12 px-6 text-[14px]"
+            onClick={() => onNavigate("/signup")}
+            className="lm-btn lm-btn-ghost h-12 w-full px-6 text-[14px] min-[420px]:w-auto"
           >
-            <span>Khám phá nền tảng</span>
-            <ArrowDown className="h-4 w-4 text-[#a2b0be]" aria-hidden="true" />
+            <span>Tạo tài khoản</span>
+            <ArrowUpRight className="h-4 w-4 text-[#a2b0be]" aria-hidden="true" />
           </button>
         </div>
       </div>
 
-      {/* Bottom Live Continuous Market Signal Marquee Ribbon */}
       <div className="relative z-30 border-t border-white/[0.08] bg-[#030508]/94 py-3">
+        <div className="mx-auto mb-3 flex max-w-[1280px] items-center justify-between gap-3 px-3 sm:px-5">
+          <MarketReference vnVal={vnVal} vnPct={vnPct} hasPrices={Object.keys(livePrices).length > 0} />
+          <button
+            type="button"
+            onClick={() => setMotionPaused((paused) => !paused)}
+            aria-pressed={motionPaused}
+            aria-label={motionPaused ? "Tiếp tục chuyển động nền và bảng giá" : "Tạm dừng chuyển động nền và bảng giá"}
+            className="inline-flex min-h-10 shrink-0 items-center gap-2 rounded-full px-3 text-[11px] text-[#a9bdcf] transition-colors hover:bg-white/5 hover:text-white motion-reduce:hidden"
+          >
+            {motionPaused ? <Play className="h-3.5 w-3.5" aria-hidden="true" /> : <Pause className="h-3.5 w-3.5" aria-hidden="true" />}
+            <span className="hidden sm:inline">{motionPaused ? "Tiếp tục" : "Tạm dừng"}</span>
+          </button>
+        </div>
         <div
-          className="overflow-hidden"
+          className="hero-market-ticker-viewport overflow-hidden"
           style={{
             maskImage: "linear-gradient(90deg, transparent 0%, #000 8%, #000 92%, transparent 100%)",
             WebkitMaskImage:
               "linear-gradient(90deg, transparent 0%, #000 8%, #000 92%, transparent 100%)",
           }}
         >
-          <div className="hero-marquee-track gap-6">
+          <div className="hero-marquee-track hero-market-ticker gap-6">
             {[...MARQUEE_TICKERS, ...MARQUEE_TICKERS].map((item, idx) => {
               const q = livePrices[item.symbol]
               return (
                 <div
                   key={`${item.symbol}-${idx}`}
-                  className="inline-flex items-center gap-2.5 rounded-full border border-white/[0.08] bg-white/[0.025] px-3.5 py-1.5 font-mono text-[12px]"
+                  aria-hidden={idx >= MARQUEE_TICKERS.length ? true : undefined}
+                  className={`inline-flex items-center gap-2.5 whitespace-nowrap rounded-full border border-white/[0.08] bg-white/[0.025] px-3.5 py-1.5 font-mono text-[12px] ${idx >= MARQUEE_TICKERS.length ? "hero-market-ticker-duplicate" : ""}`}
                 >
-                  <span
-                    className="h-1.5 w-1.5 rounded-full"
-                    style={{ backgroundColor: item.accent }}
-                  />
+                  <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: item.accent }} />
                   <span className="font-semibold text-white">{item.symbol}</span>
                   {q ? (
                     <>
