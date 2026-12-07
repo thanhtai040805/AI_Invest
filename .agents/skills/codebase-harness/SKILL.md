@@ -1,9 +1,6 @@
 ---
 name: codebase-harness
-description: >
-  Harness engineering skill for analyzing function call graphs, tracing relationships,
-  grounding context to prevent hallucinations and heuristics, mapping blast radius before
-  refactoring, and preventing legacy code buildup.
+description: "Post-graph line-level fact grounding and refactor blast-radius tracing in the workspace: verify exact signatures, imports, schemas, upstream callers, and downstream callees before editing. Use `graphify explain`/`path` before fallback `git grep`."
 license: MIT
 ---
 
@@ -20,7 +17,7 @@ AI assistants frequently suffer from two fatal errors:
 2. **Heuristic Bias**: Assuming a library or framework works the way it did in generic tutorials, without checking how it is configured in *this specific repo*.
 
 ### The 4 Grounding Gates (Mandatory Before Writing Code)
-- **Gate 1: Verify Symbol Existence**: Before invoking any class or function, grep for its definition (`def symbol` or `class symbol`). Confirm the exact signature and argument names.
+- **Gate 1: Verify Symbol Existence**: Before invoking any class or function, query `graphify explain "<symbol>"` (or `git grep` fallback for `def symbol` / `class symbol`). Confirm the exact signature and argument names.
 - **Gate 2: Verify Import Paths**: Check how existing files in the same module import that dependency. Never guess relative vs absolute imports.
 - **Gate 3: Verify Schema & Models**: When dealing with database queries or API payloads, check the Pydantic schema, Prisma schema, or SQLAlchemy model directly. Never invent column names.
 - **Gate 4: Verify Environment & Config**: Check `core/config.py`, `.env.example`, or configuration models before introducing or reading environment variables.
@@ -32,10 +29,12 @@ AI assistants frequently suffer from two fatal errors:
 Before modifying, refactoring, or deleting any function:
 
 ### Step 1: Upstream Caller Search (Inbound References)
-Identify **who calls this function** across the entire workspace:
+Identify **who calls this function** across the workspace — **Graphify-first** (Rule 02), then exact `git grep` fallback (`rg` is not assumed installed on Windows):
 ```powershell
-# Search for function usages across all modules
-rg "\bfunction_name\b" --glob "!*.log" --glob "!node_modules/*" --glob "!.venv/*"
+# 1. Graphify-first (when graphify-out/ exists)
+graphify explain "<function_name>"
+# 2. Exact line-level grounding fallback
+git grep -n "\bfunction_name\b" -- ":!*.log" ":!node_modules" ":!.venv" ":!SAG/*"
 ```
 - Categorize callers:
   - Internal module callers (private callers within the same file).
@@ -45,7 +44,7 @@ rg "\bfunction_name\b" --glob "!*.log" --glob "!node_modules/*" --glob "!.venv/*
 ### Step 2: Downstream Callee Search (Outbound Dependencies)
 Identify **what this function depends on**:
 - What helper functions does it call?
-- Does it make network I/O calls (HTTP client, SAG connector, MinerU OCR)?
+- Does it make network I/O calls (HTTP client, external connectors, MinerU OCR)?
 - Does it execute DB transactions (SQLAlchemy session commit/rollback, Prisma transaction)?
 - Does it alter state in Redis or global caches?
 
@@ -53,7 +52,7 @@ Identify **what this function depends on**:
 Calculate the risk score before touching code:
 - **Low Blast Radius**: Private function (`_helper_func`) called only within 1 file.
 - **Medium Blast Radius**: Method of a repository called by 2–3 application services.
-- **High Blast Radius**: Shared domain entity, core database session provider, or connector used across both `ai-engine` and `SAG`. Requires backward-compatible signatures or explicit caller migration.
+- **High Blast Radius**: Shared domain entity, core database session provider, or cross-service contract. Requires backward-compatible signatures or explicit caller migration (note: `SAG/` is under Rule 06 hold — do not modify or expand `SAG/` unless explicitly unheld).
 
 ---
 

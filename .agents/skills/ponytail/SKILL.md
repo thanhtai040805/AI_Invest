@@ -5,6 +5,7 @@ description: >
   when requested or when avoiding over-engineering is relevant; do not use for
   non-coding requests.
 license: MIT
+disable-model-invocation: true
 ---
 
 # Ponytail: simplicity as a preference

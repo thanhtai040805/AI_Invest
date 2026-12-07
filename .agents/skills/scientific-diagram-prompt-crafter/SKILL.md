@@ -4,6 +4,7 @@ description: Masterclass meta-skill for autonomous codebase root research and pa
 license: MIT
 metadata:
   version: "4.0.0"
+disable-model-invocation: true
 ---
 
 # Scientific Diagram Prompt Crafter & Root Research Meta-Skill
