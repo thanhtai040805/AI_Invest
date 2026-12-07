@@ -9,7 +9,8 @@ import {
   type ReactNode,
 } from "react"
 import { Link, useRouter } from "@/lib/router"
-import { Pill } from "@/components/ui"
+import { BrandMark } from "./landing/LandingHeader"
+import "./auth.css"
 
 // ============================================================================
 // 1. TYPES & SHARED INTERFACES
@@ -52,21 +53,7 @@ export interface PasswordStrengthResult {
 // ============================================================================
 
 export function Logo({ onClick }: { onClick?: () => void }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-label="AIInvest — Về trang chủ"
-      className="flex items-center gap-2.5 rounded-[8px] text-left focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-mineral"
-    >
-      <span className="grid h-8 w-8 place-items-center rounded-[8px] bg-ink font-serif text-[17px] leading-none text-paper">
-        A
-      </span>
-      <span className="text-[17px] font-semibold tracking-tight text-ink">
-        AIInvest
-      </span>
-    </button>
-  )
+  return <BrandMark onClick={onClick} />
 }
 
 // ============================================================================
@@ -341,7 +328,7 @@ function TopographicGuillocheCanvas() {
         }
       }
       ctx.lineWidth = 0.55
-      ctx.strokeStyle = "rgba(63, 98, 89, 0.13)"
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.12)"
       ctx.stroke()
 
       ctx.beginPath()
@@ -351,19 +338,19 @@ function TopographicGuillocheCanvas() {
         }
       }
       ctx.lineWidth = 0.8
-      ctx.strokeStyle = "rgba(63, 98, 89, 0.22)"
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.22)"
       ctx.stroke()
 
       ctx.beginPath()
       for (let rIdx = 0; rIdx < RING_COUNT; rIdx += 5) {
         traceRingPath(rIdx, elapsed, topoCx, topoCy, baseRadius)
       }
-      ctx.lineWidth = 0.85
-      ctx.strokeStyle = "rgba(176, 138, 67, 0.19)"
+      ctx.lineWidth = 0.9
+      ctx.strokeStyle = "rgba(255, 107, 44, 0.24)"
       ctx.stroke()
 
       // ---------------------------------------------------------------------
-      // LAYER 2: Batched Warm-Gold Counter-Harmonic Silk Ribbon (2 strokes instead of 24)
+      // LAYER 2: Batched Warm-Copper Counter-Harmonic Silk Ribbon (2 strokes instead of 24)
       // ---------------------------------------------------------------------
       const cGoldSpine = Math.cos(elapsed * 0.3) * 32
       const sGoldSpine = Math.sin(elapsed * 0.3) * 32
@@ -397,7 +384,7 @@ function TopographicGuillocheCanvas() {
         if (i % 5 !== 0) traceGoldLine(i)
       }
       ctx.lineWidth = 0.55
-      ctx.strokeStyle = "rgba(176, 138, 67, 0.15)"
+      ctx.strokeStyle = "rgba(245, 185, 66, 0.14)"
       ctx.stroke()
 
       ctx.beginPath()
@@ -405,7 +392,7 @@ function TopographicGuillocheCanvas() {
         traceGoldLine(i)
       }
       ctx.lineWidth = 0.9
-      ctx.strokeStyle = "rgba(176, 138, 67, 0.26)"
+      ctx.strokeStyle = "rgba(255, 107, 44, 0.26)"
       ctx.stroke()
 
       // ---------------------------------------------------------------------
@@ -464,15 +451,15 @@ function TopographicGuillocheCanvas() {
         if (i % 6 !== 0 && lineSinPi[i] < 0.65) traceMainLine(i)
       }
       ctx.lineWidth = 0.65
-      ctx.strokeStyle = "rgba(63, 98, 89, 0.14)"
+      ctx.strokeStyle = "rgba(52, 211, 153, 0.12)"
       ctx.stroke()
 
       ctx.beginPath()
       for (let i = 0; i < LINE_COUNT; i++) {
         if (i % 6 !== 0 && lineSinPi[i] >= 0.65) traceMainLine(i)
       }
-      ctx.lineWidth = 0.7
-      ctx.strokeStyle = "rgba(63, 98, 89, 0.22)"
+      ctx.lineWidth = 0.72
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.2)"
       ctx.stroke()
 
       ctx.beginPath()
@@ -480,7 +467,7 @@ function TopographicGuillocheCanvas() {
         traceMainLine(i)
       }
       ctx.lineWidth = 1.05
-      ctx.strokeStyle = "rgba(63, 98, 89, 0.38)"
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.36)"
       ctx.stroke()
     }
 
@@ -508,63 +495,64 @@ export function AuthStageShowReel() {
   return (
     <div className="relative flex h-full min-h-0 flex-col justify-between">
       {/* Top Editorial Classification */}
-      <div className="flex items-center justify-between border-b border-line pb-3">
-        <Pill tone="mineral">Trí tuệ nhân tạo đầu tư chứng khoán · Việt Nam</Pill>
-        <span className="font-mono text-[11px] tracking-[0.08em] text-secondary">
+      <div className="flex items-center justify-between gap-3 border-b border-white/[0.09] pb-3.5">
+        <span className="inline-flex items-center gap-2 rounded-full border border-white/[0.11] bg-[#0a0f18]/90 px-3 py-1 text-[11.5px] font-medium text-[#cbd5e1]">
+          <span className="h-1.5 w-1.5 rounded-full bg-[#34d399]" aria-hidden="true" />
+          <span>Trí tuệ đầu tư chứng khoán · Việt Nam</span>
+        </span>
+        <span className="font-mono text-[11px] tracking-[0.08em] text-[#8ea0b2]">
           HOSE · HNX · UPCOM
         </span>
       </div>
 
-      {/* Center Editorial Narrative (Zero Sliding Content, 100% Symmetrical & Laptop Viewport-Fit) */}
-      <div className="my-auto py-2 xl:py-4">
-        <div className="text-[10.5px] font-semibold uppercase tracking-[0.16em] text-muted">
-          Không gian nghiên cứu định lượng
-        </div>
-
-        <h2 className="mt-2 font-serif text-[clamp(26px,2.35vw,38px)] leading-[1.12] tracking-[-0.025em] text-ink">
+      {/* Center Editorial Narrative (Zero Sliding Content, Symmetrical & Viewport-Fit) */}
+      <div className="my-auto py-3 xl:py-5">
+        <h2 className="font-serif text-[clamp(28px,2.45vw,40px)] font-normal leading-[1.12] tracking-[-0.025em] text-[#f6f9fc]">
           Khoảng lặng lý tính giữa tín hiệu
           <br />
-          <span className="text-teal">và quyết định đầu tư.</span>
+          <span className="italic text-[#b8d4ea]">và quyết định đầu tư.</span>
         </h2>
 
-        <p className="mt-2.5 max-w-lg text-[13.5px] leading-relaxed text-secondary xl:text-[14.5px]">
-          AIInvest hợp nhất bối cảnh vĩ mô, dữ liệu cổ phiếu chuẩn hóa, phân tích đa tác tử và trích dẫn báo cáo tài chính nguyên bản trong một mặt phẳng làm việc tĩnh tại.
+        <p className="mt-3 max-w-lg text-[14px] leading-relaxed text-[#9eb0c2] xl:text-[14.5px]">
+          AIInvest hợp nhất bối cảnh vĩ mô, dữ liệu cổ phiếu chuẩn hóa, phân tích đa tác tử và trích dẫn báo cáo tài chính nguyên bản trong một mặt phẳng làm việc tập trung.
         </p>
 
-        {/* Crisp Opaque Editorial Plate (Zero GPU backdrop-blur readback over Canvas) */}
-        <div className="mt-5 rounded-[14px] border border-line-strong bg-surface/96 p-4 shadow-[0_18px_44px_rgba(24,32,29,0.06)] xl:mt-7 xl:p-5.5">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2.5">
+        {/* Crisp Opaque Obsidian Plate (Zero GPU backdrop-blur readback over Canvas) */}
+        <div className="mt-6 rounded-[16px] border border-white/[0.11] bg-[#080c14]/95 p-5 shadow-[0_24px_64px_rgba(0,0,0,0.72)] xl:mt-7 xl:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] pb-3">
             <div className="flex items-center gap-2">
-              <span className="font-mono text-[12.5px] font-semibold text-ink">
+              <span className="font-mono text-[12.5px] font-semibold text-[#f6f9fc]">
                 HPG · Luận điểm mẫu
               </span>
-              <span className="text-[12px] text-secondary">
+              <span className="text-[12px] text-[#8ea0b2]">
                 Tập đoàn Hòa Phát
               </span>
             </div>
-            <Pill tone="neutral">BCTC Kiểm toán · Thuyết minh 14.2</Pill>
+            <span className="inline-flex h-[22px] shrink-0 items-center rounded-full border border-white/[0.11] bg-white/[0.04] px-2.5 text-[11px] font-medium text-[#b4c4d4]">
+              BCTC Kiểm toán · Thuyết minh 14.2
+            </span>
           </div>
 
-          <blockquote className="mt-3 border-l-2 border-gold pl-3.5 font-serif text-[14.5px] leading-relaxed text-ink xl:text-[16px]">
+          <blockquote className="mt-3.5 font-serif text-[15px] leading-relaxed text-[#eef4fa] xl:text-[16.5px]">
             “Điều quan trọng không phải câu trả lời nhanh hơn, mà là một luận điểm đầu tư bạn có thể tự mình kiểm chứng đến tận tài liệu gốc.”
           </blockquote>
 
           {/* 3 Strictly Symmetrical, Equal-Height Pillars */}
-          <div className="mt-3.5 grid grid-cols-3 divide-x divide-line border-t border-line pt-3">
+          <div className="mt-4 grid grid-cols-3 divide-x divide-white/[0.08] border-t border-white/[0.08] pt-3.5">
             {EDITORIAL_PILLARS.map((pillar) => (
               <div
                 key={pillar.title}
                 className="group relative flex flex-col justify-between px-3 first:pl-0 last:pr-0 transition-colors duration-300"
               >
                 <div>
-                  <div className="font-mono text-[18px] font-semibold leading-none text-ink tnum transition-colors duration-300 group-hover:text-teal xl:text-[20px]">
+                  <div className="font-mono text-[18px] font-semibold leading-none text-[#f6f9fc] tnum transition-colors duration-300 group-hover:text-[#38bdf8] xl:text-[20px]">
                     {pillar.num}
                   </div>
-                  <div className="mt-1 text-[11.5px] font-semibold text-ink">
+                  <div className="mt-1.5 text-[11.5px] font-semibold text-[#e2ecf6]">
                     {pillar.title}
                   </div>
                 </div>
-                <p className="mt-0.5 text-[10.5px] leading-[1.4] text-secondary xl:text-[11px]">
+                <p className="mt-1 text-[10.5px] leading-[1.45] text-[#8ea0b2] xl:text-[11px]">
                   {pillar.desc}
                 </p>
               </div>
@@ -574,7 +562,7 @@ export function AuthStageShowReel() {
       </div>
 
       {/* Bottom Footnote */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-t border-line pt-3 text-[11.5px] text-secondary">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-t border-white/[0.09] pt-3.5 text-[11.5px] text-[#8ea0b2]">
         <span>Công cụ hỗ trợ nghiên cứu độc lập</span>
         <span>Không lưu ký tài sản · Không đặt lệnh hộ</span>
       </div>
@@ -583,8 +571,40 @@ export function AuthStageShowReel() {
 }
 
 // ============================================================================
-// 4. DAYLIGHT EDITORIAL SPLIT-SCREEN SHELL
+// 4. DARK OBSIDIAN SPLIT-SCREEN SHELL & PRIMARY SUBMIT BUTTON
 // ============================================================================
+
+export function AuthSubmitButton({
+  children,
+  disabled,
+  loading,
+  loadingLabel,
+}: {
+  children: ReactNode
+  disabled?: boolean
+  loading?: boolean
+  loadingLabel?: string
+}) {
+  return (
+    <button
+      type="submit"
+      disabled={disabled}
+      className="ai-auth-btn-primary group inline-flex h-10 w-full items-center justify-center gap-2 rounded-[10px] px-4 text-[14px] font-semibold tracking-[-0.01em] disabled:cursor-not-allowed disabled:opacity-55"
+    >
+      {loading ? (
+        <span className="inline-flex items-center gap-2">
+          <span
+            aria-hidden="true"
+            className="h-4 w-4 animate-spin rounded-full border-2 border-[#05070b]/25 border-t-[#05070b]"
+          />
+          <span>{loadingLabel ?? "Đang xử lý…"}</span>
+        </span>
+      ) : (
+        children
+      )}
+    </button>
+  )
+}
 
 export function AuthShell({
   mode,
@@ -594,6 +614,7 @@ export function AuthShell({
   footer,
   email,
   nextParam,
+  transitioning = false,
 }: {
   mode: AuthMode
   title: string
@@ -602,27 +623,43 @@ export function AuthShell({
   footer?: ReactNode
   email?: string
   nextParam?: string | null
+  transitioning?: boolean
 }) {
   const { navigate } = useRouter()
   const loginHref = buildAuthHref("/login", { email, next: nextParam })
   const signupHref = buildAuthHref("/signup", { email, next: nextParam })
 
+  useEffect(() => {
+    const prevHtmlBg = document.documentElement.style.backgroundColor
+    const prevBodyBg = document.body.style.backgroundColor
+    const safePrevHtml =
+      prevHtmlBg === "#000000" || prevHtmlBg === "rgb(0, 0, 0)" ? "" : prevHtmlBg
+    const safePrevBody =
+      prevBodyBg === "#000000" || prevBodyBg === "rgb(0, 0, 0)" ? "" : prevBodyBg
+    document.documentElement.style.backgroundColor = "#000000"
+    document.body.style.backgroundColor = "#000000"
+    return () => {
+      document.documentElement.style.backgroundColor = safePrevHtml
+      document.body.style.backgroundColor = safePrevBody
+    }
+  }, [])
+
   return (
-    <div className="min-h-dvh w-full bg-surface text-ink lg:grid lg:h-dvh lg:max-h-dvh lg:grid-cols-[minmax(420px,43%)_1fr] lg:overflow-hidden">
+    <div className="ai-auth relative min-h-dvh w-full bg-[#000000] text-[#f6f9fc] lg:grid lg:h-dvh lg:max-h-dvh lg:grid-cols-[minmax(428px,44%)_1fr] lg:overflow-hidden">
       {/* Skip link for keyboard accessibility */}
       <a
         href="#auth-main"
-        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-[8px] focus:bg-ink focus:px-4 focus:py-2.5 focus:text-[13px] focus:font-medium focus:text-paper focus:shadow-lg"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-[8px] focus:bg-white focus:px-4 focus:py-2.5 focus:text-[13px] focus:font-semibold focus:text-[#05070b] focus:shadow-lg"
       >
         Bỏ qua đến biểu mẫu xác thực
       </a>
 
       {/* =====================================================================
-          LEFT COLUMN: Pure Surface Form Plane (`bg-surface`)
+          LEFT COLUMN: Dark Obsidian Form Plane (`#05070b`)
       ===================================================================== */}
       <main
         id="auth-main"
-        className="flex min-h-dvh flex-col justify-between bg-surface px-6 py-4 sm:px-10 lg:h-dvh lg:min-h-0 lg:overflow-y-auto lg:px-12 lg:py-5 xl:px-18 xl:py-6"
+        className="relative flex min-h-dvh flex-col justify-between bg-[#05070b] px-6 py-4 sm:px-10 lg:h-dvh lg:min-h-0 lg:overflow-y-auto lg:px-12 lg:py-5 xl:px-18 xl:py-6"
       >
         {/* Top Header */}
         <header className="flex shrink-0 items-center justify-between">
@@ -630,7 +667,7 @@ export function AuthShell({
           <button
             type="button"
             onClick={() => navigate("/")}
-            className="inline-flex items-center gap-1.5 rounded-[7px] px-2.5 py-1 text-[12.5px] font-medium text-secondary transition-colors hover:bg-soft hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-mineral"
+            className="inline-flex items-center gap-1.5 rounded-[8px] px-2.5 py-1.5 text-[12.5px] font-medium text-[#9eb0c2] transition-colors hover:bg-white/[0.06] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#38bdf8]"
           >
             <span aria-hidden="true">←</span>
             <span>Trang chủ</span>
@@ -638,11 +675,11 @@ export function AuthShell({
         </header>
 
         {/* Center Form */}
-        <div className="mx-auto my-auto w-full max-w-[380px] py-2 xl:py-4">
-          {/* Subtle Mode Switcher */}
+        <div className="mx-auto my-auto w-full max-w-[388px] py-3 xl:py-4">
+          {/* Mode Switcher */}
           <nav
             aria-label="Chuyển đổi chế độ xác thực"
-            className="inline-flex items-center rounded-[8px] border border-line bg-paper p-0.5"
+            className="inline-flex items-center rounded-[10px] border border-white/[0.1] bg-[#0b1019] p-1"
           >
             <button
               type="button"
@@ -650,10 +687,10 @@ export function AuthShell({
               onClick={() => {
                 if (mode !== "login") navigate(loginHref)
               }}
-              className={`rounded-[6px] px-3 py-1 text-[12px] font-medium transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-mineral ${
+              className={`rounded-[7px] px-3.5 py-1.5 text-[12px] font-medium transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#38bdf8] ${
                 mode === "login"
-                  ? "bg-surface text-ink shadow-xs"
-                  : "text-secondary hover:text-ink"
+                  ? "bg-white/[0.12] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]"
+                  : "text-[#9eb0c2] hover:text-white"
               }`}
             >
               Đăng nhập
@@ -664,10 +701,10 @@ export function AuthShell({
               onClick={() => {
                 if (mode !== "signup") navigate(signupHref)
               }}
-              className={`rounded-[6px] px-3 py-1 text-[12px] font-medium transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-mineral ${
+              className={`rounded-[7px] px-3.5 py-1.5 text-[12px] font-medium transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#38bdf8] ${
                 mode === "signup"
-                  ? "bg-surface text-ink shadow-xs"
-                  : "text-secondary hover:text-ink"
+                  ? "bg-white/[0.12] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]"
+                  : "text-[#9eb0c2] hover:text-white"
               }`}
             >
               Tạo tài khoản
@@ -675,11 +712,11 @@ export function AuthShell({
           </nav>
 
           {/* Editorial Heading */}
-          <div className="mt-3.5 xl:mt-4">
-            <h1 className="font-serif text-[27px] font-medium leading-[1.12] tracking-[-0.025em] text-ink xl:text-[31px]">
+          <div className="mt-4 xl:mt-5">
+            <h1 className="font-serif text-[28px] font-medium leading-[1.12] tracking-[-0.025em] text-[#f6f9fc] xl:text-[32px]">
               {title}
             </h1>
-            <p className="mt-1.5 text-[13px] leading-snug text-secondary xl:text-[13.5px]">
+            <p className="mt-1.5 text-[13.5px] leading-relaxed text-[#9eb0c2]">
               {sub}
             </p>
           </div>
@@ -689,33 +726,43 @@ export function AuthShell({
 
           {/* Footer Switch Link */}
           {footer && (
-            <div className="mt-3.5 border-t border-line pt-3 text-[12.5px] text-secondary xl:mt-4 xl:pt-3.5">
+            <div className="mt-4 border-t border-white/[0.09] pt-3.5 text-[12.5px] text-[#9eb0c2] xl:mt-5 xl:pt-4">
               {footer}
             </div>
           )}
         </div>
 
         {/* Bottom Legal Line */}
-        <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 text-[11px] text-muted">
+        <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 text-[11px] text-[#7c8ea0]">
           <span>© 2026 AIInvest</span>
           <span>Bảo mật TLS 1.3 · Dữ liệu nghiên cứu độc lập</span>
         </footer>
       </main>
 
       {/* =====================================================================
-          RIGHT COLUMN: Warm Paper Editorial Canvas + Fine-Line Guilloché Art
+          RIGHT COLUMN: Pure Obsidian Canvas + Spectral Guilloché Contour Art
       ===================================================================== */}
       <aside
         aria-label="Giới thiệu nền tảng phân tích định lượng AIInvest"
-        className="relative hidden overflow-hidden border-l border-line bg-paper px-9 py-5 lg:flex lg:h-dvh lg:min-h-0 xl:px-14 xl:py-7"
+        className="relative hidden overflow-hidden border-l border-white/[0.08] bg-[#000000] px-9 py-5 lg:flex lg:h-dvh lg:min-h-0 xl:px-14 xl:py-7"
       >
-        {/* Exact 58px Architectural Grid from `page.tsx` */}
+        {/* Subtle static atmospheric radial spectrum (matches Landing Velvet Wave, 0ms GPU blur) */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 opacity-50"
+          className="pointer-events-none absolute inset-0"
           style={{
             backgroundImage:
-              "linear-gradient(var(--color-line) 1px,transparent 1px),linear-gradient(90deg,var(--color-line) 1px,transparent 1px)",
+              "radial-gradient(ellipse 68% 58% at 86% 18%, rgba(56, 189, 248, 0.14), transparent 68%), radial-gradient(ellipse 62% 54% at 18% 88%, rgba(255, 107, 44, 0.13), transparent 70%), radial-gradient(ellipse 52% 46% at 54% 62%, rgba(52, 211, 153, 0.07), transparent 72%)",
+          }}
+        />
+
+        {/* Subtle 58px Architectural Grid */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 opacity-65"
+          style={{
+            backgroundImage:
+              "linear-gradient(rgba(255,255,255,0.045) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,0.045) 1px,transparent 1px)",
             backgroundSize: "58px 58px",
             maskImage:
               "radial-gradient(ellipse 85% 75% at 55% 48%,black,transparent)",
@@ -729,6 +776,17 @@ export function AuthShell({
           <AuthStageShowReel />
         </div>
       </aside>
+
+      {/* Post-Auth Smooth Dark-to-Daylight Workspace Veil */}
+      {transitioning && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="ai-auth-workspace-veil pointer-events-none fixed inset-0 z-[70] flex items-center justify-center"
+        >
+          <span className="sr-only">Đang mở không gian làm việc AIInvest</span>
+        </div>
+      )}
     </div>
   )
 }
@@ -786,7 +844,7 @@ export function Field({
       <div className="flex items-center justify-between gap-2">
         <label
           htmlFor={inputId}
-          className="block text-[12.5px] font-medium text-ink"
+          className="block text-[12.5px] font-medium text-[#dce6f0]"
         >
           {label}
         </label>
@@ -807,10 +865,10 @@ export function Field({
         aria-describedby={describedBy}
         onChange={(e) => onChange(e.target.value)}
         onBlur={onBlur}
-        className={`mt-1 h-10 w-full rounded-[8px] border bg-surface px-3.5 text-[13.5px] text-ink outline-none transition-all duration-150 placeholder:text-disabled disabled:cursor-not-allowed disabled:bg-soft disabled:text-secondary ${
+        className={`mt-1.5 h-10 w-full rounded-[9px] border bg-[#0a0f18] px-3.5 text-[13.5px] text-[#f6f9fc] outline-none transition-all duration-150 placeholder:text-[#7d8fa3] focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-[#070a10] disabled:text-[#7c8ea0] ${
           error
-            ? "border-loss focus:border-loss focus:ring-3 focus:ring-loss/12"
-            : "border-line-strong hover:border-ink/35 focus:border-mineral focus:ring-3 focus:ring-mineral/12"
+            ? "border-[#f87171]/80 bg-[#f87171]/[0.05] focus:border-[#f87171] focus:ring-3 focus:ring-[#f87171]/20"
+            : "border-white/[0.14] hover:border-white/[0.26] focus:border-[#38bdf8] focus:ring-3 focus:ring-[#38bdf8]/18"
         }`}
       />
 
@@ -818,7 +876,7 @@ export function Field({
         <p
           id={errorId}
           role="alert"
-          className="mt-1 flex items-center gap-1.5 text-[11.5px] font-medium text-loss"
+          className="mt-1.5 flex items-center gap-1.5 text-[11.5px] font-medium text-[#fca5a5]"
         >
           <span aria-hidden="true">●</span>
           <span>{error}</span>
@@ -826,7 +884,7 @@ export function Field({
       )}
 
       {!error && hint && (
-        <p id={hintId} className="mt-1 text-[11.5px] text-secondary">
+        <p id={hintId} className="mt-1.5 text-[11.5px] text-[#9eb0c2]">
           {hint}
         </p>
       )}
@@ -897,14 +955,14 @@ export function PasswordField({
       <div className="flex items-center justify-between gap-2">
         <label
           htmlFor={inputId}
-          className="block text-[12.5px] font-medium text-ink"
+          className="block text-[12.5px] font-medium text-[#dce6f0]"
         >
           {label}
         </label>
         {rightLabel}
       </div>
 
-      <div className="relative mt-1">
+      <div className="relative mt-1.5">
         <input
           id={inputId}
           name={name}
@@ -923,10 +981,10 @@ export function PasswordField({
           }}
           onKeyDown={handleKeyEvent}
           onKeyUp={handleKeyEvent}
-          className={`h-10 w-full rounded-[8px] border bg-surface pl-3.5 pr-10 text-[13.5px] text-ink outline-none transition-all duration-150 placeholder:text-disabled disabled:cursor-not-allowed disabled:bg-soft disabled:text-secondary ${
+          className={`h-10 w-full rounded-[9px] border bg-[#0a0f18] pl-3.5 pr-10 text-[13.5px] text-[#f6f9fc] outline-none transition-all duration-150 placeholder:text-[#7d8fa3] focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-[#070a10] disabled:text-[#7c8ea0] ${
             error
-              ? "border-loss focus:border-loss focus:ring-3 focus:ring-loss/12"
-              : "border-line-strong hover:border-ink/35 focus:border-mineral focus:ring-3 focus:ring-mineral/12"
+              ? "border-[#f87171]/80 bg-[#f87171]/[0.05] focus:border-[#f87171] focus:ring-3 focus:ring-[#f87171]/20"
+              : "border-white/[0.14] hover:border-white/[0.26] focus:border-[#38bdf8] focus:ring-3 focus:ring-[#38bdf8]/18"
           }`}
         />
 
@@ -936,7 +994,7 @@ export function PasswordField({
           onClick={() => setRevealed((r) => !r)}
           aria-label={revealed ? "Ẩn mật khẩu" : "Hiện mật khẩu"}
           aria-pressed={revealed}
-          className="absolute right-1.5 top-1/2 -translate-y-1/2 grid h-8 w-8 place-items-center rounded-[6px] text-secondary transition-colors hover:bg-soft hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-mineral disabled:opacity-50"
+          className="absolute right-1.5 top-1/2 -translate-y-1/2 grid h-8 w-8 place-items-center rounded-[7px] text-[#9eb0c2] transition-colors hover:bg-white/[0.08] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#38bdf8] disabled:opacity-50"
         >
           {revealed ? (
             <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -958,7 +1016,7 @@ export function PasswordField({
           id={capsId}
           role="status"
           aria-live="polite"
-          className="mt-1.5 flex items-center gap-1.5 text-[12px] font-medium text-warning"
+          className="mt-1.5 flex items-center gap-1.5 text-[12px] font-medium text-[#fbbf24]"
         >
           <span aria-hidden="true">▲</span>
           <span>Phím Caps Lock đang bật</span>
@@ -969,7 +1027,7 @@ export function PasswordField({
         <p
           id={errorId}
           role="alert"
-          className="mt-1.5 flex items-center gap-1.5 text-[12px] font-medium text-loss"
+          className="mt-1.5 flex items-center gap-1.5 text-[12px] font-medium text-[#fca5a5]"
         >
           <span aria-hidden="true">●</span>
           <span>{error}</span>
@@ -977,7 +1035,7 @@ export function PasswordField({
       )}
 
       {!error && hint && (
-        <p id={hintId} className="mt-1.5 text-[12px] text-secondary">
+        <p id={hintId} className="mt-1.5 text-[12px] text-[#9eb0c2]">
           {hint}
         </p>
       )}
@@ -1079,44 +1137,44 @@ export function PasswordStrengthMeter({
 
   const activeBarClass =
     result.score === 1
-      ? "bg-loss"
+      ? "bg-[#f87171]"
       : result.score === 2
-        ? "bg-warning"
+        ? "bg-[#fbbf24]"
         : result.score === 3
-          ? "bg-mineral"
-          : "bg-gain"
+          ? "bg-[#38bdf8]"
+          : "bg-[#34d399]"
 
   const textToneClass =
     result.tone === "loss"
-      ? "text-loss"
+      ? "text-[#fca5a5]"
       : result.tone === "warning"
-        ? "text-warning"
+        ? "text-[#fbbf24]"
         : result.tone === "mineral"
-          ? "text-mineral"
-          : "text-gain"
+          ? "text-[#38bdf8]"
+          : "text-[#34d399]"
 
   return (
-    <div id={id} className="mt-1.5 space-y-1" aria-live="polite">
+    <div id={id} className="mt-2 space-y-1.5" aria-live="polite">
       <div className="grid grid-cols-4 gap-1.5" aria-hidden="true">
         {[1, 2, 3, 4].map((level) => (
           <div
             key={level}
             className={`h-1 rounded-full transition-colors duration-200 ${
-              result.score >= level ? activeBarClass : "bg-line"
+              result.score >= level ? activeBarClass : "bg-white/[0.1]"
             }`}
           />
         ))}
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-        <div className="flex flex-wrap items-center gap-2 text-secondary">
+        <div className="flex flex-wrap items-center gap-2 text-[#8ea0b2]">
           {result.criteria
             .filter((c) => c.key !== "recommendedLength")
             .map((c) => (
               <span
                 key={c.key}
                 className={`inline-flex items-center gap-1 transition-colors ${
-                  c.met ? "font-medium text-teal" : "text-secondary"
+                  c.met ? "font-medium text-[#34d399]" : "text-[#8ea0b2]"
                 }`}
               >
                 <span aria-hidden="true">{c.met ? "✓" : "·"}</span>
@@ -1144,17 +1202,17 @@ export function AuthAlert({
   onAction?: () => void
 }) {
   const styles = {
-    error: "border-loss/30 bg-loss/[0.06] text-ink",
-    warning: "border-warning/35 bg-warning/[0.07] text-ink",
-    info: "border-mineral/30 bg-mineral/[0.06] text-ink",
-    success: "border-gain/30 bg-gain/[0.06] text-ink",
+    error: "border-[#f87171]/35 bg-[#f87171]/[0.09] text-[#f6f9fc]",
+    warning: "border-[#fbbf24]/35 bg-[#fbbf24]/[0.09] text-[#f6f9fc]",
+    info: "border-[#38bdf8]/35 bg-[#38bdf8]/[0.09] text-[#f6f9fc]",
+    success: "border-[#34d399]/35 bg-[#34d399]/[0.09] text-[#f6f9fc]",
   }[tone]
 
   const badgeTone = {
-    error: "text-loss",
-    warning: "text-warning",
-    info: "text-mineral",
-    success: "text-gain",
+    error: "text-[#f87171]",
+    warning: "text-[#fbbf24]",
+    info: "text-[#38bdf8]",
+    success: "text-[#34d399]",
   }[tone]
 
   return (
@@ -1168,15 +1226,15 @@ export function AuthAlert({
           !
         </span>
         <div className="min-w-0 flex-1">
-          <div className="font-semibold text-ink">{title}</div>
-          <p className="mt-0.5 text-[12.5px] leading-relaxed text-secondary">
+          <div className="font-semibold text-[#f6f9fc]">{title}</div>
+          <p className="mt-0.5 text-[12.5px] leading-relaxed text-[#b4c4d4]">
             {message}
           </p>
           {actionLabel && onAction && (
             <button
               type="button"
               onClick={onAction}
-              className="mt-2 inline-flex items-center gap-1 text-[12.5px] font-semibold text-mineral underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-mineral"
+              className="mt-2 inline-flex items-center gap-1 text-[12.5px] font-semibold text-[#38bdf8] underline-offset-4 hover:text-[#7dd3fc] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#38bdf8]"
             >
               <span>{actionLabel}</span>
               <span aria-hidden="true">→</span>
@@ -1195,11 +1253,11 @@ export function AuthAlert({
 export function AuthDivider({ label = "hoặc tiếp tục với email" }: { label?: string }) {
   return (
     <div className="relative flex items-center py-0.5" aria-hidden="true">
-      <div className="flex-grow border-t border-line" />
-      <span className="mx-3 shrink-0 text-[11px] font-medium text-secondary">
+      <div className="flex-grow border-t border-white/[0.1]" />
+      <span className="mx-3 shrink-0 text-[11px] font-medium text-[#8ea0b2]">
         {label}
       </span>
-      <div className="flex-grow border-t border-line" />
+      <div className="flex-grow border-t border-white/[0.1]" />
     </div>
   )
 }
@@ -1210,14 +1268,14 @@ const DEV_GOOGLE_ACCOUNTS = [
     displayName: "Nguyễn Minh Quân",
     role: "Nhà đầu tư Cá nhân · HOSE/HNX",
     initials: "MQ",
-    avatarTone: "bg-[#19362E] text-[#F5F6F3]",
+    avatarTone: "bg-[#112536] text-[#7dd3fc] border border-[#38bdf8]/30",
   },
   {
     email: "quocbao.research@gmail.com",
     displayName: "Trần Quốc Bảo",
     role: "Chuyên viên Phân tích Định lượng",
     initials: "QB",
-    avatarTone: "bg-[#2C4C43] text-[#F5F6F3]",
+    avatarTone: "bg-[#112922] text-[#6ee7b7] border border-[#34d399]/30",
   },
 ] as const
 
@@ -1353,18 +1411,32 @@ export function GoogleAuthButton({
     await handleSelectAccount(cleanEmail, cleanName)
   }
 
+  useEffect(() => {
+    if (!modalOpen) return
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape" && !loading) setModalOpen(false)
+    }
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = "hidden"
+    window.addEventListener("keydown", onKeyDown)
+    return () => {
+      document.body.style.overflow = prevOverflow
+      window.removeEventListener("keydown", onKeyDown)
+    }
+  }, [modalOpen, loading])
+
   return (
     <>
       <button
         type="button"
         disabled={disabled || loading}
         onClick={handleGoogleClick}
-        className="flex h-10 w-full items-center justify-center gap-2.5 rounded-[9px] border border-line-strong bg-surface px-4 text-[13px] font-medium text-ink shadow-2xs transition-all hover:border-ink/40 hover:bg-paper active:scale-[0.997] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-mineral disabled:cursor-not-allowed disabled:opacity-60"
+        className="flex h-10 w-full items-center justify-center gap-2.5 rounded-[10px] border border-white/[0.14] bg-[#0c111b] px-4 text-[13px] font-medium text-[#f4f8fc] transition-all hover:border-white/[0.26] hover:bg-[#121a28] active:scale-[0.996] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#38bdf8] disabled:cursor-not-allowed disabled:opacity-55"
       >
         {loading ? (
           <span
             aria-hidden="true"
-            className="h-4 w-4 animate-spin rounded-full border-2 border-ink/25 border-t-ink"
+            className="h-4 w-4 animate-spin rounded-full border-2 border-white/25 border-t-white"
           />
         ) : (
           <svg className="h-[18px] w-[18px] shrink-0" viewBox="0 0 24 24" aria-hidden="true">
@@ -1396,14 +1468,14 @@ export function GoogleAuthButton({
           role="dialog"
           aria-modal="true"
           aria-labelledby="google-chooser-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/45 p-4 backdrop-blur-[3px]"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/78 p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget && !loading) setModalOpen(false)
           }}
         >
-          <div className="w-full max-w-[780px] overflow-hidden rounded-[20px] border border-line-strong bg-surface shadow-[0_32px_90px_rgba(18,26,23,0.28)]">
+          <div className="w-full max-w-[780px] overflow-hidden rounded-[20px] border border-white/[0.13] bg-[#080c13] text-[#f6f9fc] shadow-[0_32px_90px_rgba(0,0,0,0.85)]">
             {/* Top OAuth Browser/Identity Header */}
-            <div className="flex items-center justify-between border-b border-line bg-paper px-6 py-3.5">
+            <div className="flex items-center justify-between border-b border-white/[0.09] bg-[#05080f] px-6 py-3.5">
               <div className="flex items-center gap-2.5">
                 <svg className="h-[18px] w-[18px]" viewBox="0 0 24 24" aria-hidden="true">
                   <path
@@ -1423,14 +1495,14 @@ export function GoogleAuthButton({
                     d="M12 4.775c1.765 0 3.345.605 4.59 1.795l3.44-3.44C17.95 1.19 15.235 0 12 0 7.31 0 3.255 2.685 1.28 6.61l4.005 3.11C6.23 6.885 8.875 4.775 12 4.775z"
                   />
                 </svg>
-                <span className="text-[13px] font-semibold tracking-[-0.01em] text-ink">
+                <span className="text-[13px] font-semibold tracking-[-0.01em] text-[#f6f9fc]">
                   Đăng nhập bằng Google
                 </span>
               </div>
 
               <div className="flex items-center gap-3">
-                <span className="hidden items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 py-1 font-mono text-[11px] text-secondary sm:inline-flex">
-                  <svg className="h-3 w-3 text-mineral" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <span className="hidden items-center gap-1.5 rounded-full border border-white/[0.1] bg-[#0b1019] px-2.5 py-1 font-mono text-[11px] text-[#9eb0c2] sm:inline-flex">
+                  <svg className="h-3 w-3 text-[#38bdf8]" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                     <path
                       d="M4.5 7V5a3.5 3.5 0 0 1 7 0v2M3.5 7h9a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1Z"
                       stroke="currentColor"
@@ -1446,26 +1518,41 @@ export function GoogleAuthButton({
                   disabled={loading}
                   onClick={() => setModalOpen(false)}
                   aria-label="Đóng cửa sổ"
-                  className="grid h-7 w-7 place-items-center rounded-[7px] text-[13px] text-secondary transition-colors hover:bg-soft hover:text-ink"
+                  className="grid h-7 w-7 place-items-center rounded-[7px] text-[13px] text-[#9eb0c2] transition-colors hover:bg-white/[0.08] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#38bdf8]"
                 >
                   ✕
                 </button>
               </div>
             </div>
 
-            {/* 2-Column Editorial & Material 3 Split Architecture */}
+            {/* 2-Column Obsidian Split Architecture */}
             <div className="grid grid-cols-1 md:grid-cols-12">
               {/* Left Column: Brand Handshake & OAuth Scope Guarantee */}
-              <div className="flex flex-col justify-between border-b border-line bg-paper/60 p-6 md:col-span-5 md:border-r md:border-b-0 md:p-7">
+              <div className="flex flex-col justify-between border-b border-white/[0.09] bg-[#05080f] p-6 md:col-span-5 md:border-r md:border-b-0 md:p-7">
                 <div>
                   {/* Dual-Brand Handshake Emblem */}
                   <div className="flex items-center gap-2.5">
-                    <span className="grid h-11 w-11 place-items-center rounded-[12px] bg-teal font-serif text-[16px] font-semibold tracking-tight text-paper shadow-2xs">
-                      AI
+                    <span className="grid h-11 w-11 place-items-center rounded-[12px] border border-white/[0.12] bg-[#0c121e]">
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                        <path
+                          d="M3.5 19.5L10.8 4.2L15.4 13.8"
+                          stroke="#FFFFFF"
+                          strokeWidth="2.1"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                        <path
+                          d="M9.4 14.8H20"
+                          stroke="#38BDF8"
+                          strokeWidth="2.1"
+                          strokeLinecap="round"
+                        />
+                        <circle cx="20" cy="19.2" r="2.1" fill="#FF6B2C" />
+                      </svg>
                     </span>
-                    <span className="flex items-center gap-1 text-muted" aria-hidden="true">
-                      <span className="h-[1px] w-2.5 bg-line-strong" />
-                      <svg className="h-3.5 w-3.5 text-mineral" viewBox="0 0 16 16" fill="none">
+                    <span className="flex items-center gap-1 text-[#7c8ea0]" aria-hidden="true">
+                      <span className="h-[1px] w-2.5 bg-white/[0.18]" />
+                      <svg className="h-3.5 w-3.5 text-[#38bdf8]" viewBox="0 0 16 16" fill="none">
                         <path
                           d="M3 6h10l-2.5-2.5M13 10H3l2.5 2.5"
                           stroke="currentColor"
@@ -1474,9 +1561,9 @@ export function GoogleAuthButton({
                           strokeLinejoin="round"
                         />
                       </svg>
-                      <span className="h-[1px] w-2.5 bg-line-strong" />
+                      <span className="h-[1px] w-2.5 bg-white/[0.18]" />
                     </span>
-                    <span className="grid h-11 w-11 place-items-center rounded-[12px] border border-line-strong bg-surface shadow-2xs">
+                    <span className="grid h-11 w-11 place-items-center rounded-[12px] border border-white/[0.12] bg-[#0c121e]">
                       <svg className="h-5 w-5" viewBox="0 0 24 24" aria-hidden="true">
                         <path
                           fill="#4285F4"
@@ -1500,33 +1587,33 @@ export function GoogleAuthButton({
 
                   <h3
                     id="google-chooser-title"
-                    className="mt-5 font-serif text-[27px] leading-[1.16] tracking-[-0.02em] text-ink"
+                    className="mt-5 font-serif text-[27px] leading-[1.16] tracking-[-0.02em] text-[#f6f9fc]"
                   >
                     {!customMode ? "Chọn một tài khoản" : "Đăng nhập Google"}
                   </h3>
-                  <p className="mt-2 text-[13.5px] leading-[1.55] text-secondary">
+                  <p className="mt-2 text-[13.5px] leading-[1.55] text-[#9eb0c2]">
                     để tiếp tục tới{" "}
-                    <span className="font-semibold text-ink">AIInvest</span>{" "}
+                    <span className="font-semibold text-white">AIInvest</span>{" "}
                     — Không gian Nghiên cứu &amp; Phân tích Định lượng.
                   </p>
                 </div>
 
                 {/* Scope & Trust Guarantee Box */}
-                <div className="mt-6 rounded-[12px] border border-line bg-surface p-4 shadow-2xs">
-                  <p className="font-mono text-[10.5px] font-semibold tracking-[0.08em] text-mineral uppercase">
+                <div className="mt-6 rounded-[12px] border border-white/[0.1] bg-[#0a0f18] p-4">
+                  <p className="font-mono text-[10.5px] font-semibold tracking-[0.06em] text-[#38bdf8]">
                     Cơ chế bảo mật OAuth 2.0
                   </p>
-                  <ul className="mt-2.5 space-y-2 text-[12px] leading-[1.45] text-secondary">
+                  <ul className="mt-2.5 space-y-2 text-[12px] leading-[1.45] text-[#9eb0c2]">
                     <li className="flex items-start gap-2">
-                      <span className="mt-0.5 text-mineral" aria-hidden="true">✓</span>
+                      <span className="mt-0.5 text-[#34d399]" aria-hidden="true">✓</span>
                       <span>Đồng bộ họ tên, địa chỉ email đã xác minh và ảnh đại diện.</span>
                     </li>
                     <li className="flex items-start gap-2">
-                      <span className="mt-0.5 text-mineral" aria-hidden="true">✓</span>
+                      <span className="mt-0.5 text-[#34d399]" aria-hidden="true">✓</span>
                       <span>AIInvest không bao giờ truy cập mật khẩu Google của bạn.</span>
                     </li>
                     <li className="flex items-start gap-2">
-                      <span className="mt-0.5 text-mineral" aria-hidden="true">✓</span>
+                      <span className="mt-0.5 text-[#34d399]" aria-hidden="true">✓</span>
                       <span>Có thể thu hồi quyền kết nối bất kỳ lúc nào trong Google Account.</span>
                     </li>
                   </ul>
@@ -1534,21 +1621,21 @@ export function GoogleAuthButton({
               </div>
 
               {/* Right Column: Account List / Custom Form + Disclosure + Action Bar */}
-              <div className="flex flex-col justify-between bg-surface p-6 md:col-span-7 md:p-7">
+              <div className="flex flex-col justify-between bg-[#080c13] p-6 md:col-span-7 md:p-7">
                 {!customMode ? (
                   <>
                     <div>
                       <div className="mb-2.5 flex items-center justify-between">
-                        <span className="font-mono text-[11px] font-medium tracking-[0.06em] text-secondary uppercase">
+                        <span className="font-mono text-[11px] font-medium tracking-[0.04em] text-[#9eb0c2]">
                           Tài khoản đã đăng nhập trên thiết bị
                         </span>
-                        <span className="font-mono text-[11px] text-mineral">
+                        <span className="font-mono text-[11px] text-[#38bdf8]">
                           {DEV_GOOGLE_ACCOUNTS.length} phiên hoạt động
                         </span>
                       </div>
 
                       {/* Unified Account & Action List */}
-                      <div className="divide-y divide-line overflow-hidden rounded-[14px] border border-line-strong bg-surface">
+                      <div className="divide-y divide-white/[0.08] overflow-hidden rounded-[14px] border border-white/[0.12] bg-[#0a0f18]">
                         {DEV_GOOGLE_ACCOUNTS.map((acc, idx) => {
                           const isSelected = selectedIdx === idx
                           return (
@@ -1562,8 +1649,8 @@ export function GoogleAuthButton({
                               }
                               className={`flex w-full items-center gap-3.5 px-4 py-3.5 text-left transition-colors ${
                                 isSelected
-                                  ? "bg-paper/90"
-                                  : "bg-surface hover:bg-paper/50"
+                                  ? "bg-white/[0.07]"
+                                  : "bg-transparent hover:bg-white/[0.04]"
                               }`}
                             >
                               {/* Avatar with Google corner badge */}
@@ -1573,7 +1660,7 @@ export function GoogleAuthButton({
                                 >
                                   {acc.initials}
                                 </span>
-                                <span className="absolute -right-0.5 -bottom-0.5 grid h-4 w-4 place-items-center rounded-full border border-line bg-surface shadow-2xs">
+                                <span className="absolute -right-0.5 -bottom-0.5 grid h-4 w-4 place-items-center rounded-full border border-white/[0.15] bg-[#0c111b]">
                                   <svg className="h-2.5 w-2.5" viewBox="0 0 24 24" aria-hidden="true">
                                     <path
                                       fill="#4285F4"
@@ -1597,14 +1684,14 @@ export function GoogleAuthButton({
 
                               <span className="min-w-0 flex-1">
                                 <span className="flex items-center gap-2">
-                                  <span className="truncate text-[14px] font-semibold text-ink">
+                                  <span className="truncate text-[14px] font-semibold text-[#f6f9fc]">
                                     {acc.displayName}
                                   </span>
-                                  <span className="hidden rounded-full border border-line bg-surface px-2 py-0.5 font-mono text-[10px] text-secondary sm:inline-block">
+                                  <span className="hidden rounded-full border border-white/[0.1] bg-white/[0.04] px-2 py-0.5 font-mono text-[10px] text-[#9eb0c2] sm:inline-block">
                                     Đã đăng nhập
                                   </span>
                                 </span>
-                                <span className="mt-0.5 block truncate font-mono text-[12px] text-secondary">
+                                <span className="mt-0.5 block truncate font-mono text-[12px] text-[#9eb0c2]">
                                   {acc.email}
                                 </span>
                               </span>
@@ -1613,8 +1700,8 @@ export function GoogleAuthButton({
                               <span
                                 className={`grid h-5 w-5 shrink-0 place-items-center rounded-full border transition-colors ${
                                   isSelected
-                                    ? "border-teal bg-teal text-paper"
-                                    : "border-line-strong bg-surface text-transparent"
+                                    ? "border-[#38bdf8] bg-[#38bdf8] text-[#05070b]"
+                                    : "border-white/[0.2] bg-[#070b12] text-transparent"
                                 }`}
                                 aria-hidden="true"
                               >
@@ -1622,7 +1709,7 @@ export function GoogleAuthButton({
                                   <path
                                     d="M2.5 6.2 4.8 8.5 9.5 3.5"
                                     stroke="currentColor"
-                                    strokeWidth="1.6"
+                                    strokeWidth="1.8"
                                     strokeLinecap="round"
                                     strokeLinejoin="round"
                                   />
@@ -1637,9 +1724,9 @@ export function GoogleAuthButton({
                           type="button"
                           disabled={loading}
                           onClick={() => setCustomMode(true)}
-                          className="flex w-full items-center gap-3.5 bg-surface px-4 py-3 text-left transition-colors hover:bg-paper/60"
+                          className="flex w-full items-center gap-3.5 bg-transparent px-4 py-3 text-left transition-colors hover:bg-white/[0.04]"
                         >
-                          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-line-strong bg-paper text-ink">
+                          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-white/[0.14] bg-[#0f1624] text-[#dce6f0]">
                             <svg className="h-4 w-4" viewBox="0 0 20 20" fill="none" aria-hidden="true">
                               <path
                                 d="M10 10a3.25 3.25 0 1 0 0-6.5 3.25 3.25 0 0 0 0 6.5ZM4.5 16.25a5.5 5.5 0 0 1 9.2-4.07M15.5 12.5v4M13.5 14.5h4"
@@ -1651,26 +1738,26 @@ export function GoogleAuthButton({
                             </svg>
                           </span>
                           <span className="min-w-0 flex-1">
-                            <span className="block text-[13.5px] font-medium text-ink">
+                            <span className="block text-[13.5px] font-medium text-[#f6f9fc]">
                               Sử dụng một tài khoản khác
                             </span>
-                            <span className="block text-[11.5px] text-secondary">
+                            <span className="block text-[11.5px] text-[#9eb0c2]">
                               Đăng nhập bằng Gmail hoặc Google Workspace khác
                             </span>
                           </span>
-                          <span className="text-[13px] text-secondary">→</span>
+                          <span className="text-[13px] text-[#9eb0c2]">→</span>
                         </button>
                       </div>
 
                       {/* OAuth Data-Sharing & Privacy Disclosure */}
-                      <div className="mt-4 rounded-[10px] border border-line bg-paper/65 px-3.5 py-2.5 text-[11.5px] leading-[1.58] text-secondary">
+                      <div className="mt-4 rounded-[10px] border border-white/[0.08] bg-[#0a0f18] px-3.5 py-2.5 text-[11.5px] leading-[1.58] text-[#9eb0c2]">
                         Để tiếp tục, Google sẽ chia sẻ tên, địa chỉ email, tùy chọn ngôn ngữ và ảnh hồ sơ của bạn với{" "}
-                        <span className="font-medium text-ink">AIInvest</span>. Trước khi sử dụng ứng dụng này, bạn có thể xem lại{" "}
-                        <Link to="/privacy" className="font-medium text-ink underline decoration-line-strong underline-offset-3 hover:decoration-ink">
+                        <span className="font-medium text-[#f6f9fc]">AIInvest</span>. Trước khi sử dụng ứng dụng này, bạn có thể xem lại{" "}
+                        <Link to="/privacy" className="font-medium text-[#cbd5e1] underline decoration-white/[0.25] underline-offset-3 hover:text-white">
                           Chính sách quyền riêng tư
                         </Link>{" "}
                         và{" "}
-                        <Link to="/terms" className="font-medium text-ink underline decoration-line-strong underline-offset-3 hover:decoration-ink">
+                        <Link to="/terms" className="font-medium text-[#cbd5e1] underline decoration-white/[0.25] underline-offset-3 hover:text-white">
                           Điều khoản dịch vụ
                         </Link>{" "}
                         của AIInvest.
@@ -1678,12 +1765,12 @@ export function GoogleAuthButton({
                     </div>
 
                     {/* Solid Bottom Action Bar */}
-                    <div className="mt-5 flex items-center justify-between gap-3 border-t border-line pt-4">
+                    <div className="mt-5 flex items-center justify-between gap-3 border-t border-white/[0.09] pt-4">
                       <button
                         type="button"
                         disabled={loading}
                         onClick={() => setModalOpen(false)}
-                        className="h-10 rounded-[10px] border border-line-strong bg-surface px-4 text-[13px] font-medium text-secondary transition-colors hover:border-ink/40 hover:text-ink"
+                        className="h-10 rounded-[10px] border border-white/[0.14] bg-[#0c111b] px-4 text-[13px] font-medium text-[#cbd5e1] transition-colors hover:border-white/[0.28] hover:text-white"
                       >
                         Hủy bỏ
                       </button>
@@ -1697,7 +1784,7 @@ export function GoogleAuthButton({
                             selectedAccount.displayName
                           )
                         }
-                        className="flex h-10 items-center justify-center gap-2 rounded-[10px] bg-ink px-5 text-[13px] font-semibold text-paper shadow-2xs transition-all hover:bg-teal disabled:opacity-60"
+                        className="ai-auth-btn-primary flex h-10 items-center justify-center gap-2 rounded-[10px] px-5 text-[13px] font-semibold disabled:opacity-55"
                       >
                         {loading ? (
                           <span>Đang xác thực OAuth…</span>
@@ -1714,7 +1801,7 @@ export function GoogleAuthButton({
                   <div className="flex h-full flex-col justify-between">
                     <div className="space-y-4">
                       <div>
-                        <label className="block text-[12.5px] font-medium text-ink">
+                        <label className="block text-[12.5px] font-medium text-[#dce6f0]">
                           Địa chỉ Gmail hoặc Google Workspace
                         </label>
                         <input
@@ -1725,15 +1812,15 @@ export function GoogleAuthButton({
                             if (customError) setCustomError(null)
                           }}
                           placeholder="ten.ban@gmail.com"
-                          className="mt-1.5 h-11 w-full rounded-[10px] border border-line-strong bg-surface px-3.5 text-[14px] text-ink outline-none transition-colors focus:border-mineral"
+                          className="mt-1.5 h-11 w-full rounded-[10px] border border-white/[0.14] bg-[#0a0f18] px-3.5 text-[14px] text-[#f6f9fc] placeholder:text-[#7d8fa3] outline-none transition-colors focus:border-[#38bdf8] focus:ring-3 focus:ring-[#38bdf8]/18"
                         />
                         {customError && (
-                          <p className="mt-1.5 text-[12px] text-loss">{customError}</p>
+                          <p className="mt-1.5 text-[12px] text-[#fca5a5]">{customError}</p>
                         )}
                       </div>
 
                       <div>
-                        <label className="block text-[12.5px] font-medium text-ink">
+                        <label className="block text-[12.5px] font-medium text-[#dce6f0]">
                           Họ và tên hiển thị trên hồ sơ
                         </label>
                         <input
@@ -1741,22 +1828,22 @@ export function GoogleAuthButton({
                           value={customName}
                           onChange={(e) => setCustomName(e.target.value)}
                           placeholder="Nguyễn Minh Quân"
-                          className="mt-1.5 h-11 w-full rounded-[10px] border border-line-strong bg-surface px-3.5 text-[14px] text-ink outline-none transition-colors focus:border-mineral"
+                          className="mt-1.5 h-11 w-full rounded-[10px] border border-white/[0.14] bg-[#0a0f18] px-3.5 text-[14px] text-[#f6f9fc] placeholder:text-[#7d8fa3] outline-none transition-colors focus:border-[#38bdf8] focus:ring-3 focus:ring-[#38bdf8]/18"
                         />
                       </div>
 
-                      <div className="rounded-[10px] border border-line bg-paper/65 px-3.5 py-2.5 text-[11.5px] leading-[1.58] text-secondary">
+                      <div className="rounded-[10px] border border-white/[0.08] bg-[#0a0f18] px-3.5 py-2.5 text-[11.5px] leading-[1.58] text-[#9eb0c2]">
                         Không phải máy tính của bạn? Hãy sử dụng cửa sổ duyệt web riêng tư để đăng nhập. Tìm hiểu thêm về cách sử dụng{" "}
-                        <span className="font-medium text-ink">Chế độ khách của Google OAuth</span>.
+                        <span className="font-medium text-[#f6f9fc]">Chế độ khách của Google OAuth</span>.
                       </div>
                     </div>
 
-                    <div className="mt-6 flex items-center justify-between gap-3 border-t border-line pt-4">
+                    <div className="mt-6 flex items-center justify-between gap-3 border-t border-white/[0.09] pt-4">
                       <button
                         type="button"
                         disabled={loading}
                         onClick={() => setCustomMode(false)}
-                        className="h-10 rounded-[10px] border border-line-strong bg-surface px-4 text-[13px] font-medium text-secondary transition-colors hover:border-ink/40 hover:text-ink"
+                        className="h-10 rounded-[10px] border border-white/[0.14] bg-[#0c111b] px-4 text-[13px] font-medium text-[#cbd5e1] transition-colors hover:border-white/[0.28] hover:text-white"
                       >
                         ← Quay lại danh sách
                       </button>
@@ -1764,7 +1851,7 @@ export function GoogleAuthButton({
                         type="button"
                         disabled={loading}
                         onClick={() => void handleCustomSubmit()}
-                        className="flex h-10 items-center justify-center gap-2 rounded-[10px] bg-ink px-5 text-[13px] font-semibold text-paper shadow-2xs transition-all hover:bg-teal disabled:opacity-60"
+                        className="ai-auth-btn-primary flex h-10 items-center justify-center gap-2 rounded-[10px] px-5 text-[13px] font-semibold disabled:opacity-55"
                       >
                         <span>{loading ? "Đang xác thực…" : "Tiếp theo →"}</span>
                       </button>
@@ -1775,16 +1862,16 @@ export function GoogleAuthButton({
             </div>
 
             {/* Bottom System Bar (Google OAuth Standard Footer) */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-paper px-6 py-2.5 text-[11.5px] text-secondary">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.09] bg-[#05080f] px-6 py-2.5 text-[11.5px] text-[#8ea0b2]">
               <div className="flex items-center gap-1.5">
                 <span>Tiếng Việt (Việt Nam)</span>
                 <span className="text-[10px]" aria-hidden="true">▾</span>
               </div>
               <div className="flex items-center gap-4">
-                <Link to="/privacy" className="hover:text-ink">
+                <Link to="/privacy" className="hover:text-white">
                   Quyền riêng tư
                 </Link>
-                <Link to="/terms" className="hover:text-ink">
+                <Link to="/terms" className="hover:text-white">
                   Điều khoản
                 </Link>
               </div>
@@ -1919,26 +2006,26 @@ export function OtpCodeInput({
           onBlur={() => setFocusedIdx((prev) => (prev === idx ? null : prev))}
           onChange={(e) => handleDigitChange(idx, e.target.value)}
           onKeyDown={(e) => handleKeyDown(idx, e)}
-          className={`h-[56px] w-full rounded-[12px] border pb-1.5 text-center font-mono text-[22px] font-bold tracking-tight text-ink shadow-2xs outline-none transition-all ${
+          className={`h-[56px] w-full rounded-[12px] border pb-1.5 text-center font-mono text-[22px] font-bold tracking-tight text-white outline-none transition-all ${
             error
-              ? "border-loss bg-loss/[0.02] text-loss focus:border-loss focus:ring-3 focus:ring-loss/15"
+              ? "border-[#f87171]/80 bg-[#f87171]/[0.06] text-[#fca5a5] focus:border-[#f87171] focus:ring-3 focus:ring-[#f87171]/20"
               : isFocused
-                ? "border-teal bg-surface shadow-[0_8px_22px_rgba(25,54,46,0.10)] ring-3 ring-teal/15"
+                ? "border-[#38bdf8] bg-[#101929] shadow-[0_0_24px_rgba(56,189,248,0.18)] ring-3 ring-[#38bdf8]/20"
                 : digit
-                  ? "border-teal/65 bg-surface"
-                  : "border-line-strong bg-surface/90 hover:border-ink/35"
+                  ? "border-[#34d399]/60 bg-[#0d1522]"
+                  : "border-white/[0.14] bg-[#0a0f18] hover:border-white/[0.28]"
           }`}
         />
         <span
           aria-hidden="true"
           className={`pointer-events-none absolute bottom-2 left-1/2 h-[2.5px] w-4 -translate-x-1/2 rounded-full transition-colors ${
             error
-              ? "bg-loss"
+              ? "bg-[#f87171]"
               : isFocused
-                ? "bg-mineral"
+                ? "bg-[#38bdf8]"
                 : digit
-                  ? "bg-teal"
-                  : "bg-line-strong"
+                  ? "bg-[#34d399]"
+                  : "bg-white/[0.18]"
           }`}
         />
       </div>
@@ -1949,9 +2036,9 @@ export function OtpCodeInput({
     <div className="space-y-3.5">
       {/* Recipient Dispatch Envelope Card */}
       {cleanRecipient && (
-        <div className="flex items-center justify-between gap-3 rounded-[14px] border border-line-strong bg-surface p-3.5 shadow-2xs">
+        <div className="flex items-center justify-between gap-3 rounded-[14px] border border-white/[0.12] bg-[#0a0f18] p-3.5">
           <div className="flex min-w-0 items-center gap-3">
-            <span className="relative grid h-10 w-10 shrink-0 place-items-center rounded-[10px] border border-line bg-paper text-teal">
+            <span className="relative grid h-10 w-10 shrink-0 place-items-center rounded-[10px] border border-white/[0.1] bg-[#0f1726] text-[#38bdf8]">
               <svg className="h-[18px] w-[18px]" viewBox="0 0 20 20" fill="none" aria-hidden="true">
                 <rect
                   x="2.25"
@@ -1970,16 +2057,16 @@ export function OtpCodeInput({
                   strokeLinejoin="round"
                 />
               </svg>
-              <span className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full border-2 border-surface bg-mineral" />
+              <span className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full border-2 border-[#0a0f18] bg-[#34d399]" />
             </span>
 
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <span className="font-mono text-[10.5px] font-semibold tracking-[0.08em] text-mineral uppercase">
+                <span className="font-mono text-[10.5px] font-semibold tracking-[0.05em] text-[#38bdf8]">
                   Đã gửi mã OTP tới hộp thư
                 </span>
               </div>
-              <div className="mt-0.5 truncate font-mono text-[13.5px] font-semibold text-ink">
+              <div className="mt-0.5 truncate font-mono text-[13.5px] font-semibold text-[#f6f9fc]">
                 {cleanRecipient}
               </div>
             </div>
@@ -1991,10 +2078,10 @@ export function OtpCodeInput({
                 href="https://mail.google.com/mail/u/0/#inbox"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex h-8 items-center gap-1 rounded-[8px] border border-line-strong bg-paper px-2.5 text-[11.5px] font-medium text-ink transition-colors hover:border-mineral hover:bg-surface"
+                className="inline-flex h-8 items-center gap-1 rounded-[8px] border border-white/[0.14] bg-[#0f1624] px-2.5 text-[11.5px] font-medium text-[#e2ecf6] transition-colors hover:border-[#38bdf8]/60 hover:text-white"
               >
                 <span>Mở Gmail</span>
-                <span aria-hidden="true" className="text-[10px] text-secondary">↗</span>
+                <span aria-hidden="true" className="text-[10px] text-[#9eb0c2]">↗</span>
               </a>
             )}
             {onEditEmail && (
@@ -2002,7 +2089,7 @@ export function OtpCodeInput({
                 type="button"
                 disabled={disabled}
                 onClick={onEditEmail}
-                className="h-8 rounded-[8px] px-2.5 text-[12px] font-medium text-secondary transition-colors hover:bg-paper hover:text-ink"
+                className="h-8 rounded-[8px] px-2.5 text-[12px] font-medium text-[#9eb0c2] transition-colors hover:bg-white/[0.06] hover:text-white"
               >
                 Đổi email
               </button>
@@ -2012,17 +2099,17 @@ export function OtpCodeInput({
       )}
 
       {/* 3 — 3 Architectural OTP Console */}
-      <div className="rounded-[16px] border border-line-strong bg-paper/75 p-4 shadow-2xs">
+      <div className="rounded-[16px] border border-white/[0.11] bg-[#070b12] p-4">
         <div className="mb-3 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <label className="text-[12.5px] font-semibold tracking-[-0.01em] text-ink">
+            <label className="text-[12.5px] font-semibold tracking-[-0.01em] text-[#dce6f0]">
               Mã xác thực 6 chữ số
             </label>
             <span
               className={`rounded-full px-2 py-0.5 font-mono text-[10.5px] font-semibold transition-colors ${
                 isComplete
-                  ? "bg-teal text-paper"
-                  : "border border-line bg-surface text-secondary"
+                  ? "bg-[#34d399]/18 text-[#6ee7b7] border border-[#34d399]/40"
+                  : "border border-white/[0.1] bg-[#0c111b] text-[#9eb0c2]"
               }`}
             >
               {isComplete ? "✓ Đủ 6 số" : `${filledCount} / 6`}
@@ -2033,7 +2120,7 @@ export function OtpCodeInput({
             type="button"
             disabled={disabled}
             onClick={() => void handleClipboardPasteClick()}
-            className="inline-flex items-center gap-1.5 rounded-[7px] border border-line bg-surface px-2.5 py-1 font-mono text-[11px] font-medium text-secondary transition-colors hover:border-mineral hover:text-ink disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-[7px] border border-white/[0.12] bg-[#0c111b] px-2.5 py-1 font-mono text-[11px] font-medium text-[#b4c4d4] transition-colors hover:border-[#38bdf8]/60 hover:text-white disabled:opacity-50"
           >
             <svg className="h-3 w-3" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <rect
@@ -2072,7 +2159,7 @@ export function OtpCodeInput({
           {[0, 1, 2].map(renderSlot)}
           <span
             aria-hidden="true"
-            className="px-0.5 font-serif text-[18px] font-semibold text-gold select-none sm:px-1"
+            className="px-0.5 font-serif text-[18px] font-semibold text-[#ff6b2c] select-none sm:px-1"
           >
             —
           </span>
@@ -2082,21 +2169,21 @@ export function OtpCodeInput({
         {error && (
           <p
             role="alert"
-            className="mt-3 flex items-center gap-1.5 rounded-[8px] border border-loss/25 bg-loss/[0.04] px-3 py-2 text-[12px] font-medium text-loss"
+            className="mt-3 flex items-center gap-1.5 rounded-[8px] border border-[#f87171]/35 bg-[#f87171]/[0.08] px-3 py-2 text-[12px] font-medium text-[#fca5a5]"
           >
             <span aria-hidden="true">●</span>
             <span>{error}</span>
           </p>
         )}
 
-        <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3 text-[11.5px] text-secondary">
-          <span>⏱ Mã có hiệu lực trong 10 phút</span>
+        <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.08] pt-3 text-[11.5px] text-[#9eb0c2]">
+          <span>Mã có hiệu lực trong 10 phút</span>
 
           <button
             type="button"
             disabled={disabled || resendCooldown > 0}
             onClick={onResend}
-            className="font-mono text-[11.5px] font-semibold text-teal underline-offset-4 transition-colors hover:text-ink hover:underline disabled:cursor-not-allowed disabled:text-muted disabled:no-underline"
+            className="font-mono text-[11.5px] font-semibold text-[#38bdf8] underline-offset-4 transition-colors hover:text-[#7dd3fc] hover:underline disabled:cursor-not-allowed disabled:text-[#64748b] disabled:no-underline"
           >
             {resendCooldown > 0
               ? `Gửi lại mã sau ${resendCooldown}s`
@@ -2106,15 +2193,15 @@ export function OtpCodeInput({
       </div>
 
       {devCode && (
-        <div className="flex items-center justify-between rounded-[10px] border border-line bg-paper px-3.5 py-2.5 text-[12px]">
-          <span className="text-secondary">
+        <div className="flex items-center justify-between rounded-[10px] border border-white/[0.11] bg-[#0a0f18] px-3.5 py-2.5 text-[12px]">
+          <span className="text-[#9eb0c2]">
             Mã xác minh môi trường Dev:{" "}
-            <strong className="font-mono font-semibold text-ink">{devCode}</strong>
+            <strong className="font-mono font-semibold text-[#f6f9fc]">{devCode}</strong>
           </span>
           <button
             type="button"
             onClick={() => onChange(devCode)}
-            className="font-mono text-[11.5px] font-semibold text-teal underline-offset-4 hover:underline"
+            className="font-mono text-[11.5px] font-semibold text-[#38bdf8] underline-offset-4 hover:text-[#7dd3fc] hover:underline"
           >
             Điền tự động →
           </button>

@@ -1,0 +1,569 @@
+/* ═══════════════════════════════════════════════════════════════
+   AIInvest Flagship Kinetic Landing Styles
+   - Pure #000000 obsidian stage for maximum shader & glass pop
+   - Ultra-clean floating glass navbar (zero boxy button clutter)
+   - @property rotating conic light-beam borders
+   - Masked display headline reveal + italic serif blur-to-sharp
+   - Real-time 2D canvas particle scanner laser & halo
+   - 4-tier isometric 3D glass stack + vertical pulse packets
+   - Glow Features rim cards + Guardnet morphing showcase styling
+   - Monumental edge-to-edge interactive watermark footer
+   ═══════════════════════════════════════════════════════════════ */
+
+.ai-landing {
+  --obs-bg: #000000;
+  --obs-surface: #090b10;
+  --obs-surface-2: #10141c;
+  --obs-ink: #f6f9fc;
+  --obs-secondary: #a2b0be;
+  --obs-muted: #7c8b9a;
+  --obs-line: rgba(255, 255, 255, 0.085);
+  --obs-line-strong: rgba(255, 255, 255, 0.16);
+  --obs-emerald: #34d399;
+  --obs-cyan: #38bdf8;
+  --obs-amber: #ff6b2c;
+  --obs-gold: #f5b942;
+  --obs-loss: #f87171;
+
+  position: relative;
+  min-height: 100vh;
+  background-color: #000000;
+  color: var(--obs-ink);
+  overflow-x: clip;
+  isolation: isolate;
+  color-scheme: dark;
+}
+
+.ai-landing ::selection {
+  background: rgba(56, 189, 248, 0.28);
+  color: #ffffff;
+}
+
+/* Below-the-fold layout isolation for fast initial paint in production */
+.landing-cv-section {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 760px;
+}
+
+/* ── GPU-Composited Rotating Conic Border Beam (0ms Paint!) ────── */
+@keyframes obs-beam-rotate {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.beam-border-shell {
+  position: relative;
+  display: inline-block;
+  padding: 1.5px;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.beam-border-shell-block {
+  display: block;
+}
+
+.beam-border-shell::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 220%;
+  aspect-ratio: 1 / 1;
+  translate: -50% -50%;
+  background: conic-gradient(
+    transparent 0deg,
+    transparent 215deg,
+    rgba(56, 189, 248, 0.88) 260deg,
+    rgba(52, 211, 153, 0.95) 300deg,
+    rgba(255, 107, 44, 0.92) 338deg,
+    transparent 360deg
+  );
+  animation: obs-beam-rotate 5s linear infinite;
+  will-change: transform;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.beam-border-shell > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* ── Ultra-Clean Pill Buttons ─────────────────────────────────── */
+.lm-btn {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 9999px;
+  font-weight: 500;
+  letter-spacing: -0.012em;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background 0.3s ease,
+    border-color 0.3s ease,
+    box-shadow 0.3s ease,
+    transform 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+    color 0.22s ease;
+}
+
+.lm-btn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    115deg,
+    transparent 22%,
+    rgba(255, 255, 255, 0.5) 48%,
+    transparent 74%
+  );
+  transform: translateX(-135%);
+  transition: transform 0.65s cubic-bezier(0.16, 1, 0.3, 1);
+  pointer-events: none;
+}
+
+.lm-btn:hover::after {
+  transform: translateX(135%);
+}
+
+.lm-btn:active {
+  transform: scale(0.98);
+}
+
+.lm-btn:focus-visible {
+  outline: 2px solid var(--obs-cyan);
+  outline-offset: 2px;
+}
+
+.lm-btn-solid {
+  background: #ffffff;
+  color: #050608;
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  box-shadow: 0 8px 28px -8px rgba(255, 255, 255, 0.32);
+}
+
+.lm-btn-solid:hover {
+  background: #f2f7fb;
+  box-shadow:
+    0 0 32px rgba(56, 189, 248, 0.36),
+    0 10px 26px -8px rgba(0, 0, 0, 0.8);
+  transform: translateY(-1px);
+}
+
+.lm-btn-ghost {
+  background: rgba(12, 16, 24, 0.88);
+  color: #f4f8fc;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.lm-btn-ghost:hover {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.34);
+  transform: translateY(-1px);
+}
+
+/* ── Hero Masked Headline Entrance ────────────────────────────── */
+.hero-headline-line {
+  display: block;
+  overflow: hidden;
+  padding: 0.05em 0.06em 0.15em;
+  margin: -0.05em -0.06em -0.15em;
+}
+
+.hero-mask-inner {
+  display: inline-block;
+  animation: obs-in-mask 0.9s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation-delay: var(--d, 0.1s);
+}
+
+.hero-italic-em {
+  font-family: var(--font-serif);
+  font-style: italic;
+  font-weight: 400;
+  color: #c2d1e0;
+  letter-spacing: -0.02em;
+  animation: obs-in-em 1.05s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation-delay: 0.38s;
+}
+
+.hero-soft-rise {
+  animation: obs-in-soft 0.9s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation-delay: var(--d, 0.28s);
+}
+
+@keyframes obs-in-mask {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 42%, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes obs-in-em {
+  from {
+    opacity: 0.32;
+    filter: blur(5px);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+  }
+}
+
+@keyframes obs-in-soft {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Continuous kinetic ticker marquee at base of Hero */
+@keyframes obs-marquee {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.hero-marquee-track {
+  display: flex;
+  width: max-content;
+  will-change: transform;
+  animation: obs-marquee 34s linear infinite;
+}
+
+.hero-marquee-track:hover {
+  animation-play-state: paused;
+}
+
+/* ── Strata Glass Surface (0 backdrop-blur compositor tax!) ────── */
+.obs-glass-card {
+  background: linear-gradient(
+    180deg,
+    rgba(20, 26, 36, 0.94) 0%,
+    rgba(8, 11, 17, 0.96) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 24px 60px -24px rgba(0, 0, 0, 0.92);
+}
+
+/* ── Scanner Comparison Conveyor Belt (Pure GPU Split Clipping) ─ */
+.scanner-belt {
+  position: relative;
+  width: 100%;
+  cursor: grab;
+  touch-action: pan-y;
+  user-select: none;
+  contain: layout paint;
+}
+
+.scanner-belt:active {
+  cursor: grabbing;
+}
+
+.scanner-codes-mask {
+  mask-image: linear-gradient(90deg, transparent 0%, #000 28%, #000 100%);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 28%, #000 100%);
+}
+
+.scanner-cards-right-half {
+  mask-image: linear-gradient(90deg, transparent 0px, #000 26px, #000 100%);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0px, #000 26px, #000 100%);
+}
+
+.scanner-beam-core {
+  width: 4px;
+  border-radius: 4px;
+  background: linear-gradient(
+    180deg,
+    #ff9452 0%,
+    #ff5a1f 14%,
+    #ff5a1f 86%,
+    #ff9452 100%
+  );
+  box-shadow:
+    0 0 12px 2px rgba(255, 90, 31, 0.92),
+    0 0 36px 10px rgba(255, 90, 31, 0.4);
+}
+
+.scanner-beam-halo {
+  width: 62px;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 110, 50, 0.5) 0%,
+    rgba(255, 90, 31, 0.18) 42%,
+    rgba(255, 90, 31, 0.04) 76%,
+    transparent 100%
+  );
+}
+
+/* ── Strata AI 4-Tier Isometric 3D Glass Stack ────────────────── */
+.strata-stage {
+  perspective: 1200px;
+}
+
+.strata-slab-plane {
+  transform-style: preserve-3d;
+  transition:
+    border-color 0.28s ease,
+    box-shadow 0.28s ease,
+    opacity 0.28s ease;
+}
+
+@keyframes strata-scan-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.strata-shimmer-line {
+  animation: strata-scan-sweep 3s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes strata-spine-packet {
+  0% {
+    transform: translateY(0);
+    opacity: 0;
+  }
+  15% {
+    opacity: 1;
+  }
+  85% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(310px);
+    opacity: 0;
+  }
+}
+
+.strata-spine-dot {
+  animation: strata-spine-packet 2.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+/* ── Monumental Footer Kinetic Wordmark ───────────────────────── */
+.footer-monument-wordmark {
+  font-weight: 700;
+  letter-spacing: -0.055em;
+  line-height: 0.84;
+  user-select: none;
+  color: rgba(255, 255, 255, 0.08);
+  transition: color 0.35s ease;
+}
+
+.footer-monument-wrap:hover .footer-monument-wordmark {
+  color: rgba(255, 255, 255, 0.13);
+}
+
+/* ── Reduced Motion Discipline ────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  .beam-border-shell::before,
+  .hero-mask-inner,
+  .hero-italic-em,
+  .hero-soft-rise,
+  .hero-marquee-track,
+  .strata-shimmer-line,
+  .strata-spine-dot {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+    filter: none !important;
+  }
+
+  .lm-btn::after {
+    display: none;
+  }
+}
+
+.ai-landing :is(a, button, summary):focus-visible {
+  outline: 2px solid #f4b28b;
+  outline-offset: 5px;
+}
+
+.ai-landing a {
+  text-underline-offset: 4px;
+}
+
+.ai-landing [id] {
+  scroll-margin-top: 92px;
+}
+
+.ai-landing .landing-container {
+  width: min(100%, 1320px);
+  margin-inline: auto;
+  padding-inline: 40px;
+}
+
+.ai-landing .landing-section {
+  padding-block: 100px;
+  border-top: 1px solid var(--obs-line);
+}
+
+.ai-landing .landing-heading {
+  max-width: 22ch;
+  font-size: clamp(30px, 3.4vw, 46px);
+  font-weight: 500;
+  line-height: 1.15;
+  letter-spacing: -0.035em;
+  text-wrap: balance;
+}
+
+.ai-landing .landing-intro {
+  color: #aeb7bf;
+  font-size: 15px;
+  line-height: 1.75;
+  text-wrap: pretty;
+}
+
+.ai-landing .landing-text-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 14px;
+  font-weight: 500;
+  color: #f3eee8;
+  text-decoration: underline;
+  text-decoration-color: #5e554d;
+  transition: text-decoration-color 160ms ease;
+}
+
+.ai-landing .landing-text-link:hover {
+  text-decoration-color: #f4b28b;
+}
+
+.landing-questions-layout {
+  display: grid;
+  grid-template-columns: 0.8fr 1.2fr;
+  gap: 80px;
+}
+
+.landing-question {
+  border-bottom: 1px solid #2b3035;
+  interpolate-size: allow-keywords;
+}
+
+.landing-question:first-child {
+  border-top: 1px solid #2b3035;
+}
+
+.landing-question summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: start;
+  gap: 24px;
+  padding-block: 23px;
+  color: #e9e9e6;
+  font-size: 15px;
+  line-height: 1.6;
+  cursor: pointer;
+  list-style: none;
+  transition: color 220ms ease;
+}
+
+.landing-question summary:hover {
+  color: #ffffff;
+}
+
+.landing-question summary::-webkit-details-marker {
+  display: none;
+}
+
+.landing-question summary svg {
+  flex-shrink: 0;
+  margin-top: 4px;
+  color: #a8b0b8;
+  transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1), color 220ms ease;
+}
+
+.landing-question[open] summary svg {
+  transform: rotate(45deg);
+  color: #f4b28b;
+}
+
+.landing-question::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+
+.landing-question:not([open])::details-content {
+  block-size: 0;
+  opacity: 0;
+}
+
+.landing-question[open]::details-content {
+  block-size: auto;
+  opacity: 1;
+}
+
+.landing-question > p {
+  padding: 0 36px 24px 0;
+  max-width: 64ch;
+  color: #aeb7bf;
+  font-size: 14px;
+  line-height: 1.8;
+  transform: translateY(-6px);
+}
+
+.landing-question[open] > p {
+  transform: translateY(0);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .landing-question::details-content {
+    transition-property: block-size, opacity, content-visibility;
+    transition-duration: 340ms, 260ms, 340ms;
+    transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1), ease, ease;
+    transition-behavior: allow-discrete;
+  }
+
+  .landing-question > p {
+    transition: transform 340ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
+@media (max-width: 640px) {
+  .ai-landing .landing-container { padding-inline: 22px; }
+  .ai-landing .landing-section { padding-block: 64px; }
+  .landing-questions-layout { grid-template-columns: 1fr; gap: 32px; }
+}
+@media (max-width: 767px), (prefers-reduced-motion: reduce) {
+  .hero-market-ticker-viewport {
+    mask-image: none !important;
+    -webkit-mask-image: none !important;
+  }
+
+  .hero-market-ticker {
+    width: 100%;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 2px 8px;
+    animation: none;
+    transform: none;
+  }
+
+  .hero-market-ticker-duplicate {
+    display: none;
+  }
+}
