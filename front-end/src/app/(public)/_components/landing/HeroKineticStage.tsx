@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
-import { ArrowDown, ArrowUpRight, Pause, Play } from "lucide-react"
+import { ArrowDown, ArrowUpRight } from "lucide-react"
 import { marketApi, stockApi } from "@/lib/api"
 import { useRealtimeMarket } from "@/lib/use-realtime"
 import type { ApiMarketIndex, ApiMarketStock } from "@/types"
@@ -165,7 +165,7 @@ void main() {
  * Featherlight Quantitative Numeric Data Sky (sits BEHIND the translucent upper sky of the WebGL2 velvet wave).
  * Throttled to ~9fps so CPU usage stays near 0.05ms while creating authentic living financial-data texture.
  */
-function QuantMatrixSky({ paused }: { paused: boolean }) {
+function QuantMatrixSky() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
 
   useEffect(() => {
@@ -175,7 +175,7 @@ function QuantMatrixSky({ paused }: { paused: boolean }) {
     if (!ctx) return
 
     const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)")
-    let reducedMotion = paused || motionPreference.matches
+    let reducedMotion = motionPreference.matches
     const GLYPHS = ["0", "1", "2", "4", "6", "8", "9", "0", "0", ".", "%", "+"]
     let cols = 0
     let rows = 0
@@ -268,7 +268,7 @@ function QuantMatrixSky({ paused }: { paused: boolean }) {
     }
 
     const onMotionPreference = () => {
-      reducedMotion = paused || motionPreference.matches
+      reducedMotion = motionPreference.matches
       if (reducedMotion) stopLoop()
       else startLoop()
     }
@@ -302,7 +302,7 @@ function QuantMatrixSky({ paused }: { paused: boolean }) {
       window.removeEventListener("resize", resize)
       document.removeEventListener("visibilitychange", onVisibility)
     }
-  }, [paused])
+  }, [])
 
   return (
     <canvas
@@ -316,7 +316,7 @@ function QuantMatrixSky({ paused }: { paused: boolean }) {
 /**
  * Full-bleed WebGL2 Sculpted Velvet Double-Wave Horizon (AI Runtime–inspired craft, 60–120fps GPU).
  */
-function VelvetWaveStage({ paused }: { paused: boolean }) {
+function VelvetWaveStage() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
 
   useEffect(() => {
@@ -324,7 +324,7 @@ function VelvetWaveStage({ paused }: { paused: boolean }) {
     if (!canvas) return
 
     const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)")
-    let reducedMotion = paused || motionPreference.matches
+    let reducedMotion = motionPreference.matches
     let rafId = 0
     let visible = true
     let tabVisible = !document.hidden
@@ -449,7 +449,7 @@ function VelvetWaveStage({ paused }: { paused: boolean }) {
           }
 
           const onMotionPreference = () => {
-            reducedMotion = paused || motionPreference.matches
+            reducedMotion = motionPreference.matches
             if (reducedMotion) stopLoop()
             else startLoop()
           }
@@ -497,7 +497,7 @@ function VelvetWaveStage({ paused }: { paused: boolean }) {
       window.removeEventListener("pointermove", onPointerMove)
       window.removeEventListener("scroll", syncBounds)
     }
-  }, [paused])
+  }, [])
 
   return (
     <canvas
@@ -539,7 +539,6 @@ function MarketReference({ vnVal, vnPct, hasPrices }: { vnVal: string | null; vn
 }
 
 export function HeroKineticStage({ onNavigate }: HeroKineticStageProps) {
-  const [motionPaused, setMotionPaused] = useState(false)
   const [indexSeed, setIndexSeed] = useState<
     { vnIndexVal: string; vnIndexPct: number | null } | undefined
   >()
@@ -620,9 +619,9 @@ export function HeroKineticStage({ onNavigate }: HeroKineticStageProps) {
   const vnPct = liveIndices?.vnIndexPct ?? null
 
   return (
-    <section data-motion-paused={motionPaused} className="relative -mt-[68px] flex min-h-[min(820px,100svh)] flex-col justify-between overflow-hidden border-b border-white/[0.08] bg-black pt-[68px] sm:min-h-[min(900px,100svh)]">
-      <QuantMatrixSky paused={motionPaused} />
-      <VelvetWaveStage paused={motionPaused} />
+    <section className="relative -mt-[68px] flex min-h-[min(820px,100svh)] flex-col justify-between overflow-hidden border-b border-white/[0.08] bg-black pt-[68px] sm:min-h-[min(900px,100svh)]">
+      <QuantMatrixSky />
+      <VelvetWaveStage />
 
       <div className="relative z-20 mx-auto flex w-full max-w-[1180px] flex-1 flex-col items-center justify-center px-5 pb-14 pt-16 text-center sm:px-8 sm:pb-24 sm:pt-24">
         <div className="mb-7 inline-flex items-center gap-2.5 rounded-full border border-white/15 bg-[#06090f]/85 px-4 py-2 text-[12px] text-[#c2d1e0] shadow-[0_0_28px_-10px_rgba(56,189,248,0.35)]">
@@ -683,18 +682,8 @@ export function HeroKineticStage({ onNavigate }: HeroKineticStageProps) {
       </div>
 
       <div className="relative z-30 border-t border-white/[0.08] bg-[#030508]/94 py-3">
-        <div className="mx-auto mb-3 flex max-w-[1280px] items-center justify-between gap-3 px-3 sm:px-5">
+        <div className="mx-auto mb-3 flex max-w-[1280px] items-center justify-center px-3 sm:px-5">
           <MarketReference vnVal={vnVal} vnPct={vnPct} hasPrices={Object.keys(livePrices).length > 0} />
-          <button
-            type="button"
-            onClick={() => setMotionPaused((paused) => !paused)}
-            aria-pressed={motionPaused}
-            aria-label={motionPaused ? "Tiếp tục chuyển động nền và bảng giá" : "Tạm dừng chuyển động nền và bảng giá"}
-            className="inline-flex min-h-10 shrink-0 items-center gap-2 rounded-full px-3 text-[11px] text-[#a9bdcf] transition-colors hover:bg-white/5 hover:text-white motion-reduce:hidden"
-          >
-            {motionPaused ? <Play className="h-3.5 w-3.5" aria-hidden="true" /> : <Pause className="h-3.5 w-3.5" aria-hidden="true" />}
-            <span className="hidden sm:inline">{motionPaused ? "Tiếp tục" : "Tạm dừng"}</span>
-          </button>
         </div>
         <div
           className="hero-market-ticker-viewport overflow-hidden"

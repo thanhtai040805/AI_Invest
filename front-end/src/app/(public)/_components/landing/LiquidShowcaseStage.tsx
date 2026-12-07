@@ -1,7 +1,7 @@
 "use client"
 
 import { useState } from "react"
-import { ArrowUpRight, Sparkles, Pause, Play } from "lucide-react"
+import { ArrowUpRight, Sparkles } from "lucide-react"
 import { LiquidMembraneCanvas, type LiquidMembraneMode } from "./LiquidMembraneCanvas"
 
 interface LiquidShowcaseStageProps {
@@ -39,7 +39,6 @@ const METRICS: Array<LiquidMembraneMode & { value: string; label: string; contex
 
 export function LiquidShowcaseStage({ onNavigate }: LiquidShowcaseStageProps) {
   const [selected, setSelected] = useState(0)
-  const [paused, setPaused] = useState(false)
   const question = QUESTIONS[selected]
   const metric = METRICS[selected]
 
@@ -58,19 +57,14 @@ export function LiquidShowcaseStage({ onNavigate }: LiquidShowcaseStageProps) {
         </div>
 
         <div className="relative mt-10 overflow-hidden rounded-[24px] border border-white/[0.1] bg-black">
-          <LiquidMembraneCanvas mode={metric} paused={paused} />
+          <LiquidMembraneCanvas mode={metric} />
           <div className="relative z-10 flex flex-col p-5 sm:p-10 lg:min-h-[620px] lg:p-14">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="inline-flex items-center gap-3 rounded-full border border-white/14 bg-[#06090f]/90 px-4 py-2">
                 <span className="font-mono text-[13px] font-bold text-white">FPT</span>
                 <span className="text-[13px] text-[#b4c4d4]">Tập đoàn FPT</span>
               </div>
-              <div className="flex items-center gap-3">
-                <span className="rounded-full border border-white/10 bg-[#06090f]/90 px-3 py-2 text-[12px] text-[#c2cfdc]">Mẫu biên soạn · 6T/2025</span>
-                <button type="button" onClick={() => setPaused((value) => !value)} aria-pressed={paused} aria-label={paused ? "Tiếp tục hiệu ứng liquid" : "Tạm dừng hiệu ứng liquid"} className="grid h-11 w-11 place-items-center rounded-full border border-white/15 bg-black/60 text-[#c2cfdc] hover:text-white motion-reduce:hidden">
-                  {paused ? <Play size={15} aria-hidden="true" /> : <Pause size={15} aria-hidden="true" />}
-                </button>
-              </div>
+              <span className="rounded-full border border-white/10 bg-[#06090f]/90 px-3 py-2 text-[12px] text-[#c2cfdc]">Mẫu biên soạn · 6T/2025</span>
             </div>
 
             <div role="group" aria-label="Chọn câu hỏi phân tích mẫu" className="order-1 mt-6 flex flex-wrap gap-2 border-t border-white/10 pt-5 lg:order-3 lg:mt-auto lg:justify-center">

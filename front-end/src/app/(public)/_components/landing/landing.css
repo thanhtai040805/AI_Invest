@@ -409,11 +409,6 @@
   scroll-margin-top: 92px;
 }
 
-.ai-landing [data-motion-paused="true"] :is(.hero-marquee-track, .strata-shimmer-line, .strata-spine-dot),
-.ai-landing [data-motion-paused="true"] .beam-border-shell::before {
-  animation-play-state: paused;
-}
-
 .ai-landing .landing-container {
   width: min(100%, 1320px);
   margin-inline: auto;
@@ -465,6 +460,7 @@
 
 .landing-question {
   border-bottom: 1px solid #2b3035;
+  interpolate-size: allow-keywords;
 }
 
 .landing-question:first-child {
@@ -482,6 +478,11 @@
   line-height: 1.6;
   cursor: pointer;
   list-style: none;
+  transition: color 220ms ease;
+}
+
+.landing-question summary:hover {
+  color: #ffffff;
 }
 
 .landing-question summary::-webkit-details-marker {
@@ -492,11 +493,28 @@
   flex-shrink: 0;
   margin-top: 4px;
   color: #a8b0b8;
-  transition: transform 160ms ease;
+  transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1), color 220ms ease;
 }
 
 .landing-question[open] summary svg {
   transform: rotate(45deg);
+  color: #f4b28b;
+}
+
+.landing-question::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+
+.landing-question:not([open])::details-content {
+  block-size: 0;
+  opacity: 0;
+}
+
+.landing-question[open]::details-content {
+  block-size: auto;
+  opacity: 1;
 }
 
 .landing-question > p {
@@ -505,6 +523,24 @@
   color: #aeb7bf;
   font-size: 14px;
   line-height: 1.8;
+  transform: translateY(-6px);
+}
+
+.landing-question[open] > p {
+  transform: translateY(0);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .landing-question::details-content {
+    transition-property: block-size, opacity, content-visibility;
+    transition-duration: 340ms, 260ms, 340ms;
+    transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1), ease, ease;
+    transition-behavior: allow-discrete;
+  }
+
+  .landing-question > p {
+    transition: transform 340ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
 }
 
 @media (max-width: 640px) {

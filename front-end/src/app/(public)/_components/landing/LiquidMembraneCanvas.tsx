@@ -75,22 +75,15 @@ void main() {
 }
 `
 
-export function LiquidMembraneCanvas({ mode, paused }: { mode: LiquidMembraneMode; paused: boolean }) {
+export function LiquidMembraneCanvas({ mode }: { mode: LiquidMembraneMode }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const modeRef = useRef(mode)
-  const pausedRef = useRef(paused)
   const redrawRef = useRef<(() => void) | null>(null)
-  const playbackRef = useRef<(() => void) | null>(null)
 
   useEffect(() => {
     modeRef.current = mode
     redrawRef.current?.()
   }, [mode])
-
-  useEffect(() => {
-    pausedRef.current = paused
-    playbackRef.current?.()
-  }, [paused])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -210,9 +203,9 @@ export function LiquidMembraneCanvas({ mode, paused }: { mode: LiquidMembraneMod
           }
 
           const startLoop = () => {
-            if (rafId !== 0 || !visible || !tabVisible || reducedMotion || pausedRef.current) return
+            if (rafId !== 0 || !visible || !tabVisible || reducedMotion) return
             const tick = (now: number) => {
-              if (!visible || !tabVisible || reducedMotion || pausedRef.current) {
+              if (!visible || !tabVisible || reducedMotion) {
                 rafId = 0
                 return
               }
@@ -230,7 +223,7 @@ export function LiquidMembraneCanvas({ mode, paused }: { mode: LiquidMembraneMod
           }
 
           redrawRef.current = () => {
-            if (reducedMotion || pausedRef.current) {
+            if (reducedMotion) {
               curMorph = modeRef.current.morphSeed
               for (let c = 0; c < 3; c++) {
                 curColA[c] = modeRef.current.colorA[c]
@@ -239,13 +232,10 @@ export function LiquidMembraneCanvas({ mode, paused }: { mode: LiquidMembraneMod
             }
             drawOnce(performance.now())
           }
-          playbackRef.current = () => {
-            if (reducedMotion || pausedRef.current) stopLoop()
-            else startLoop()
-          }
           const onMotionPreference = () => {
             reducedMotion = motionPreference.matches
-            playbackRef.current?.()
+            if (reducedMotion) stopLoop()
+            else startLoop()
             redrawRef.current?.()
           }
           motionPreference.addEventListener("change", onMotionPreference)
@@ -274,7 +264,6 @@ export function LiquidMembraneCanvas({ mode, paused }: { mode: LiquidMembraneMod
           return () => {
             stopLoop()
             redrawRef.current = null
-            playbackRef.current = null
             motionPreference.removeEventListener("change", onMotionPreference)
             io.disconnect()
             window.removeEventListener("resize", resize)

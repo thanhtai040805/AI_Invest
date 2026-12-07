@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
-import { ArrowLeft, ArrowRight, MoveHorizontal, Pause, Play } from "lucide-react"
+import { ArrowLeft, ArrowRight, MoveHorizontal } from "lucide-react"
 
 interface ScannerCardSpec {
   id: string
@@ -145,17 +145,9 @@ export function EvidenceScannerBelt() {
   const cardRefs = useRef<Array<HTMLDivElement | null>>([])
   const codeRefs = useRef<Array<HTMLDivElement | null>>([])
 
-  const [paused, setPaused] = useState(false)
-  const pausedRef = useRef(false)
   const stepTriggerRef = useRef<((direction: number) => void) | null>(null)
-  const syncPlaybackRef = useRef<(() => void) | null>(null)
   const [selectedIdx, setSelectedIdx] = useState(0)
   const selectedCard = SCANNER_CARDS[selectedIdx]
-
-  useEffect(() => {
-    pausedRef.current = paused
-    syncPlaybackRef.current?.()
-  }, [paused])
 
   useEffect(() => {
     const belt = beltRef.current
@@ -242,11 +234,10 @@ export function EvidenceScannerBelt() {
       const dt = Math.min(0.05, Math.max(0.001, (now - prevTime) / 1000))
       prevTime = now
 
-      const autoSpeed = reducedMotion || pausedRef.current ? 0 : -Math.min(115, bw * 0.072)
+      const autoSpeed = reducedMotion ? 0 : -Math.min(115, bw * 0.072)
       const hoverTarget = hovering ? 1 : 0
       hoverAmt += (hoverTarget - hoverAmt) * Math.min(1, dt * 4)
       const targetVel = autoSpeed * (1 - 0.65 * hoverAmt)
-      if (pausedRef.current && !dragging) vel = 0
 
       if (!dragging) {
         vel += (targetVel - vel) * (1 - Math.exp(-2.2 * dt))
@@ -353,7 +344,7 @@ export function EvidenceScannerBelt() {
             }
           }
 
-          if (!reducedMotion && !pausedRef.current && !dragging && sparks.length < 72) {
+          if (!reducedMotion && !dragging && sparks.length < 72) {
             for (let s = 0; s < 3; s++) {
               if (Math.random() < 0.65) {
                 sparks.push({
@@ -402,10 +393,10 @@ export function EvidenceScannerBelt() {
     }
 
     const startLoop = () => {
-      if (rafId !== 0 || !visible || !tabVisible || !desktop.matches || reducedMotion || pausedRef.current) return
+      if (rafId !== 0 || !visible || !tabVisible || !desktop.matches || reducedMotion) return
       prevTime = performance.now()
       const tick = (now: number) => {
-        if (!visible || !tabVisible || !desktop.matches || reducedMotion || pausedRef.current) {
+        if (!visible || !tabVisible || !desktop.matches || reducedMotion) {
           rafId = 0
           return
         }
@@ -419,16 +410,6 @@ export function EvidenceScannerBelt() {
       if (rafId !== 0) {
         window.cancelAnimationFrame(rafId)
         rafId = 0
-      }
-    }
-
-    syncPlaybackRef.current = () => {
-      if (pausedRef.current || reducedMotion) {
-        stopLoop()
-        vel = 0
-        renderStep(performance.now())
-      } else {
-        startLoop()
       }
     }
 
@@ -459,7 +440,13 @@ export function EvidenceScannerBelt() {
 
     const onMotionPreference = () => {
       reducedMotion = motionPreference.matches
-      syncPlaybackRef.current?.()
+      if (reducedMotion) {
+        stopLoop()
+        vel = 0
+        renderStep(performance.now())
+      } else {
+        startLoop()
+      }
     }
 
     const onResize = () => {
@@ -506,7 +493,7 @@ export function EvidenceScannerBelt() {
     const onWheel = (e: WheelEvent) => {
       if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 2) {
         e.preventDefault()
-        if (pausedRef.current || reducedMotion) {
+        if (reducedMotion) {
           off -= e.deltaX
           vel = 0
           renderStep(performance.now())
@@ -533,7 +520,6 @@ export function EvidenceScannerBelt() {
     return () => {
       stopLoop()
       stepTriggerRef.current = null
-      syncPlaybackRef.current = null
       motionPreference.removeEventListener("change", onMotionPreference)
       io.disconnect()
       window.removeEventListener("resize", onResize)
@@ -549,8 +535,6 @@ export function EvidenceScannerBelt() {
   }, [])
 
   const moveDesktop = (direction: number) => {
-    pausedRef.current = true
-    setPaused(true)
     stepTriggerRef.current?.(direction)
   }
 
@@ -622,12 +606,6 @@ export function EvidenceScannerBelt() {
             <button type="button" onClick={() => moveDesktop(-1)} aria-label="Lùi một tài liệu"
               className="grid h-10 w-10 place-items-center rounded-full border border-white/15 text-[#e2eaf0] hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#ff9a6b]">
               <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-            </button>
-            <button type="button" onClick={() => setPaused((value) => !value)} aria-pressed={paused}
-              aria-label={paused ? "Tiếp tục chạy băng chuyền" : "Tạm dừng băng chuyền"}
-              className="inline-flex h-10 min-w-28 items-center justify-center gap-2 rounded-full border border-white/15 px-4 text-[12px] font-medium text-[#e2eaf0] hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#ff9a6b]">
-              {paused ? <Play className="h-3.5 w-3.5" aria-hidden="true" /> : <Pause className="h-3.5 w-3.5" aria-hidden="true" />}
-              {paused ? "Tiếp tục" : "Tạm dừng"}
             </button>
             <button type="button" onClick={() => moveDesktop(1)} aria-label="Tiến một tài liệu"
               className="grid h-10 w-10 place-items-center rounded-full border border-white/15 text-[#e2eaf0] hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#ff9a6b]">

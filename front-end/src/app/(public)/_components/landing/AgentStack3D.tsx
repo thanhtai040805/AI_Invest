@@ -1,7 +1,7 @@
 "use client"
 
 import { useState } from "react"
-import { ArrowRight, Network, ShieldAlert, Pause, Play } from "lucide-react"
+import { ArrowRight, Network, ShieldAlert } from "lucide-react"
 
 interface AgentTier {
   id: string
@@ -85,7 +85,6 @@ const AGENT_TIERS: AgentTier[] = [
 
 export function AgentStack3D() {
   const [activeIdx, setActiveIdx] = useState(0)
-  const [motionPaused, setMotionPaused] = useState(false)
   const current = AGENT_TIERS[activeIdx]
 
   return (
@@ -126,7 +125,7 @@ export function AgentStack3D() {
         </div>
 
         <div className="mt-6 grid grid-cols-1 items-center gap-8 lg:mt-10 lg:grid-cols-[0.95fr_1.05fr] lg:gap-12">
-          <div data-motion-paused={motionPaused} className="strata-stage relative order-2 mx-auto flex min-h-[430px] w-full max-w-[580px] items-center justify-center lg:order-none lg:min-h-[490px]">
+          <div className="strata-stage relative order-2 mx-auto flex min-h-[430px] w-full max-w-[580px] items-center justify-center lg:order-none lg:min-h-[490px]">
             <div
               aria-hidden="true"
               className="pointer-events-none absolute left-1/2 top-1/2 h-[420px] w-[460px] -translate-x-1/2 -translate-y-1/2"
@@ -151,11 +150,8 @@ export function AgentStack3D() {
               <span className="strata-spine-dot absolute -left-[2.5px] top-0 h-2.5 w-1.5 rounded-full bg-[#34d399] shadow-[0_0_12px_#34d399]" />
               <span className="strata-spine-dot absolute -left-[2.5px] top-0 h-2.5 w-1.5 rounded-full bg-[#ff6b2c] shadow-[0_0_12px_#ff6b2c]" style={{ animationDelay: "1.3s" }} />
             </div>
-            <div className="absolute bottom-0 left-0 right-0 flex items-center justify-center gap-3 text-[12px] text-[#9aa8b4]">
+            <div className="absolute bottom-0 left-0 right-0 flex items-center justify-center text-[12px] text-[#9aa8b4]">
               <span>Chọn một tầng kính để xem bên trong</span>
-              <button type="button" aria-pressed={motionPaused} onClick={() => setMotionPaused((value) => !value)} aria-label={motionPaused ? "Tiếp tục hiệu ứng kiến trúc" : "Tạm dừng hiệu ứng kiến trúc"} className="grid h-11 w-11 place-items-center rounded-full border border-white/15 hover:text-white motion-reduce:hidden">
-                {motionPaused ? <Play size={14} aria-hidden="true" /> : <Pause size={14} aria-hidden="true" />}
-              </button>
             </div>
 
             {/* Keep the four glass planes in place while the selected tier changes. */}
