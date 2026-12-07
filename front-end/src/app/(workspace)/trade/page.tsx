@@ -1,12 +1,35 @@
 "use client"
 
-import React, { useCallback, useEffect, useMemo, useState } from "react"
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { ChevronDown, ChevronUp, Search, X } from "lucide-react"
 import { marketApi, portfolioApi, stockApi } from "@/lib/api"
-import { Page } from "@/components/Shell"
 import { getSocket, retainOhlc } from "@/lib/socket"
 import { useRealtimeMarket, useRealtimeStock } from "@/lib/use-realtime"
-import { usePortfolio, type PortfolioPosition, type PortfolioSnapshot } from "@/lib/use-portfolio"
-import { fmt, fmtPct, Panel, PanelHead, Pill } from "@/components/ui"
+import {
+  usePortfolio,
+  type PortfolioPosition,
+  type PortfolioSnapshot,
+} from "@/lib/use-portfolio"
+import { fmt, fmtPct } from "@/components/ui"
+import {
+  classifyVnTheme,
+  formatShortSectorName,
+  getSectorColor,
+} from "@/lib/sector-weights"
+import { computeTradingSession } from "@/lib/trading-session"
+import {
+  computeOrderFinancials,
+  computeQuickLotQuantity,
+  evaluateLotInput,
+  formatGroupedIntInput,
+  formatOrderTypeVi,
+  getHoseTickStepVnd,
+  resolveStockDisplayName,
+  resolveTradeOrderStatusMeta,
+  stripNonDigits,
+  type HoseOrderType,
+  type TradeSide,
+} from "@/lib/trade-terminal"
 import {
   FAST_DAILY_CANDLE_LIMIT,
   TradingViewChart,
@@ -16,7 +39,8 @@ import {
 } from "@/lib/tv-chart"
 import type { ApiMarketStock, Stock } from "@/types"
 
-const DEFAULT_SYMBOLS = ["HPG", "FPT", "SSI", "MBB", "TCB", "VCB"]
+const DEFAULT_SYMBOLS = ["HPG", "FPT", "SSI", "VCB", "MBB", "TCB"]
+const LEDGER_PAGE_STEP = 50
 
 interface RawCandle {
   date?: string
@@ -71,7 +95,7 @@ interface TradeOrderRecord {
   stockName?: string
   sector?: string | null
   exchange?: string | null
-  side: "BUY" | "SELL"
+  side: TradeSide
   orderType: string
   price: number
   limitPrice?: number
@@ -128,10 +152,6 @@ const toneText = (val: number | null | undefined) => {
   return "text-[var(--color-ref)]"
 }
 
-/**
- * Chuẩn 5 màu bảng điện chứng khoán Việt Nam (HOSE):
- * Tím (Trần) · Xanh lá (> TC) · Vàng (= TC) · Đỏ (< TC) · Xanh sàn (Sàn)
- */
 function hosePriceTone(
   price: number | null | undefined,
   ref: number | null | undefined,
@@ -158,16 +178,10 @@ function toVndPrice(value: unknown, fallback = 0): number {
   return n < 500 ? Math.round(n * 1000) : Math.round(n)
 }
 
-function getTickStep(price: number): number {
-  if (price < 10_000) return 10
-  if (price < 50_000) return 50
-  return 100
-}
-
 function resolveCoherentBands(ref: number, price: number, rawCeiling: number, rawFloor: number) {
   const anchor = ref > 0 ? ref : price
   if (anchor <= 0) return { ceiling: 0, floor: 0 }
-  const step = getTickStep(anchor)
+  const step = getHoseTickStepVnd(anchor)
   const calcCeiling = Math.floor((anchor * 1.07) / step) * step
   const calcFloor = Math.ceil((anchor * 0.93) / step) * step
 
@@ -195,11 +209,6 @@ function formatCompactVol(vol: number): string {
   return fmtNumber(vol)
 }
 
-/**
- * Hiển thị khối lượng chuẩn bảng giá HOSE:
- * Giữ nguyên đơn vị cổ phiếu (VD: 125.400) để trader đọc lô chính xác,
- * chỉ rút gọn triệu khi >= 10.000.000 CP để không tràn cột.
- */
 function formatBookVolume(vol: number): string {
   if (!Number.isFinite(vol) || vol <= 0) return "—"
   if (vol >= 10_000_000) return `${(vol / 1_000_000).toFixed(2).replace(".", ",")} tr`
@@ -264,30 +273,28 @@ function formatDateTimeVi(iso?: string): { date: string; time: string } {
   }
 }
 
-function computeOrderFinancials(side: "BUY" | "SELL", price: number, quantity: number) {
-  const gross = Math.max(0, Math.round(price * quantity))
-  const fee = gross > 0 ? Math.max(Math.round(gross * 0.001), 10_000) : 0
-  const tax = side === "SELL" && gross > 0 ? Math.round(gross * 0.001) : 0
-  const netCash = side === "BUY" ? -(gross + fee) : gross - fee - tax
-  return { gross, fee, tax, netCash, totalCostOrProceeds: Math.abs(netCash) }
-}
-
-function formatFeedStampVi(ms?: number | null, iso?: string | null): string {
-  const d = ms && ms > 0 ? new Date(ms) : iso ? new Date(iso) : null
-  if (!d || Number.isNaN(d.getTime())) return ""
-  const timeStr = d.toLocaleTimeString("vi-VN", {
-    timeZone: "Asia/Ho_Chi_Minh",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  })
-  const dateStr = d.toLocaleDateString("vi-VN", {
+function formatShortDateTimeVi(iso?: string): { shortDate: string; time: string; full: string } {
+  if (!iso) return { shortDate: "—", time: "", full: "—" }
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) {
+    const s = iso.slice(0, 10)
+    return { shortDate: s, time: "", full: s }
+  }
+  const fullDt = formatDateTimeVi(iso)
+  const shortDate = d.toLocaleDateString("vi-VN", {
     timeZone: "Asia/Ho_Chi_Minh",
     day: "2-digit",
     month: "2-digit",
   })
-  return `${timeStr} ${dateStr}`
+  return { shortDate, time: fullDt.time, full: `${fullDt.date} ${fullDt.time}`.trim() }
+}
+
+function formatCompactOrderTypeCode(rawType?: string): string {
+  const clean = String(rawType ?? "LO").trim().toUpperCase()
+  if (clean === "REPLAY_MARKET" || clean === "MARKET" || clean === "MP") return "MP"
+  if (clean === "REPLAY_LIMIT" || clean === "LIMIT" || clean === "LO") return "LO"
+  if (clean === "ATO" || clean === "ATC") return clean
+  return clean || "LO"
 }
 
 function mapStockQuote(
@@ -310,12 +317,12 @@ function mapStockQuote(
   const rawFloor = toVndPrice(quote?.floor, 0)
   const { ceiling, floor } = resolveCoherentBands(ref, price, rawCeiling, rawFloor)
   const volNum = Number(quote?.volume ?? quote?.volume_total ?? 0)
-  const rawName = String(profile?.name ?? quote?.name ?? symbol).trim()
+  const cleanName = resolveStockDisplayName(symbol, profile?.name ?? quote?.name)
 
   return {
     symbol,
-    name: rawName && rawName.toUpperCase() !== symbol.toUpperCase() ? rawName : `Cổ phiếu ${symbol}`,
-    sector: String(profile?.industry ?? profile?.sector ?? "HOSE"),
+    name: cleanName,
+    sector: String(profile?.industry ?? profile?.sector ?? ""),
     price,
     changePct,
     ref,
@@ -335,12 +342,7 @@ function mapStockQuote(
 }
 
 /* ============================================================================
- * COMPONENT 2: BẢNG CHÀO MUA – BÁN CHUẨN HOSE (T-BOARD 3 BƯỚC GIÁ LIVE)
- * - Đối xứng chuẩn bảng điện chứng khoán Việt Nam:
- *   Trái (Dư mua · Bid): Bậc | KL Mua | Giá Mua  <-->  Giá Bán | KL Bán | Bậc :Phải (Ask · Dư bán)
- * - Giá Mua 1 (cao nhất) và Giá Bán 1 (thấp nhất) đối diện nhau qua trục Spread trung tâm
- * - Áp dụng chuẩn 5 màu giá HOSE (Trần tím · Tăng xanh · TC vàng · Giảm đỏ · Sàn xanh lơ)
- * - Tự động cập nhật 100% qua WebSocket DNSE (không có nút Làm mới thủ công, không bịa số liệu)
+ * FRAMELESS 3-LEVEL HOSE T-BOARD (DOCKED ABOVE ORDER TICKET IN RIGHT SPINE)
  * ============================================================================ */
 function BidAskOrderbook({
   bids,
@@ -349,11 +351,9 @@ function BidAskOrderbook({
   ceilingPrice,
   floorPrice,
   selectedOrderPrice,
-  isLiveStream,
+  isTradingSession,
   orderbookStale,
   receivedAt,
-  lastUpdate,
-  socketConnected,
   onSelectPrice,
 }: {
   bids: BookLevel[]
@@ -362,19 +362,16 @@ function BidAskOrderbook({
   ceilingPrice: number
   floorPrice: number
   selectedOrderPrice: number
-  isLiveStream: boolean
+  isTradingSession: boolean
   orderbookStale: boolean
   receivedAt: number | null
-  lastUpdate: string | null
-  socketConnected: boolean
   onSelectPrice: (price: number) => void
 }) {
+  const [collapsed, setCollapsed] = useState(false)
   const hasRealDepth = bids.length > 0 || asks.length > 0
   const bestBid = bids[0]?.price ?? 0
   const bestAsk = asks[0]?.price ?? 0
   const spread = bestBid > 0 && bestAsk > 0 && bestAsk >= bestBid ? bestAsk - bestBid : null
-  const spreadPct =
-    spread !== null && bestBid > 0 ? ((spread / bestBid) * 100).toFixed(2).replace(".", ",") : null
 
   const totalBidVol = useMemo(() => bids.reduce((sum, b) => sum + b.volume, 0), [bids])
   const totalAskVol = useMemo(() => asks.reduce((sum, a) => sum + a.volume, 0), [asks])
@@ -388,233 +385,187 @@ function BidAskOrderbook({
   )
 
   const liveTime = formatTimeVi(receivedAt)
-  const snapshotStamp = formatFeedStampVi(receivedAt, lastUpdate)
-  const isRealtimeBook = hasRealDepth && !orderbookStale
+  const isRealtimeBook = isTradingSession && hasRealDepth && !orderbookStale
 
   return (
-    <div className="mt-3 pt-3 border-t border-[var(--color-line)]">
-      {/* Header Row: Title + Live Stream Telemetry (Zero manual refresh button) */}
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <h3 className="text-[13.5px] font-semibold text-[var(--color-ink)] whitespace-nowrap">
-            Bảng chào Mua / Bán (Bid · Ask)
-          </h3>
-          <span className="hidden sm:inline text-[11.5px] text-[var(--color-muted)] whitespace-nowrap">
-            · 3 bước giá chuẩn HOSE
-          </span>
-        </div>
+    <section aria-label="Bảng chào Mua Bán 3 bước giá" className="shrink-0 bg-[var(--color-surface)]">
+      {/* Refined 32px Header with Clear Spread & Collapse Toggle */}
+      <div className="h-8 px-4 flex items-center justify-between gap-2 border-b border-[var(--color-line)]">
+        <span className="text-[12px] font-semibold text-[var(--color-ink)] whitespace-nowrap">
+          Chào giá
+        </span>
 
-        <div className="flex items-center gap-3 font-mono text-[11px] tabular-nums whitespace-nowrap">
+        <div className="flex items-center gap-2 font-mono text-[10.5px] tabular-nums whitespace-nowrap">
           {spread !== null && (
-            <span className="rounded bg-[var(--color-surface-2)] px-2 py-0.5 text-[var(--color-ink-2)] border border-[var(--color-line)]">
-              Chênh lệch: <strong>{fmtPrice(spread)} ₫</strong>
-              {spreadPct ? ` (${spreadPct}%)` : ""}
+            <span className="text-[var(--color-muted)]" title={`Lực mua ${bidPct}% · Lực bán ${askPct}%`}>
+              Chênh <strong className="font-semibold text-[var(--color-ink-2)]">{fmtPrice(spread)} ₫</strong>
             </span>
           )}
-
-          <span className="inline-flex items-center gap-1.5 text-[var(--color-muted)]">
+          {isRealtimeBook && (
             <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                isRealtimeBook || isLiveStream
-                  ? "bg-[var(--color-gain)] pulse-subtle"
-                  : socketConnected
-                    ? "bg-[var(--color-mineral)]"
-                    : "bg-[var(--color-ref)]"
-              }`}
-            />
-            {isRealtimeBook
-              ? `Trực tiếp${liveTime ? ` · ${liveTime}` : ""}`
-              : hasRealDepth
-                ? `Feed ${snapshotStamp || "phiên gần nhất"}`
-                : socketConnected
-                  ? "Tự động nhận trực tiếp"
-                  : "Đang kết nối luồng giá…"}
-          </span>
-        </div>
-      </div>
-
-      {/* Unified T-Board Container */}
-      <div className="overflow-hidden rounded-[var(--radius-md)] border border-[var(--color-line)] bg-[var(--color-surface)]">
-        <div className="grid grid-cols-1 md:grid-cols-2 md:divide-x md:divide-[var(--color-line-strong)]">
-          {/* TRÁI: DƯ MUA (BID) — Giá Mua sát trục giữa */}
-          <div>
-            <div className="grid grid-cols-[58px_1fr_88px] items-center border-b border-[var(--color-line)] bg-[var(--color-surface-2)]/85 px-3 py-1.5 font-mono text-[10.5px] uppercase tracking-[0.06em] text-[var(--color-muted)] whitespace-nowrap">
-              <span>Dư mua</span>
-              <span className="text-right">KL mua</span>
-              <span className="text-right font-semibold text-[var(--color-gain)]">Giá mua</span>
-            </div>
-
-            <div className="divide-y divide-[var(--color-line)]/60">
-              {[0, 1, 2].map((idx) => {
-                const level = bids[idx]
-                const rank = idx + 1
-                if (!level) {
-                  return (
-                    <div
-                      key={`bid-empty-${rank}`}
-                      className="grid h-[33px] grid-cols-[58px_1fr_88px] items-center px-3 font-mono text-[12px] tabular-nums text-[var(--color-muted)] whitespace-nowrap"
-                    >
-                      <span className="text-[11px]">Mua {rank}</span>
-                      <span className="text-right">—</span>
-                      <span className="text-right">—</span>
-                    </div>
-                  )
-                }
-
-                const depthPct = Math.max(6, Math.round((level.volume / maxLevelVol) * 100))
-                const isSelected = selectedOrderPrice === level.price
-                const tone = hosePriceTone(level.price, refPrice, ceilingPrice, floorPrice)
-
-                return (
-                  <button
-                    key={`bid-${rank}-${level.price}`}
-                    type="button"
-                    onClick={() => onSelectPrice(level.price)}
-                    title={`Chọn giá Mua ${rank}: ${fmtPrice(level.price)} ₫`}
-                    className={`group relative grid h-[33px] w-full grid-cols-[58px_1fr_88px] items-center overflow-hidden px-3 text-left font-mono text-[12.5px] tabular-nums transition-colors whitespace-nowrap ${
-                      isSelected
-                        ? "bg-[var(--color-gain-soft)]/50 ring-1 ring-inset ring-[var(--color-gain)]/50"
-                        : "hover:bg-[var(--color-surface-2)]/75"
-                    }`}
-                  >
-                    {/* Thanh độ sâu thanh khoản neo từ trục Spread trung tâm tỏa sang trái */}
-                    <span
-                      className="pointer-events-none absolute inset-y-0.5 inset-x-0 bg-[var(--color-gain)]/14 origin-right transition-transform duration-[140ms] ease-[var(--ease-out-expo)]"
-                      style={{ transform: `scaleX(${depthPct / 100})` }}
-                    />
-                    <span
-                      className={`relative text-[11px] ${
-                        rank === 1
-                          ? "font-semibold text-[var(--color-ink)]"
-                          : "text-[var(--color-muted)] group-hover:text-[var(--color-ink-2)]"
-                      }`}
-                    >
-                      Mua {rank}
-                    </span>
-                    <span
-                      className={`relative text-right ${
-                        rank === 1 ? "font-medium text-[var(--color-ink)]" : "text-[var(--color-ink-2)]"
-                      }`}
-                    >
-                      {formatBookVolume(level.volume)}
-                    </span>
-                    <span
-                      className={`relative text-right ${rank === 1 ? "font-bold" : "font-semibold"} ${tone}`}
-                    >
-                      {fmtPrice(level.price)}
-                    </span>
-                  </button>
-                )
-              })}
-            </div>
-          </div>
-
-          {/* PHẢI: DƯ BÁN (ASK) — Giá Bán sát trục giữa */}
-          <div className="border-t border-[var(--color-line)] md:border-t-0">
-            <div className="grid grid-cols-[88px_1fr_58px] items-center border-b border-[var(--color-line)] bg-[var(--color-surface-2)]/85 px-3 py-1.5 font-mono text-[10.5px] uppercase tracking-[0.06em] text-[var(--color-muted)] whitespace-nowrap">
-              <span className="font-semibold text-[var(--color-loss)]">Giá bán</span>
-              <span className="text-right">KL bán</span>
-              <span className="text-right">Dư bán</span>
-            </div>
-
-            <div className="divide-y divide-[var(--color-line)]/60">
-              {[0, 1, 2].map((idx) => {
-                const level = asks[idx]
-                const rank = idx + 1
-                if (!level) {
-                  return (
-                    <div
-                      key={`ask-empty-${rank}`}
-                      className="grid h-[33px] grid-cols-[88px_1fr_58px] items-center px-3 font-mono text-[12px] tabular-nums text-[var(--color-muted)] whitespace-nowrap"
-                    >
-                      <span>—</span>
-                      <span className="text-right">—</span>
-                      <span className="text-right text-[11px]">Bán {rank}</span>
-                    </div>
-                  )
-                }
-
-                const depthPct = Math.max(6, Math.round((level.volume / maxLevelVol) * 100))
-                const isSelected = selectedOrderPrice === level.price
-                const tone = hosePriceTone(level.price, refPrice, ceilingPrice, floorPrice)
-
-                return (
-                  <button
-                    key={`ask-${rank}-${level.price}`}
-                    type="button"
-                    onClick={() => onSelectPrice(level.price)}
-                    title={`Chọn giá Bán ${rank}: ${fmtPrice(level.price)} ₫`}
-                    className={`group relative grid h-[33px] w-full grid-cols-[88px_1fr_58px] items-center overflow-hidden px-3 text-left font-mono text-[12.5px] tabular-nums transition-colors whitespace-nowrap ${
-                      isSelected
-                        ? "bg-[var(--color-loss-soft)]/50 ring-1 ring-inset ring-[var(--color-loss)]/50"
-                        : "hover:bg-[var(--color-surface-2)]/75"
-                    }`}
-                  >
-                    {/* Thanh độ sâu thanh khoản neo từ trục Spread trung tâm tỏa sang phải */}
-                    <span
-                      className="pointer-events-none absolute inset-y-0.5 inset-x-0 bg-[var(--color-loss)]/14 origin-left transition-transform duration-[140ms] ease-[var(--ease-out-expo)]"
-                      style={{ transform: `scaleX(${depthPct / 100})` }}
-                    />
-                    <span className={`relative ${rank === 1 ? "font-bold" : "font-semibold"} ${tone}`}>
-                      {fmtPrice(level.price)}
-                    </span>
-                    <span
-                      className={`relative text-right ${
-                        rank === 1 ? "font-medium text-[var(--color-ink)]" : "text-[var(--color-ink-2)]"
-                      }`}
-                    >
-                      {formatBookVolume(level.volume)}
-                    </span>
-                    <span
-                      className={`relative text-right text-[11px] ${
-                        rank === 1
-                          ? "font-semibold text-[var(--color-ink)]"
-                          : "text-[var(--color-muted)] group-hover:text-[var(--color-ink-2)]"
-                      }`}
-                    >
-                      Bán {rank}
-                    </span>
-                  </button>
-                )
-              })}
-            </div>
-          </div>
-        </div>
-
-        {/* Thanh tổng kết tỷ trọng Dư Mua / Dư Bán */}
-        <div className="flex items-center justify-between gap-3 border-t border-[var(--color-line)] bg-[var(--color-surface-2)]/55 px-3 py-1.5 font-mono text-[11px] tabular-nums whitespace-nowrap">
-          {hasRealDepth ? (
-            <>
-              <span className="font-medium text-[var(--color-gain)]">
-                Tổng mua: <strong>{formatBookVolume(totalBidVol)}</strong> ({bidPct}%)
-              </span>
-              <div className="hidden sm:block h-1.5 flex-1 max-w-[200px] overflow-hidden rounded-full bg-[var(--color-loss)]">
-                <div
-                  className="h-full w-full bg-[var(--color-gain)] origin-left transition-transform duration-[160ms] ease-[var(--ease-out-expo)]"
-                  style={{ transform: `scaleX(${bidPct / 100})` }}
-                />
-              </div>
-              <span className="font-medium text-[var(--color-loss)]">
-                ({askPct}%) <strong>{formatBookVolume(totalAskVol)}</strong> :Tổng bán
-              </span>
-            </>
-          ) : (
-            <>
-              <span className="text-[var(--color-muted)]">Tổng mua: —</span>
-              <span className="truncate font-sans text-[11px] text-[var(--color-muted)]">
-                Chờ dữ liệu chào Mua / Bán từ phiên giao dịch HOSE (09:00–15:00)
-              </span>
-              <span className="text-[var(--color-muted)]">Tổng bán: —</span>
-            </>
+              className="inline-flex items-center gap-1 text-[var(--color-gain)]"
+              title={`Cập nhật trực tiếp ${liveTime}`}
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--color-gain)] pulse-subtle" />
+            </span>
           )}
+          <button
+            type="button"
+            onClick={() => setCollapsed((v) => !v)}
+            aria-label={collapsed ? "Mở bảng chào giá" : "Thu gọn bảng chào giá"}
+            title={collapsed ? "Mở bảng chào giá" : "Thu gọn bảng chào giá"}
+            className="h-5 w-5 -mr-1 inline-flex items-center justify-center rounded-[4px] text-[var(--color-muted)] hover:bg-[var(--color-soft)] hover:text-[var(--color-ink)] transition-colors"
+          >
+            {collapsed ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
+          </button>
         </div>
       </div>
-    </div>
+
+      {!collapsed && hasRealDepth && (
+        <>
+          {/* 2px Full-Width Bid/Ask Pressure Hairline */}
+          <div
+            className="h-[2px] w-full overflow-hidden bg-[var(--color-loss)]/70"
+            title={`Lực 3 bước giá: Mua ${bidPct}% · Bán ${askPct}%`}
+          >
+            <div
+              className="h-full w-full bg-[var(--color-gain)] origin-left transition-transform duration-150"
+              style={{ transform: `scaleX(${bidPct / 100})` }}
+            />
+          </div>
+
+          {/* Symmetric T-Board Grid */}
+          <div className="grid grid-cols-2 divide-x divide-[var(--color-line)]">
+            {/* LEFT: BID */}
+            <div>
+              <div className="grid grid-cols-[1fr_68px] items-center border-b border-[var(--color-line)]/80 bg-[var(--color-paper)]/45 px-3.5 h-[22px] font-mono text-[9.5px] uppercase tracking-[0.06em] text-[var(--color-muted)]">
+                <span>KL mua</span>
+                <span className="text-right font-semibold text-[var(--color-gain)]">Giá mua</span>
+              </div>
+              <div className="divide-y divide-[var(--color-line)]/45">
+                {[0, 1, 2].map((idx) => {
+                  const level = bids[idx]
+                  const rank = idx + 1
+                  if (!level) {
+                    return (
+                      <div
+                        key={`bid-empty-${rank}`}
+                        className="grid h-[25px] grid-cols-[1fr_68px] items-center px-3.5 font-mono text-[11px] tabular-nums text-[var(--color-muted)]"
+                      >
+                        <span className="text-[10px]">Mua {rank}</span>
+                        <span className="text-right">—</span>
+                      </div>
+                    )
+                  }
+                  const depthPct = Math.max(6, Math.round((level.volume / maxLevelVol) * 100))
+                  const isSelected = selectedOrderPrice === level.price
+                  const tone = hosePriceTone(level.price, refPrice, ceilingPrice, floorPrice)
+
+                  return (
+                    <button
+                      key={`bid-${rank}-${level.price}`}
+                      type="button"
+                      onClick={() => onSelectPrice(level.price)}
+                      title={`Điền giá Mua ${rank}: ${fmtPrice(level.price)} ₫`}
+                      className={`group relative grid h-[25px] w-full grid-cols-[1fr_68px] items-center overflow-hidden px-3.5 text-left font-mono text-[11.5px] tabular-nums transition-colors ${
+                        isSelected
+                          ? "bg-[var(--color-gain-soft)]/55 ring-1 ring-inset ring-[var(--color-gain)]/40"
+                          : "hover:bg-[var(--color-soft)]/60"
+                      }`}
+                    >
+                      <span
+                        className="pointer-events-none absolute inset-y-0.5 inset-x-0 bg-[var(--color-gain)]/10 origin-right transition-transform duration-[140ms] ease-[var(--ease-out-expo)]"
+                        style={{ transform: `scaleX(${depthPct / 100})` }}
+                      />
+                      <span
+                        className={`relative truncate ${
+                          rank === 1 ? "font-medium text-[var(--color-ink)]" : "text-[var(--color-ink-2)]"
+                        }`}
+                      >
+                        {formatBookVolume(level.volume)}
+                      </span>
+                      <span
+                        className={`relative text-right ${rank === 1 ? "font-bold" : "font-semibold"} ${tone}`}
+                      >
+                        {fmtPrice(level.price)}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+
+            {/* RIGHT: ASK */}
+            <div>
+              <div className="grid grid-cols-[68px_1fr] items-center border-b border-[var(--color-line)]/80 bg-[var(--color-paper)]/45 px-3.5 h-[22px] font-mono text-[9.5px] uppercase tracking-[0.06em] text-[var(--color-muted)]">
+                <span className="font-semibold text-[var(--color-loss)]">Giá bán</span>
+                <span className="text-right">KL bán</span>
+              </div>
+              <div className="divide-y divide-[var(--color-line)]/45">
+                {[0, 1, 2].map((idx) => {
+                  const level = asks[idx]
+                  const rank = idx + 1
+                  if (!level) {
+                    return (
+                      <div
+                        key={`ask-empty-${rank}`}
+                        className="grid h-[25px] grid-cols-[68px_1fr] items-center px-3.5 font-mono text-[11px] tabular-nums text-[var(--color-muted)]"
+                      >
+                        <span>—</span>
+                        <span className="text-right text-[10px]">Bán {rank}</span>
+                      </div>
+                    )
+                  }
+                  const depthPct = Math.max(6, Math.round((level.volume / maxLevelVol) * 100))
+                  const isSelected = selectedOrderPrice === level.price
+                  const tone = hosePriceTone(level.price, refPrice, ceilingPrice, floorPrice)
+
+                  return (
+                    <button
+                      key={`ask-${rank}-${level.price}`}
+                      type="button"
+                      onClick={() => onSelectPrice(level.price)}
+                      title={`Điền giá Bán ${rank}: ${fmtPrice(level.price)} ₫`}
+                      className={`group relative grid h-[25px] w-full grid-cols-[68px_1fr] items-center overflow-hidden px-3.5 text-left font-mono text-[11.5px] tabular-nums transition-colors ${
+                        isSelected
+                          ? "bg-[var(--color-loss-soft)]/55 ring-1 ring-inset ring-[var(--color-loss)]/40"
+                          : "hover:bg-[var(--color-soft)]/60"
+                      }`}
+                    >
+                      <span
+                        className="pointer-events-none absolute inset-y-0.5 inset-x-0 bg-[var(--color-loss)]/10 origin-left transition-transform duration-[140ms] ease-[var(--ease-out-expo)]"
+                        style={{ transform: `scaleX(${depthPct / 100})` }}
+                      />
+                      <span className={`relative ${rank === 1 ? "font-bold" : "font-semibold"} ${tone}`}>
+                        {fmtPrice(level.price)}
+                      </span>
+                      <span
+                        className={`relative text-right truncate ${
+                          rank === 1 ? "font-medium text-[var(--color-ink)]" : "text-[var(--color-ink-2)]"
+                        }`}
+                      >
+                        {formatBookVolume(level.volume)}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          </div>
+        </>
+      )}
+
+      {!collapsed && !hasRealDepth && (
+        <div className="px-3 py-2 text-center text-[11px] text-[var(--color-muted)] bg-[var(--color-paper)]/45">
+          Chờ dữ liệu chào giá phiên HOSE (09:00–14:45)
+        </div>
+      )}
+    </section>
   )
 }
 
 /* ============================================================================
- * MAIN PAGE: GIAO DỊCH CỔ PHIẾU (/trade) — 100% LIVE STREAMING & CHUẨN HOSE
+ * MAIN WORKSPACE: FRAMELESS EDGE-TO-EDGE PRECISION TRADING TERMINAL (/trade)
  * ============================================================================ */
 export default function TradePage() {
   const [baseSnapshot, setBaseSnapshot] = useState<PortfolioSnapshot | null>(null)
@@ -623,7 +574,7 @@ export default function TradePage() {
       const snap = (await portfolioApi.snapshot()) as PortfolioSnapshot
       setBaseSnapshot(snap)
     } catch {
-      // keep previous snapshot
+      // preserve previous snapshot
     }
   }, [])
 
@@ -643,6 +594,10 @@ export default function TradePage() {
     }
     return "HPG"
   })
+  const [symDropdownOpen, setSymDropdownOpen] = useState(false)
+  const [symQuery, setSymQuery] = useState("")
+  const symDropdownRef = useRef<HTMLDivElement>(null)
+
   const [seedUniverse, setSeedUniverse] = useState<ApiMarketStock[]>([])
   const [stockLoadError, setStockLoadError] = useState<string | null>(null)
   const [seedRetry, setSeedRetry] = useState(0)
@@ -661,19 +616,16 @@ export default function TradePage() {
     stale: true,
   })
   const [liveForeignBillion, setLiveForeignBillion] = useState<number | null>(null)
-  const [socketConnected, setSocketConnected] = useState<boolean>(() =>
-    typeof window !== "undefined" ? getSocket().connected : false
-  )
 
   // Order Ticket state
-  const [side, setSide] = useState<"BUY" | "SELL">(() => {
+  const [side, setSide] = useState<TradeSide>(() => {
     if (typeof window !== "undefined") {
       const s = new URLSearchParams(window.location.search).get("side")?.trim().toUpperCase()
       if (s === "BUY" || s === "SELL") return s
     }
     return "BUY"
   })
-  const [orderType, setOrderType] = useState<"LO" | "MP" | "ATO" | "ATC">("LO")
+  const [orderType, setOrderType] = useState<HoseOrderType>("LO")
   const [qtyInput, setQtyInput] = useState("100")
   const [priceInput, setPriceInput] = useState(() => {
     if (typeof window !== "undefined") {
@@ -692,6 +644,7 @@ export default function TradePage() {
   })
   const [submitting, setSubmitting] = useState(false)
   const [actionOrderId, setActionOrderId] = useState<string | null>(null)
+  const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null)
   const [amendingOrder, setAmendingOrder] = useState<TradeOrderRecord | null>(null)
   const [amendPriceInput, setAmendPriceInput] = useState("")
   const [amendQtyInput, setAmendQtyInput] = useState("")
@@ -701,12 +654,41 @@ export default function TradePage() {
     orderId?: string
   } | null>(null)
 
-  // Order History state
+  // Primary Left Workspace View ("chart" | "orders") — zero chart/blotter vertical squishing
+  const [workspaceView, setWorkspaceView] = useState<"chart" | "orders">("chart")
   const [ledgerFilter, setLedgerFilter] = useState<"ALL" | "OPEN" | "SYMBOL" | "BUY" | "SELL">("ALL")
   const [ledgerSearch, setLedgerSearch] = useState("")
+  const [visibleOrderLimit, setVisibleOrderLimit] = useState(LEDGER_PAGE_STEP)
   const [selectedOrderReceipt, setSelectedOrderReceipt] = useState<TradeOrderRecord | null>(null)
 
-  // Live market-wide snapshot via WebSocket
+  const sessionState = computeTradingSession()
+
+  // Close symbol dropdown on outside click (attached only while open)
+  useEffect(() => {
+    if (!symDropdownOpen) return
+    function onOutside(e: MouseEvent) {
+      if (symDropdownRef.current && !symDropdownRef.current.contains(e.target as Node)) {
+        setSymDropdownOpen(false)
+      }
+    }
+    document.addEventListener("mousedown", onOutside)
+    return () => document.removeEventListener("mousedown", onOutside)
+  }, [symDropdownOpen])
+
+  // Dismiss modals/popovers on Escape
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key !== "Escape") return
+      if (amendingOrder) setAmendingOrder(null)
+      else if (selectedOrderReceipt) setSelectedOrderReceipt(null)
+      else if (symDropdownOpen) setSymDropdownOpen(false)
+      else if (confirmCancelId) setConfirmCancelId(null)
+    }
+    window.addEventListener("keydown", onKeyDown)
+    return () => window.removeEventListener("keydown", onKeyDown)
+  }, [amendingOrder, selectedOrderReceipt, symDropdownOpen, confirmCancelId])
+
+  // Live market-wide snapshot
   const { snapshot: liveMarketSnapshot } = useRealtimeMarket(undefined, { tape: false, heatmap: false })
 
   useEffect(() => {
@@ -733,11 +715,12 @@ export default function TradePage() {
     return seedUniverse
   }, [liveMarketSnapshot?.stocks, seedUniverse])
 
-
-  const selectSymbol = (nextSym: string, nextSide?: "BUY" | "SELL", prefillQty?: number) => {
+  const selectSymbol = useCallback((nextSym: string, nextSide?: TradeSide, prefillQty?: number) => {
     const clean = nextSym.trim().toUpperCase()
     if (!clean) return
     setSymbol(clean)
+    setSymDropdownOpen(false)
+    setSymQuery("")
     setInitialStock(undefined)
     setCandleBundle({ symbol: clean, items: [] })
     setPriceInput("")
@@ -754,7 +737,7 @@ export default function TradePage() {
       url.searchParams.set("symbol", clean)
       window.history.replaceState({}, "", url.toString())
     }
-  }
+  }, [])
 
   const syncOrderbookSnapshot = useCallback((sym: string) => {
     const targetSym = sym.trim().toUpperCase()
@@ -790,7 +773,7 @@ export default function TradePage() {
       )
   }, [])
 
-  // Initial seed per symbol (REST seed, then WebSocket takes over 100% live)
+  // Initial seed per symbol
   useEffect(() => {
     let active = true
     const targetSym = symbol.trim().toUpperCase()
@@ -850,13 +833,8 @@ export default function TradePage() {
     const releaseOhlc = retainOhlc(sym, "1D")
 
     const onConnect = () => {
-      setSocketConnected(true)
       syncOrderbookSnapshot(sym)
       void reloadPortfolio()
-    }
-
-    const onDisconnect = () => {
-      setSocketConnected(false)
     }
 
     const onOhlcTick = (data: LiveOhlcTick) => {
@@ -894,7 +872,7 @@ export default function TradePage() {
             ...last,
             open: toVndPrice(data.open, prevOpen),
             high: Math.max(toVndPrice(data.high, prevHigh), close, prevHigh),
-            low: Math.min(toVndPrice(data.low, prevLow), close, prevLow),
+            low: Math.min(data.low ? toVndPrice(data.low, prevLow) : prevLow, close, prevLow),
             close,
             volume: Math.max(Number(data.volume ?? 0), Number(last.volume ?? 0)),
           }
@@ -936,7 +914,6 @@ export default function TradePage() {
     }
 
     socket.on("connect", onConnect)
-    socket.on("disconnect", onDisconnect)
     socket.on(`stock:ohlc:${sym}`, onOhlcTick)
     socket.on(`stock:ohlcClosed:${sym}`, onOhlcTick)
     socket.on(`stock:foreign:${sym}`, onForeignTick)
@@ -945,7 +922,6 @@ export default function TradePage() {
     return () => {
       releaseOhlc()
       socket.off("connect", onConnect)
-      socket.off("disconnect", onDisconnect)
       socket.off(`stock:ohlc:${sym}`, onOhlcTick)
       socket.off(`stock:ohlcClosed:${sym}`, onOhlcTick)
       socket.off(`stock:foreign:${sym}`, onForeignTick)
@@ -979,13 +955,14 @@ export default function TradePage() {
       toVndPrice(base.ceiling, 0),
       toVndPrice(base.floor, 0)
     )
-    const snapName = String(snapshotMatch?.name ?? "").trim()
     const cleanName =
-      base.name && !base.name.startsWith("Cổ phiếu ") && base.name.toUpperCase() !== symbol
-        ? base.name
-        : snapName && snapName.toUpperCase() !== symbol
-          ? snapName
-          : `Cổ phiếu ${symbol}`
+      resolveStockDisplayName(symbol, base.name) ||
+      resolveStockDisplayName(symbol, snapshotMatch?.name)
+    const snapSector = (snapshotMatch as { sector?: string } | undefined)?.sector
+    const themeCode = classifyVnTheme(symbol, base.sector || snapSector)
+    const sectorShort = formatShortSectorName(themeCode)
+    const sectorColor = getSectorColor(themeCode)
+
     const foreignFlow =
       liveForeignBillion != null
         ? liveForeignBillion
@@ -995,13 +972,14 @@ export default function TradePage() {
     const rawVolStr = String(base.volume ?? "").trim()
     const parsedVolNum = /^\d+(\.\d+)?$/.test(rawVolStr) ? Number(rawVolStr) : NaN
     const snapVolNum = Number(snapshotMatch?.volume ?? 0)
-    const displayVolume = Number.isFinite(parsedVolNum) && parsedVolNum > 0
-      ? formatCompactVol(parsedVolNum)
-      : rawVolStr && rawVolStr !== "—" && rawVolStr !== "0"
-        ? rawVolStr
-        : snapVolNum > 0
-          ? formatCompactVol(snapVolNum)
-          : "—"
+    const displayVolume =
+      Number.isFinite(parsedVolNum) && parsedVolNum > 0
+        ? formatCompactVol(parsedVolNum)
+        : rawVolStr && rawVolStr !== "—" && rawVolStr !== "0"
+          ? rawVolStr
+          : snapVolNum > 0
+            ? formatCompactVol(snapVolNum)
+            : "—"
 
     const priceDiff = rawRef > 0 && price > 0 ? price - rawRef : 0
     const changePct =
@@ -1020,6 +998,8 @@ export default function TradePage() {
       changePct,
       volume: displayVolume,
       name: cleanName,
+      sectorShort,
+      sectorColor,
       foreignFlow,
       priceDiff,
     }
@@ -1045,7 +1025,6 @@ export default function TradePage() {
       })
       .filter((c) => c.close > 0)
 
-    // Merge live matched price into the latest session candle so chart updates tick-by-tick
     if (isLive && stock.symbol === symbol && stock.price > 0 && valid.length > 0) {
       const todayKey = toVnDateKey(new Date())
       const lastIdx = valid.length - 1
@@ -1072,7 +1051,6 @@ export default function TradePage() {
 
   const latestCandle = candles.length > 0 ? candles[candles.length - 1] : null
 
-  // Real-time Orderbook state: strictly exchange-sourced (wsOrderbook + REST seed scoped per symbol)
   const resolvedOrderbook = useMemo<OrderbookState>(() => {
     const cleanSym = symbol.trim().toUpperCase()
     const matchedApi =
@@ -1111,14 +1089,14 @@ export default function TradePage() {
   const bestBidPrice = activeBids[0]?.price ?? 0
   const bestAskPrice = activeAsks[0]?.price ?? 0
 
-  const fillPriceInput = (newPrice: number) => {
+  const fillPriceInput = useCallback((newPrice: number) => {
     if (!Number.isFinite(newPrice) || newPrice <= 0) return
     setOrderType("LO")
     setPriceInput(String(Math.round(newPrice)))
     setShowDraftOrderOnChart(true)
     setPriceInputFlash(true)
     window.setTimeout(() => setPriceInputFlash(false), 360)
-  }
+  }, [])
 
   const positions: PortfolioPosition[] = useMemo(
     () => portfolioData?.positions ?? [],
@@ -1133,7 +1111,7 @@ export default function TradePage() {
       const filledQty =
         o.filledQuantity != null
           ? Number(o.filledQuantity)
-          : status === "FILLED"
+          : status === "FILLED" || status === "EXECUTED" || status === "FILLED_REPLAY"
             ? qty
             : 0
       const remQty =
@@ -1182,15 +1160,66 @@ export default function TradePage() {
     [positions, symbol]
   )
 
-  const quickSymbols = useMemo(() => {
-    const held = positions.map((p) => p.symbol.toUpperCase())
-    const merged = Array.from(new Set([symbol, ...held, ...DEFAULT_SYMBOLS]))
-    return merged.slice(0, 6)
-  }, [positions, symbol])
+  const searchableUniverse = useMemo(() => {
+    const q = symQuery.trim().toUpperCase()
+    const qLow = symQuery.trim().toLowerCase()
+    const bySym = new Map<
+      string,
+      { symbol: string; name: string; price: number; changePct: number | null; held: boolean }
+    >()
+    for (const pos of positions) {
+      const s = pos.symbol.toUpperCase()
+      const posRawName =
+        (pos as { stockName?: string; name?: string }).stockName ??
+        (pos as { name?: string }).name
+      bySym.set(s, {
+        symbol: s,
+        name: resolveStockDisplayName(s, posRawName),
+        price: toVndPrice(pos.currentPrice ?? pos.avgPrice),
+        changePct: null,
+        held: true,
+      })
+    }
+    for (const item of marketUniverse) {
+      const s = String(item.symbol ?? "").trim().toUpperCase()
+      if (!s) continue
+      const existing = bySym.get(s)
+      bySym.set(s, {
+        symbol: s,
+        name: resolveStockDisplayName(s, item.name) || existing?.name || "",
+        price: toVndPrice(item.price, existing?.price ?? 0),
+        changePct:
+          item.change_pct != null && Number.isFinite(Number(item.change_pct))
+            ? Number(item.change_pct)
+            : existing?.changePct ?? null,
+        held: Boolean(existing?.held),
+      })
+    }
+    for (const defSym of DEFAULT_SYMBOLS) {
+      if (!bySym.has(defSym)) {
+        bySym.set(defSym, {
+          symbol: defSym,
+          name: resolveStockDisplayName(defSym),
+          price: 0,
+          changePct: null,
+          held: false,
+        })
+      }
+    }
+    const list = Array.from(bySym.values())
+    if (!q) return list.slice(0, 45)
+    const starts: typeof list = []
+    const contains: typeof list = []
+    for (const row of list) {
+      if (row.symbol.startsWith(q)) starts.push(row)
+      else if (row.symbol.includes(q) || row.name.toLowerCase().includes(qLow)) contains.push(row)
+    }
+    return [...starts, ...contains].slice(0, 45)
+  }, [symQuery, positions, marketUniverse])
 
-
-  const quantity = Number(qtyInput || 0)
-  const validLotQty = Number.isInteger(quantity) && quantity >= 100 && quantity % 100 === 0
+  // Lot & Order Math (Preserves preview math even when odd-lot validation triggers)
+  const lotEval = useMemo(() => evaluateLotInput(qtyInput), [qtyInput])
+  const { rawQuantity: quantity, previewQuantity, validLotQty, lotLabel } = lotEval
   const parsedLimitPrice = Number(priceInput || 0)
   const mpCounterPrice =
     side === "BUY"
@@ -1216,11 +1245,11 @@ export default function TradePage() {
         : parsedLimitPrice > 0
           ? parsedLimitPrice
           : stock.price
-  const priceStep = getTickStep(effectivePrice || stock.price || 20_000)
+  const priceStep = getHoseTickStepVnd(effectivePrice || stock.price || 20_000)
 
   const financials = useMemo(
-    () => computeOrderFinancials(side, effectivePrice, validLotQty ? quantity : 0),
-    [side, effectivePrice, validLotQty, quantity]
+    () => computeOrderFinancials(side, effectivePrice, previewQuantity),
+    [side, effectivePrice, previewQuantity]
   )
 
   const maxBuyableShares = useMemo(() => {
@@ -1234,6 +1263,7 @@ export default function TradePage() {
   const sellableShares = currentPosition?.sellableQuantity ?? heldShares
   const lockedSellShares = currentPosition?.lockedQuantity ?? 0
   const pendingT2Shares = currentPosition?.pendingT2Quantity ?? 0
+  const maxQuickBase = side === "BUY" ? maxBuyableShares : sellableShares
 
   const priceBandWarning = useMemo(() => {
     if (orderType !== "LO" || effectivePrice <= 0) return null
@@ -1243,7 +1273,7 @@ export default function TradePage() {
     if (stock.floor > 0 && effectivePrice < stock.floor) {
       return `Giá đặt thấp hơn sàn phiên (${fmtPrice(stock.floor)} ₫)`
     }
-    const reqStep = getTickStep(effectivePrice)
+    const reqStep = getHoseTickStepVnd(effectivePrice)
     if (effectivePrice % reqStep !== 0) {
       return `Giá đặt phải tuân theo bước giá HOSE (${fmtPrice(reqStep)} ₫)`
     }
@@ -1260,7 +1290,7 @@ export default function TradePage() {
       return heldShares === 0
         ? `Tài khoản hiện không nắm giữ ${symbol} để bán`
         : pendingT2Shares > 0
-          ? `Chưa đủ CP khả dụng (${fmtNumber(sellableShares)} CP khả dụng · ${fmtNumber(pendingT2Shares)} CP đang chờ về T+2${lockedSellShares > 0 ? ` · ${fmtNumber(lockedSellShares)} CP chờ bán` : ""})`
+          ? `Chưa đủ CP khả dụng (${fmtNumber(sellableShares)} CP khả dụng · ${fmtNumber(pendingT2Shares)} CP chờ về T+2${lockedSellShares > 0 ? ` · ${fmtNumber(lockedSellShares)} CP chờ bán` : ""})`
           : lockedSellShares > 0
             ? `Vượt số dư khả dụng (${fmtNumber(sellableShares)} CP khả dụng · ${fmtNumber(lockedSellShares)} CP đang chờ bán)`
             : `Số lượng bán vượt số dư khả dụng (${fmtNumber(sellableShares)} CP)`
@@ -1310,7 +1340,7 @@ export default function TradePage() {
           ? `Đã khớp 100% lệnh ${orderType} ${sideLabel} ${fmtNumber(quantity)} ${symbol} tại giá bình quân ${fmtPrice(avgPx)} ₫.`
           : createdStatus === "PARTIALLY_FILLED"
             ? `Khớp 1 phần (${fmtNumber(filledQty)}/${fmtNumber(quantity)} CP) tại ${fmtPrice(avgPx)} ₫ · Còn ${fmtNumber(remQty)} CP đang chờ khớp tại ${fmtPrice(limPx)} ₫.`
-            : `Lệnh ${orderType} ${sideLabel} ${fmtNumber(quantity)} ${symbol} (${orderType === "ATO" || orderType === "ATC" ? orderType : `${fmtPrice(limPx)} ₫`}) đã vào Sổ lệnh LIVE chờ đối ứng.`
+            : `Lệnh ${orderType} ${sideLabel} ${fmtNumber(quantity)} ${symbol} (${orderType === "ATO" || orderType === "ATC" ? orderType : `${fmtPrice(limPx)} ₫`}) đã vào Sổ lệnh chờ đối ứng.`
 
       setOrderNotice({
         tone: "gain",
@@ -1339,6 +1369,7 @@ export default function TradePage() {
   async function handleCancelOrder(ord: TradeOrderRecord) {
     if (!ord.id || actionOrderId) return
     setActionOrderId(ord.id)
+    setConfirmCancelId(null)
     try {
       await portfolioApi.cancelOrder(ord.id)
       syncOrderbookSnapshot(ord.symbol)
@@ -1348,7 +1379,7 @@ export default function TradePage() {
       }
       setOrderNotice({
         tone: "gain",
-        text: `Đã hủy phần chờ khớp (${fmtNumber(ord.remainingQuantity ?? ord.quantity)} CP) của lệnh ${ord.side === "BUY" ? "MUA" : "BÁN"} ${ord.symbol} — giải phóng ký quỹ tức thì.`,
+        text: `Đã hủy phần chờ khớp (${fmtNumber(ord.remainingQuantity ?? ord.quantity)} CP) của lệnh ${ord.side === "BUY" ? "MUA" : "BÁN"} ${ord.symbol}.`,
       })
     } catch (e: unknown) {
       const rawMsg =
@@ -1397,92 +1428,290 @@ export default function TradePage() {
     }
   }
 
-  const openOrdersTotalCount = useMemo(
-    () => orders.filter((o) => o.status === "PENDING" || o.status === "PARTIALLY_FILLED").length,
+  const openOrdersList = useMemo(
+    () => orders.filter((o) => resolveTradeOrderStatusMeta(o.status, o.filledQuantity).isOpen),
     [orders]
+  )
+  const openOrdersTotalCount = openOrdersList.length
+
+  const symbolOrdersCount = useMemo(
+    () => orders.filter((o) => o.symbol.toUpperCase() === symbol.toUpperCase()).length,
+    [orders, symbol]
   )
 
   const filteredOrders = useMemo(() => {
     return orders.filter((ord) => {
-      if (
-        ledgerFilter === "OPEN" &&
-        ord.status !== "PENDING" &&
-        ord.status !== "PARTIALLY_FILLED"
-      ) {
-        return false
-      }
+      const meta = resolveTradeOrderStatusMeta(ord.status, ord.filledQuantity)
+      if (ledgerFilter === "OPEN" && !meta.isOpen) return false
       if (ledgerFilter === "SYMBOL" && ord.symbol.toUpperCase() !== symbol.toUpperCase()) return false
       if (ledgerFilter === "BUY" && ord.side !== "BUY") return false
       if (ledgerFilter === "SELL" && ord.side !== "SELL") return false
       if (ledgerSearch.trim()) {
-        const q = ledgerSearch.trim().toUpperCase()
-        const matchSym = ord.symbol.toUpperCase().includes(q)
-        const matchSector = String(ord.sector ?? "").toUpperCase().includes(q)
-        if (!matchSym && !matchSector) return false
+        const q = ledgerSearch.trim().toLowerCase()
+        const matchSym = ord.symbol.toLowerCase().includes(q)
+        const secVi = formatShortSectorName(classifyVnTheme(ord.symbol, ord.sector)).toLowerCase()
+        if (!matchSym && !secVi.includes(q)) return false
       }
       return true
     })
   }, [orders, ledgerFilter, symbol, ledgerSearch])
 
+  const displayedOrders = useMemo(
+    () => filteredOrders.slice(0, visibleOrderLimit),
+    [filteredOrders, visibleOrderLimit]
+  )
+
   const lastTickTime = formatTimeVi(lastTickAt)
+  const isRealtimeActive = sessionState.isTradingSession && isLive
   const mainPriceTone = hosePriceTone(stock.price, stock.ref, stock.ceiling, stock.floor)
 
   return (
-    <Page
-      variant="compact"
-      title="Khớp lệnh"
-      meta={
-        <Pill tone={isLive ? "gain" : socketConnected ? "teal" : "neutral"}>
-          <span
-            className={`h-1.5 w-1.5 rounded-full ${
-              isLive
-                ? "bg-[var(--color-gain)] animate-pulse"
-                : socketConnected
-                  ? "bg-[var(--color-mineral)] animate-pulse"
-                  : "bg-[var(--color-muted)]"
-            }`}
-          />
-          {isLive
-            ? `Trực tiếp HOSE${lastTickTime ? ` · ${lastTickTime}` : ""}`
-            : socketConnected
-              ? "Tự động cập nhật · Ngoài phiên khớp lệnh"
-              : "Đang kết nối luồng trực tiếp…"}
-        </Pill>
-      }
-      actions={
-        <div className="flex items-center gap-1.5">
-          {quickSymbols.map((sym) => {
-            const isCurrent = sym === symbol
-            const isHeld = positions.some((p) => p.symbol.toUpperCase() === sym)
-            return (
-              <button
-                key={sym}
-                type="button"
-                onClick={() => selectSymbol(sym)}
-                className={`inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-sm)] border px-2.5 font-mono text-[12px] font-medium transition-colors whitespace-nowrap active:scale-[0.98] ${
-                  isCurrent
-                    ? "border-[var(--color-ink)] bg-[var(--color-ink)] text-[var(--color-paper)]"
-                    : "border-[var(--color-line)] bg-[var(--color-surface)] text-[var(--color-ink-2)] hover:border-[var(--color-ink)]"
-                }`}
-              >
-                {isHeld && (
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      isCurrent ? "bg-[var(--color-paper)]" : "bg-[var(--color-gain)]"
-                    }`}
+    <div className="relative w-full lg:h-[calc(100dvh-48px)] min-h-[calc(100dvh-48px)] bg-[var(--color-surface)] flex flex-col lg:overflow-hidden">
+      {/* ====================================================================
+       * 1. ZERO-CHROME 48PX PRECISION WORKSPACE BAR
+       *    Left: Borderless Symbol Trigger · Live Quote · HOSE Reference Bands
+       *    Right: Clean View Switcher (Biểu đồ | Sổ lệnh) + Live Session Dot
+       * ==================================================================== */}
+      <header className="h-12 shrink-0 border-b border-[var(--color-line)] bg-[var(--color-surface)] px-4 lg:px-5 flex items-center justify-between gap-4">
+        {/* Left Cluster */}
+        <div className="flex items-center gap-3 min-w-0">
+          {/* Borderless Searchable Symbol Trigger */}
+          <div ref={symDropdownRef} className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setSymDropdownOpen((v) => !v)}
+              aria-expanded={symDropdownOpen}
+              title="Đổi mã cổ phiếu"
+              className="inline-flex h-8 items-center gap-1.5 rounded-[6px] px-1.5 -ml-1.5 hover:bg-[var(--color-soft)] transition-colors"
+            >
+              <span className="font-mono text-[17px] font-bold tracking-tight text-[var(--color-ink)]">
+                {symbol}
+              </span>
+              <ChevronDown className="h-3.5 w-3.5 text-[var(--color-muted)]" />
+            </button>
+
+            {symDropdownOpen && (
+              <div className="absolute left-0 top-full z-50 mt-1.5 w-[320px] rounded-[8px] border border-[var(--color-line-strong)] bg-[var(--color-surface)] p-2 shadow-xl">
+                <div className="relative mb-1.5">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[var(--color-muted)]" />
+                  <input
+                    type="text"
+                    value={symQuery}
+                    onChange={(e) => setSymQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && symQuery.trim()) {
+                        e.preventDefault()
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                        const first = searchableUniverse[0]?.symbol ?? symQuery.trim().toUpperCase()
+                        selectSymbol(first)
+                      }
+                    }}
+                    placeholder="Tìm mã hoặc tên công ty HOSE…"
+                    className="h-8 w-full rounded-[6px] border border-[var(--color-line-strong)] bg-[var(--color-surface)] pl-8 pr-2.5 text-[12px] text-[var(--color-ink)] placeholder:text-[var(--color-muted)] focus:border-[var(--color-ink)] focus:outline-none"
+                    autoFocus
                   />
-                )}
-                {sym}
-              </button>
-            )
-          })}
+                </div>
+                <div className="max-h-[270px] overflow-y-auto divide-y divide-[var(--color-line)]/45">
+                  {searchableUniverse.map((row) => (
+                    <button
+                      key={row.symbol}
+                      type="button"
+                      onClick={() => selectSymbol(row.symbol)}
+                      className={`flex w-full items-center justify-between gap-2 rounded-[5px] px-2 py-1.5 text-left transition-colors ${
+                        row.symbol === symbol
+                          ? "bg-[var(--color-soft)] font-semibold"
+                          : "hover:bg-[var(--color-soft)]/65"
+                      }`}
+                    >
+                      <div className="min-w-0 flex items-center gap-2">
+                        {row.held && (
+                          <span
+                            className="h-1.5 w-1.5 rounded-full bg-[var(--color-gain)] shrink-0"
+                            title="Đang nắm giữ trong danh mục"
+                          />
+                        )}
+                        <span className="font-mono text-[12.5px] font-bold text-[var(--color-ink)] shrink-0">
+                          {row.symbol}
+                        </span>
+                        <span className="truncate text-[11px] text-[var(--color-muted)]">
+                          {row.name}
+                        </span>
+                      </div>
+                      {row.price > 0 && (
+                        <span
+                          className={`font-mono text-[11.5px] tabular-nums shrink-0 ${
+                            row.changePct != null ? toneText(row.changePct) : "text-[var(--color-ink-2)]"
+                          }`}
+                        >
+                          {fmtPrice(row.price)}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Company & Sector Identity */}
+          <div className="hidden xl:flex flex-col min-w-0 max-w-[190px]">
+            <span className="truncate text-[12px] font-medium text-[var(--color-ink)] leading-tight">
+              {stock.name || stock.sectorShort}
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-[10.5px] text-[var(--color-muted)] leading-tight">
+              <span
+                className="h-1.5 w-1.5 rounded-full shrink-0"
+                style={{ backgroundColor: stock.sectorColor }}
+              />
+              <span className="truncate">{stock.sectorShort}</span>
+              {currentPosition && (
+                <span className="font-mono font-semibold text-[var(--color-gain)] shrink-0">
+                  · Giữ {fmtNumber(currentPosition.quantity)}
+                </span>
+              )}
+            </span>
+          </div>
+
+          <span className="h-4 w-px bg-[var(--color-line)] shrink-0" />
+
+          {/* Live Matched Price & Delta */}
+          <div
+            key={tickSeq}
+            className={`flex items-baseline gap-2 rounded-[5px] px-1 py-0.5 font-mono tabular-nums whitespace-nowrap shrink-0 ${
+              flash === "gain" ? "tick-up" : flash === "loss" ? "tick-down" : ""
+            }`}
+          >
+            <span className={`text-[16px] font-bold leading-none ${mainPriceTone}`}>
+              {fmtPrice(stock.price)} <span className="text-[11px] font-normal">₫</span>
+            </span>
+            <span className={`text-[11.5px] font-medium ${mainPriceTone}`}>
+              {stock.priceDiff > 0 ? "+" : stock.priceDiff < 0 ? "−" : ""}
+              {fmtVND(Math.abs(stock.priceDiff))} ({fmtPercent(stock.changePct)})
+            </span>
+          </div>
+
+          <span className="hidden md:block h-4 w-px bg-[var(--color-line)] shrink-0" />
+
+          {/* Ascending HOSE Reference Bands (Clickable to prefill Limit Price) */}
+          <div className="hidden md:flex items-center gap-1 font-mono text-[11.5px] tabular-nums shrink-0">
+            <button
+              type="button"
+              onClick={() => fillPriceInput(stock.floor)}
+              title="Chạm để điền giá Sàn (−7%)"
+              className="inline-flex h-7 items-center gap-1 rounded-[5px] px-2 hover:bg-[var(--color-soft)] transition-colors whitespace-nowrap"
+            >
+              <span className="font-sans text-[10.5px] text-[var(--color-muted)]">Sàn</span>
+              <span className="font-semibold text-[var(--color-floor)]">{fmtPrice(stock.floor)}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => fillPriceInput(stock.ref ?? stock.price)}
+              title="Chạm để điền giá Tham chiếu"
+              className="inline-flex h-7 items-center gap-1 rounded-[5px] px-2 hover:bg-[var(--color-soft)] transition-colors whitespace-nowrap"
+            >
+              <span className="font-sans text-[10.5px] text-[var(--color-muted)]">TC</span>
+              <span className="font-semibold text-[var(--color-ref)]">
+                {fmtPrice(stock.ref ?? stock.price)}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => fillPriceInput(stock.ceiling)}
+              title="Chạm để điền giá Trần (+7%)"
+              className="inline-flex h-7 items-center gap-1 rounded-[5px] px-2 hover:bg-[var(--color-soft)] transition-colors whitespace-nowrap"
+            >
+              <span className="font-sans text-[10.5px] text-[var(--color-muted)]">Trần</span>
+              <span className="font-semibold text-[var(--color-ceiling)]">{fmtPrice(stock.ceiling)}</span>
+            </button>
+          </div>
         </div>
-      }
-    >
+
+        {/* Right Cluster: Optional Ultrawide Stats + Primary Workspace View Switcher */}
+        <div className="flex items-center gap-4 h-full shrink-0">
+          <div className="hidden 2xl:flex items-center gap-3 font-mono text-[11px] tabular-nums text-[var(--color-muted)] whitespace-nowrap">
+            <span>
+              <span className="font-sans mr-1">KL</span>
+              <strong className="font-semibold text-[var(--color-ink-2)]">{stock.volume}</strong>
+            </span>
+            <span className="text-[var(--color-line)]">·</span>
+            <span>
+              <span className="font-sans mr-1">Biên</span>
+              <span className="text-[var(--color-ink-2)]">
+                {latestCandle ? `${fmtPrice(latestCandle.low)}–${fmtPrice(latestCandle.high)}` : "—"}
+              </span>
+            </span>
+            {stock.foreignFlow != null && (
+              <>
+                <span className="text-[var(--color-line)]">·</span>
+                <span>
+                  <span className="font-sans mr-1">NN</span>
+                  <strong className={`font-semibold ${toneText(stock.foreignFlow)}`}>
+                    {`${stock.foreignFlow >= 0 ? "+" : ""}${stock.foreignFlow.toFixed(1).replace(".", ",")} tỷ`}
+                  </strong>
+                </span>
+              </>
+            )}
+          </div>
+
+          {(isRealtimeActive || sessionState.isTradingSession) && (
+            <div className="hidden sm:inline-flex items-center gap-1.5 font-mono text-[11px] tabular-nums text-[var(--color-muted)] whitespace-nowrap">
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  isRealtimeActive
+                    ? "bg-[var(--color-gain)] pulse-subtle"
+                    : "bg-[var(--color-mineral)]"
+                }`}
+              />
+              <span>
+                {isRealtimeActive
+                  ? `Trực tiếp${lastTickTime ? ` · ${lastTickTime}` : ""}`
+                  : "Phiên HOSE"}
+              </span>
+            </div>
+          )}
+
+          {/* Clean Editorial Underline View Switcher (Biểu đồ | Sổ lệnh) */}
+          <nav aria-label="Chế độ không gian giao dịch" className="flex items-center gap-5 h-full">
+            <button
+              type="button"
+              onClick={() => setWorkspaceView("chart")}
+              className={`relative h-full inline-flex items-center text-[12.5px] whitespace-nowrap transition-colors ${
+                workspaceView === "chart"
+                  ? "font-semibold text-[var(--color-ink)] after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-[var(--color-ink)]"
+                  : "font-medium text-[var(--color-muted)] hover:text-[var(--color-ink)]"
+              }`}
+            >
+              Biểu đồ
+            </button>
+            <button
+              type="button"
+              onClick={() => setWorkspaceView("orders")}
+              className={`relative h-full inline-flex items-center gap-1.5 text-[12.5px] whitespace-nowrap transition-colors ${
+                workspaceView === "orders"
+                  ? "font-semibold text-[var(--color-ink)] after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-[var(--color-ink)]"
+                  : "font-medium text-[var(--color-muted)] hover:text-[var(--color-ink)]"
+              }`}
+            >
+              <span>Sổ lệnh</span>
+              {openOrdersTotalCount > 0 ? (
+                <span className="inline-flex items-center gap-1 font-mono text-[10.5px] font-semibold text-[var(--color-gain)]">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--color-gain)]" />
+                  {openOrdersTotalCount}
+                </span>
+              ) : (
+                <span className="font-mono text-[11px] text-[var(--color-muted)]">
+                  {orders.length}
+                </span>
+              )}
+            </button>
+          </nav>
+        </div>
+      </header>
+
       {stockLoadError && (
         <div
           role="alert"
-          className="flex items-center justify-between gap-3 rounded-[var(--radius-sm)] border border-[var(--color-loss)]/30 bg-[var(--color-loss-soft)] px-3.5 py-2 text-[12.5px] text-[var(--color-loss)]"
+          className="flex items-center justify-between gap-3 border-b border-[var(--color-loss)]/30 bg-[var(--color-loss-soft)] px-5 py-1.5 text-[12px] text-[var(--color-loss)] shrink-0"
         >
           <span>{stockLoadError}</span>
           <button
@@ -1496,170 +1725,424 @@ export default function TradePage() {
       )}
 
       {/* ====================================================================
-       * 2. THANH THÔNG TIN MÃ CỔ PHIẾU TRỰC TIẾP (CÂN ĐỐI TOÀN CHIỀU NGANG)
+       * 2. ZERO-CHROME EDGE-TO-EDGE SPLIT TERMINAL BODY
+       *    Left: 100% Full-Height Chart OR Full-Height Editorial Sổ lệnh
+       *    Right (336px–356px): Calm 3-Level Book + Single-CTA Order Ticket
        * ==================================================================== */}
-      <Panel className="!px-5 !py-3.5">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between lg:divide-x lg:divide-[var(--color-line)]">
-          {/* Cột 1: Định danh & Giá khớp trực tiếp (có hiệu ứng nháy tick realtime) */}
-          <div className="flex items-center justify-between sm:justify-start gap-6 lg:pr-6 shrink-0">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="font-display text-[24px] font-bold tracking-tight text-[var(--color-ink)] leading-none">
-                  {stock.symbol}
-                </span>
-                <span className="rounded bg-[var(--color-surface-2)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--color-muted)]">
-                  HOSE
-                </span>
-                {currentPosition && (
-                  <span className="rounded bg-[var(--color-gain-soft)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--color-gain)] whitespace-nowrap">
-                    Đang giữ {fmtNumber(currentPosition.quantity)} CP
-                    {pendingT2Shares > 0 ? ` (${fmtNumber(pendingT2Shares)} chờ T+2)` : ""}
-                  </span>
-                )}
+      <div className="flex-1 min-h-0 overflow-hidden grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_336px] 2xl:grid-cols-[minmax(0,1fr)_356px] lg:grid-rows-[minmax(0,1fr)] divide-y lg:divide-y-0 lg:divide-x divide-[var(--color-line)]">
+        {/* LEFT PANE: FULL-HEIGHT CHART OR FULL-HEIGHT EDITORIAL ORDER BLOTTER */}
+        <div className="flex flex-col min-h-0 min-w-0 overflow-hidden bg-[var(--color-surface)]">
+          {workspaceView === "chart" ? (
+            <>
+              <div className="flex-1 min-h-[380px] lg:min-h-0 flex flex-col min-w-0">
+                <TradingViewChart
+                  symbol={symbol}
+                  seedCandles={candles}
+                  frameless
+                  fillHeight
+                  hideSymbolSearch
+                  hideLegendSymbol
+                  hideQuickTrade
+                  defaultCollapseStudies
+                  minimalChrome
+                  trading={{
+                    symbol,
+                    stockName: stock.name,
+                    exchange: "HOSE",
+                    currentPrice: stock.price,
+                    refPrice: stock.ref ?? stock.price,
+                    ceilingPrice: stock.ceiling,
+                    floorPrice: stock.floor,
+                    isLive: isRealtimeActive,
+                    orderSide: side,
+                    orderType,
+                    orderPrice: effectivePrice,
+                    orderQuantity: validLotQty ? quantity : previewQuantity || 100,
+                    hasDraftOrder: showDraftOrderOnChart && orderType === "LO" && parsedLimitPrice > 0,
+                    bestBidPrice,
+                    bestAskPrice,
+                    positionAvgPrice: currentPosition ? toVndPrice(currentPosition.avgPrice) : null,
+                    positionQuantity: currentPosition?.quantity ?? null,
+                    openOrders: orders
+                      .filter(
+                        (o) =>
+                          o.symbol.toUpperCase() === symbol.toUpperCase() &&
+                          resolveTradeOrderStatusMeta(o.status, o.filledQuantity).isOpen
+                      )
+                      .map((o) => ({
+                        id: o.id,
+                        side: o.side,
+                        orderType: o.orderType,
+                        price: o.limitPrice && o.limitPrice > 0 ? o.limitPrice : o.price,
+                        quantity:
+                          o.remainingQuantity && o.remainingQuantity > 0
+                            ? o.remainingQuantity
+                            : o.quantity,
+                        status: o.status,
+                      })),
+                    onPickPriceFromChart: (picked) => fillPriceInput(picked),
+                    onClearOrderPrice: () => setShowDraftOrderOnChart(false),
+                    onChangeOrderSide: (newSide) => setSide(newSide),
+                    onSymbolChange: (newSym) => selectSymbol(newSym),
+                  }}
+                />
               </div>
-              <p className="mt-1 max-w-[220px] truncate text-[12px] text-[var(--color-muted)]">
-                {stock.name}
-              </p>
-            </div>
 
-            <div
-              key={tickSeq}
-              className={`rounded-[var(--radius-sm)] px-2.5 py-1 font-mono tabular-nums text-right sm:text-left whitespace-nowrap ${
-                flash === "gain" ? "tick-up" : flash === "loss" ? "tick-down" : ""
-              }`}
+              {/* Quiet Live Open-Orders Strip (Only renders when user actually has pending orders) */}
+              {openOrdersTotalCount > 0 && (
+                <div className="h-8.5 px-4 border-t border-[var(--color-line)] bg-[var(--color-paper)]/65 flex items-center justify-between gap-3 text-[11.5px] shrink-0">
+                  <div className="flex items-center gap-2 min-w-0 truncate">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--color-gain)] shrink-0" />
+                    <span className="font-medium text-[var(--color-ink)] shrink-0">
+                      {openOrdersTotalCount} lệnh đang chờ khớp
+                    </span>
+                    {openOrdersList[0] && (
+                      <span className="font-mono text-[11px] text-[var(--color-muted)] truncate">
+                        · {openOrdersList[0].symbol}{" "}
+                        {openOrdersList[0].side === "BUY" ? "Mua" : "Bán"}{" "}
+                        {formatCompactOrderTypeCode(openOrdersList[0].orderType)}{" "}
+                        {fmtNumber(openOrdersList[0].remainingQuantity ?? openOrdersList[0].quantity)} @{" "}
+                        {fmtPrice(openOrdersList[0].limitPrice || openOrdersList[0].price)} ₫
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLedgerFilter("OPEN")
+                      setWorkspaceView("orders")
+                    }}
+                    className="font-medium text-[var(--color-ink)] hover:text-[var(--color-mineral)] whitespace-nowrap shrink-0 transition-colors"
+                  >
+                    Quản lý →
+                  </button>
+                </div>
+              )}
+            </>
+          ) : (
+            /* FULL-HEIGHT EDITORIAL SỔ LỆNH VIEW */
+            <section
+              aria-label="Sổ lệnh và lịch sử giao dịch"
+              className="flex-1 min-h-0 flex flex-col bg-[var(--color-surface)]"
             >
-              <div className={`text-[23px] font-bold leading-none ${mainPriceTone}`}>
-                {fmtPrice(stock.price)} <span className="text-[13px] font-normal">₫</span>
-              </div>
-              <div className={`mt-1 text-[12px] font-medium ${mainPriceTone}`}>
-                {stock.priceDiff > 0 ? "▲ " : stock.priceDiff < 0 ? "▼ " : ""}
-                {fmtVND(Math.abs(stock.priceDiff))} ({fmtPercent(stock.changePct)})
-              </div>
-            </div>
-          </div>
+              {/* 44px Filter Bar */}
+              <div className="h-11 px-5 border-b border-[var(--color-line)] flex items-center justify-between gap-4 shrink-0">
+                <nav aria-label="Bộ lọc sổ lệnh" className="flex items-center gap-5 h-full overflow-x-auto no-scrollbar">
+                  {(
+                    [
+                      { id: "ALL", label: `Tất cả (${orders.length})` },
+                      { id: "OPEN", label: `Chờ khớp (${openOrdersTotalCount})` },
+                      { id: "SYMBOL", label: `${symbol} (${symbolOrdersCount})` },
+                      { id: "BUY", label: "Mua" },
+                      { id: "SELL", label: "Bán" },
+                    ] as const
+                  ).map((tab) => {
+                    const active = ledgerFilter === tab.id
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => {
+                          setLedgerFilter(tab.id)
+                          setVisibleOrderLimit(LEDGER_PAGE_STEP)
+                        }}
+                        className={`relative h-full inline-flex items-center text-[12px] whitespace-nowrap transition-colors ${
+                          active
+                            ? "font-semibold text-[var(--color-ink)] after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-[var(--color-ink)]"
+                            : "font-medium text-[var(--color-muted)] hover:text-[var(--color-ink)]"
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    )
+                  })}
+                </nav>
 
-          {/* Cột 2: Mốc Giá Trần / Tham Chiếu / Sàn chuẩn HOSE (Bấm để điền giá) */}
-          <div className="grid grid-cols-3 gap-2 lg:px-6 shrink-0">
-            <button
-              type="button"
-              onClick={() => fillPriceInput(stock.ceiling)}
-              title="Chạm để điền giá Trần"
-              className="rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-surface-2)]/60 px-3 py-1.5 text-center hover:border-[var(--color-ceiling)] transition-colors whitespace-nowrap"
-            >
-              <span className="block text-[10px] uppercase tracking-wider text-[var(--color-muted)]">
-                Trần
-              </span>
-              <span className="mt-0.5 block font-mono text-[13px] font-semibold text-[var(--color-ceiling)] tabular-nums">
-                {fmtPrice(stock.ceiling)}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => fillPriceInput(stock.ref ?? stock.price)}
-              title="Chạm để điền giá Tham chiếu"
-              className="rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-surface-2)]/60 px-3 py-1.5 text-center hover:border-[var(--color-ref)] transition-colors whitespace-nowrap"
-            >
-              <span className="block text-[10px] uppercase tracking-wider text-[var(--color-muted)]">
-                Tham chiếu
-              </span>
-              <span className="mt-0.5 block font-mono text-[13px] font-semibold text-[var(--color-ref)] tabular-nums">
-                {fmtPrice(stock.ref ?? stock.price)}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => fillPriceInput(stock.floor)}
-              title="Chạm để điền giá Sàn"
-              className="rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-surface-2)]/60 px-3 py-1.5 text-center hover:border-[var(--color-floor)] transition-colors whitespace-nowrap"
-            >
-              <span className="block text-[10px] uppercase tracking-wider text-[var(--color-muted)]">
-                Sàn
-              </span>
-              <span className="mt-0.5 block font-mono text-[13px] font-semibold text-[var(--color-floor)] tabular-nums">
-                {fmtPrice(stock.floor)}
-              </span>
-            </button>
-          </div>
+                <div className="relative hidden sm:block shrink-0">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[var(--color-muted)]" />
+                  <input
+                    type="text"
+                    value={ledgerSearch}
+                    onChange={(e) => {
+                      setLedgerSearch(e.target.value)
+                      setVisibleOrderLimit(LEDGER_PAGE_STEP)
+                    }}
+                    placeholder="Lọc mã, ngành…"
+                    className="h-7 w-[176px] rounded-[6px] border border-[var(--color-line)] bg-[var(--color-paper)]/55 pl-8 pr-6 text-[11.5px] text-[var(--color-ink)] placeholder:text-[var(--color-muted)] focus:border-[var(--color-ink)] focus:bg-[var(--color-surface)] focus:outline-none transition-colors"
+                  />
+                  {ledgerSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setLedgerSearch("")}
+                      aria-label="Xóa từ khóa lọc"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--color-muted)] hover:text-[var(--color-ink)]"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              </div>
 
-          {/* Cột 3: Thống kê phiên trực tiếp */}
-          <div className="flex flex-wrap items-center justify-between gap-6 lg:pl-6 flex-1">
-            <div className="whitespace-nowrap">
-              <div className="text-[11px] text-[var(--color-muted)]">KL khớp phiên</div>
-              <div className="mt-0.5 font-mono text-[13.5px] font-semibold text-[var(--color-ink)] tabular-nums">
-                {stock.volume}
+              {/* Full-Height Spacious Editorial Order Table */}
+              <div className="flex-1 min-h-0 overflow-auto overscroll-contain bg-[var(--color-surface)]">
+                <table className="w-full text-left text-[12px]">
+                  <thead className="sticky top-0 z-10 bg-[var(--color-surface)] shadow-[inset_0_-1px_0_var(--color-line)]">
+                    <tr className="text-[10px] font-mono uppercase tracking-[0.06em] text-[var(--color-muted)] whitespace-nowrap">
+                      <th className="py-2.5 pl-5 pr-3 font-medium">Thời gian</th>
+                      <th className="py-2.5 px-3 font-medium">Mã</th>
+                      <th className="py-2.5 px-3 font-medium">Lệnh</th>
+                      <th className="py-2.5 px-3 text-right font-medium">Khớp / Đặt</th>
+                      <th className="py-2.5 px-3 text-right font-medium">Giá</th>
+                      <th className="py-2.5 px-3 text-right font-medium">Giá trị</th>
+                      <th className="py-2.5 pl-3 pr-5 text-right font-medium">Trạng thái</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--color-line)]/55 font-mono tabular-nums">
+                    {displayedOrders.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={7}
+                          className="py-16 text-center font-sans text-[13px] text-[var(--color-muted)]"
+                        >
+                          Chưa có lệnh giao dịch nào khớp với bộ lọc hiện tại.
+                        </td>
+                      </tr>
+                    ) : (
+                      <>
+                        {displayedOrders.map((ord) => {
+                          const dt = formatShortDateTimeVi(ord.createdAt)
+                          const filledQty =
+                            ord.filledQuantity ??
+                            (ord.status === "FILLED" ||
+                            ord.status === "EXECUTED" ||
+                            ord.status === "FILLED_REPLAY"
+                              ? ord.quantity
+                              : 0)
+                          const statusMeta = resolveTradeOrderStatusMeta(ord.status, filledQty)
+                          const basisQty = filledQty > 0 ? filledQty : ord.quantity
+                          const basisPrice =
+                            filledQty > 0 && ord.avgFillPrice
+                              ? ord.avgFillPrice
+                              : ord.limitPrice || ord.price
+                          const fin = computeOrderFinancials(
+                            ord.side,
+                            Number(basisPrice),
+                            Number(basisQty)
+                          )
+                          const isBuy = ord.side === "BUY"
+                          const busy = actionOrderId === ord.id
+                          const themeCode = classifyVnTheme(ord.symbol, ord.sector)
+                          const sectorVi = formatShortSectorName(themeCode)
+                          const sectorDot = getSectorColor(themeCode)
+
+                          const statusDotCls =
+                            statusMeta.tone === "gain"
+                              ? "bg-[var(--color-gain)]"
+                              : statusMeta.tone === "mineral"
+                                ? "bg-[var(--color-mineral)]"
+                                : statusMeta.tone === "ref"
+                                  ? "bg-[var(--color-ref)]"
+                                  : statusMeta.tone === "ink"
+                                    ? "bg-[var(--color-ink)]"
+                                    : statusMeta.tone === "loss"
+                                      ? "bg-[var(--color-loss)]"
+                                      : "bg-[var(--color-disabled)]"
+
+                          const statusTextCls =
+                            statusMeta.tone === "gain"
+                              ? "text-[var(--color-gain)]"
+                              : statusMeta.tone === "mineral"
+                                ? "text-[var(--color-ink-2)]"
+                                : statusMeta.tone === "ref"
+                                  ? "text-[var(--color-ref)]"
+                                  : statusMeta.tone === "ink"
+                                    ? "text-[var(--color-ink)] font-medium"
+                                    : statusMeta.tone === "loss"
+                                      ? "text-[var(--color-loss)]"
+                                      : "text-[var(--color-muted)]"
+
+                          return (
+                            <tr
+                              key={ord.id}
+                              onClick={() => setSelectedOrderReceipt(ord)}
+                              title={`Xem biên lai lệnh ${ord.symbol} (${sectorVi}) · ${dt.full}`}
+                              className="group cursor-pointer hover:bg-[var(--color-paper)]/85 transition-colors"
+                            >
+                              <td className="py-2.5 pl-5 pr-3 whitespace-nowrap">
+                                <span className="text-[11.5px] text-[var(--color-ink-2)]">
+                                  {dt.shortDate}
+                                </span>
+                                {dt.time && (
+                                  <span className="ml-1.5 text-[11px] text-[var(--color-muted)]">
+                                    {dt.time}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3 whitespace-nowrap">
+                                <div className="inline-flex items-center gap-2">
+                                  <span className="font-bold text-[var(--color-ink)]">
+                                    {ord.symbol}
+                                  </span>
+                                  <span className="hidden xl:inline-flex items-center gap-1.5 font-sans text-[11px] text-[var(--color-muted)]">
+                                    <span
+                                      className="h-1.5 w-1.5 rounded-full shrink-0"
+                                      style={{ backgroundColor: sectorDot }}
+                                    />
+                                    {sectorVi}
+                                  </span>
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3 whitespace-nowrap">
+                                <span
+                                  className={`font-sans text-[12px] font-semibold ${
+                                    isBuy ? "text-[var(--color-gain)]" : "text-[var(--color-loss)]"
+                                  }`}
+                                >
+                                  {isBuy ? "Mua" : "Bán"}
+                                </span>
+                                <span className="ml-1.5 text-[11px] text-[var(--color-muted)]">
+                                  {formatCompactOrderTypeCode(ord.orderType)}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-medium text-[var(--color-ink)] whitespace-nowrap">
+                                {fmtNumber(filledQty)}/{fmtNumber(ord.quantity)}
+                              </td>
+                              <td className="py-2.5 px-3 text-right text-[var(--color-ink)] whitespace-nowrap">
+                                {ord.avgFillPrice && filledQty > 0 ? (
+                                  <div>
+                                    <div className="font-medium">{fmtPrice(ord.avgFillPrice)} ₫</div>
+                                    {statusMeta.isOpen && ord.limitPrice ? (
+                                      <div className="text-[10px] text-[var(--color-muted)]">
+                                        Đặt: {fmtPrice(ord.limitPrice)} ₫
+                                      </div>
+                                    ) : null}
+                                  </div>
+                                ) : ord.orderType === "ATO" || ord.orderType === "ATC" ? (
+                                  <span>{ord.orderType}</span>
+                                ) : (
+                                  <span>{fmtPrice(ord.limitPrice || ord.price)} ₫</span>
+                                )}
+                              </td>
+                              <td
+                                className={`py-2.5 px-3 text-right font-medium whitespace-nowrap ${
+                                  statusMeta.isCancelled && filledQty === 0
+                                    ? "text-[var(--color-muted)]"
+                                    : isBuy
+                                      ? "text-[var(--color-ink)]"
+                                      : "text-[var(--color-gain)]"
+                                }`}
+                              >
+                                {statusMeta.isCancelled && filledQty === 0 ? (
+                                  "—"
+                                ) : statusMeta.isOpen &&
+                                  filledQty === 0 &&
+                                  isBuy &&
+                                  (ord.lockedCash ?? 0) > 0 ? (
+                                  <span className="text-[var(--color-ref)]">
+                                    Ký quỹ {fmtVND(ord.lockedCash ?? 0)} ₫
+                                  </span>
+                                ) : (
+                                  <>
+                                    {isBuy ? "−" : "+"}
+                                    {fmtVND(fin.totalCostOrProceeds)} ₫
+                                  </>
+                                )}
+                              </td>
+                              <td
+                                className="py-2.5 pl-3 pr-5 text-right whitespace-nowrap"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <div className="inline-flex items-center justify-end gap-3">
+                                  <span className={`inline-flex items-center gap-1.5 font-sans text-[11.5px] ${statusTextCls}`}>
+                                    <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${statusDotCls}`} />
+                                    {statusMeta.label}
+                                  </span>
+                                  {statusMeta.isOpen ? (
+                                    <div className="inline-flex items-center gap-1.5">
+                                      {ord.orderType === "LO" && (
+                                        <button
+                                          type="button"
+                                          disabled={busy}
+                                          onClick={() => openAmendDialog(ord)}
+                                          className="rounded-[4px] border border-[var(--color-line-strong)] bg-[var(--color-surface)] px-2 py-0.5 font-sans text-[11px] font-medium text-[var(--color-ink)] hover:border-[var(--color-ink)] disabled:opacity-45 transition-colors"
+                                        >
+                                          Sửa
+                                        </button>
+                                      )}
+                                      {confirmCancelId === ord.id ? (
+                                        <span className="inline-flex items-center gap-1">
+                                          <button
+                                            type="button"
+                                            disabled={busy}
+                                            onClick={() => handleCancelOrder(ord)}
+                                            className="rounded-[4px] bg-[var(--color-loss)] px-2 py-0.5 font-sans text-[11px] font-semibold text-[var(--color-paper)]"
+                                          >
+                                            {busy ? "…" : "Xác nhận"}
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => setConfirmCancelId(null)}
+                                            className="rounded-[4px] border border-[var(--color-line)] px-1.5 py-0.5 font-sans text-[11px] text-[var(--color-muted)] hover:text-[var(--color-ink)]"
+                                          >
+                                            ×
+                                          </button>
+                                        </span>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          disabled={busy}
+                                          onClick={() => setConfirmCancelId(ord.id)}
+                                          className="font-sans text-[11px] font-semibold text-[var(--color-loss)] hover:underline disabled:opacity-45"
+                                        >
+                                          {busy ? "…" : "Hủy"}
+                                        </button>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        selectSymbol(ord.symbol, ord.side, ord.quantity)
+                                        fillPriceInput(Number(ord.limitPrice || ord.price))
+                                      }}
+                                      className="font-sans text-[11px] font-medium text-[var(--color-mineral)] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-[var(--color-ink)] hover:underline transition-opacity"
+                                    >
+                                      Đặt lại
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          )
+                        })}
+                        {filteredOrders.length > visibleOrderLimit && (
+                          <tr>
+                            <td colSpan={7} className="py-3 text-center bg-[var(--color-paper)]/35">
+                              <button
+                                type="button"
+                                onClick={() => setVisibleOrderLimit((n) => n + LEDGER_PAGE_STEP)}
+                                className="font-sans text-[11.5px] font-medium text-[var(--color-mineral)] hover:text-[var(--color-ink)] underline"
+                              >
+                                Hiển thị thêm lệnh cũ (còn {filteredOrders.length - visibleOrderLimit} lệnh)
+                              </button>
+                            </td>
+                          </tr>
+                        )}
+                      </>
+                    )}
+                  </tbody>
+                </table>
               </div>
-            </div>
-            <div className="whitespace-nowrap">
-              <div className="text-[11px] text-[var(--color-muted)]">Thấp – Cao phiên</div>
-              <div className="mt-0.5 font-mono text-[13.5px] font-semibold text-[var(--color-ink)] tabular-nums">
-                {latestCandle ? `${fmtPrice(latestCandle.low)} – ${fmtPrice(latestCandle.high)}` : "—"}
-              </div>
-            </div>
-            <div className="whitespace-nowrap">
-              <div className="text-[11px] text-[var(--color-muted)]">Khối ngoại</div>
-              <div
-                className={`mt-0.5 font-mono text-[13.5px] font-semibold tabular-nums ${
-                  stock.foreignFlow != null ? toneText(stock.foreignFlow) : "text-[var(--color-ink)]"
-                }`}
-              >
-                {stock.foreignFlow != null
-                  ? `${stock.foreignFlow >= 0 ? "+" : ""}${stock.foreignFlow.toFixed(1).replace(".", ",")} tỷ`
-                  : "—"}
-              </div>
-            </div>
-          </div>
+            </section>
+          )}
         </div>
-      </Panel>
 
-      {/* ====================================================================
-       * 3. KHU VỰC GIAO DỊCH CHÍNH 2 CỘT RỘNG RÃI (8 : 4)
-       * ==================================================================== */}
-      <div className="grid gap-4 xl:grid-cols-12 items-stretch">
-        {/* CỘT TRÁI (8/12): BIỂU ĐỒ TRADINGVIEW PRO + BẢNG CHÀO MUA/BÁN CHUẨN HOSE */}
-        <Panel className="xl:col-span-8 !p-3 flex flex-col justify-between gap-3">
-          <TradingViewChart
-            symbol={symbol}
-            seedCandles={candles}
-            height={445}
-            trading={{
-              symbol,
-              stockName: stock.name,
-              exchange: "HOSE",
-              currentPrice: stock.price,
-              refPrice: stock.ref ?? stock.price,
-              ceilingPrice: stock.ceiling,
-              floorPrice: stock.floor,
-              isLive,
-              orderSide: side,
-              orderType,
-              orderPrice: effectivePrice,
-              orderQuantity: validLotQty ? quantity : 100,
-              hasDraftOrder: showDraftOrderOnChart && orderType === "LO" && parsedLimitPrice > 0,
-              bestBidPrice,
-              bestAskPrice,
-              positionAvgPrice: currentPosition ? toVndPrice(currentPosition.avgPrice) : null,
-              positionQuantity: currentPosition?.quantity ?? null,
-              openOrders: orders
-                .filter(
-                  (o) =>
-                    o.symbol.toUpperCase() === symbol.toUpperCase() &&
-                    (o.status === "PENDING" || o.status === "PARTIALLY_FILLED" || o.status === "OPEN")
-                )
-                .map((o) => ({
-                  id: o.id,
-                  side: o.side,
-                  orderType: o.orderType,
-                  price: o.limitPrice && o.limitPrice > 0 ? o.limitPrice : o.price,
-                  quantity: o.remainingQuantity && o.remainingQuantity > 0 ? o.remainingQuantity : o.quantity,
-                  status: o.status,
-                })),
-              onPickPriceFromChart: (picked) => fillPriceInput(picked),
-              onClearOrderPrice: () => setShowDraftOrderOnChart(false),
-              onChangeOrderSide: (newSide) => setSide(newSide),
-              onSymbolChange: (newSym) => selectSymbol(newSym),
-            }}
-          />
-
+        {/* RIGHT PANE: CALM 3-LEVEL T-BOARD + EDITORIAL SINGLE-CTA ORDER TICKET */}
+        <aside
+          aria-label="Bảng giá và phiếu đặt lệnh"
+          className="w-full lg:w-[336px] 2xl:w-[356px] shrink-0 bg-[var(--color-surface)] flex flex-col min-h-0 lg:overflow-y-auto divide-y divide-[var(--color-line)]"
+        >
+          {/* 1. Top: Collapsible 3-Level Bid/Ask Book */}
           <BidAskOrderbook
             bids={activeBids}
             asks={activeAsks}
@@ -1667,41 +2150,29 @@ export default function TradePage() {
             ceilingPrice={stock.ceiling}
             floorPrice={stock.floor}
             selectedOrderPrice={effectivePrice}
-            isLiveStream={isLive}
+            isTradingSession={sessionState.isTradingSession}
             orderbookStale={resolvedOrderbook.stale}
             receivedAt={resolvedOrderbook.receivedAt}
-            lastUpdate={resolvedOrderbook.lastUpdate}
-            socketConnected={socketConnected}
             onSelectPrice={(p) => fillPriceInput(p)}
           />
-        </Panel>
 
-        {/* CỘT PHẢI (4/12): PHIẾU ĐẶT LỆNH */}
-        <Panel className="xl:col-span-4 !p-4 flex flex-col justify-between">
-          <div className="space-y-3">
-            {/* Header Phiếu lệnh */}
-            <div className="flex items-center justify-between pb-2.5 border-b border-[var(--color-line)]">
-              <h2 className="text-[15px] font-semibold text-[var(--color-ink)]">Phiếu đặt lệnh</h2>
-              <span className="font-mono text-[12.5px] font-semibold text-[var(--color-muted)]">
-                Mã: <strong className="text-[var(--color-ink)]">{symbol}</strong>
-              </span>
-            </div>
-
-            {/* 1. Chọn Mua / Bán */}
-            <div className="grid grid-cols-2 gap-1 rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-surface-2)] p-1">
+          {/* 2. Bottom: Editorial Minimal Order Ticket (Single Focal CTA, Zero Box Fatigue) */}
+          <div className="px-4 py-3 space-y-2.5">
+            {/* Clean Underline Buy / Sell Tabs (Reserves Solid Accent Fill Exclusively for Submit CTA) */}
+            <div className="grid grid-cols-2 border-b border-[var(--color-line)] -mx-4 px-4">
               <button
                 type="button"
                 onClick={() => {
                   setSide("BUY")
                   setOrderNotice(null)
                 }}
-                className={`rounded-[5px] py-1.5 text-[13px] font-semibold transition-colors whitespace-nowrap active:scale-[0.98] ${
+                className={`relative h-8 text-[13px] transition-colors whitespace-nowrap ${
                   side === "BUY"
-                    ? "bg-[var(--color-gain)] text-[var(--color-paper)]"
-                    : "text-[var(--color-muted)] hover:text-[var(--color-ink)]"
+                    ? "font-semibold text-[var(--color-gain)] after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-[var(--color-gain)]"
+                    : "font-medium text-[var(--color-muted)] hover:text-[var(--color-ink)]"
                 }`}
               >
-                Mua cổ phiếu
+                Mua
               </button>
               <button
                 type="button"
@@ -1709,44 +2180,44 @@ export default function TradePage() {
                   setSide("SELL")
                   setOrderNotice(null)
                 }}
-                className={`rounded-[5px] py-1.5 text-[13px] font-semibold transition-colors whitespace-nowrap active:scale-[0.98] ${
+                className={`relative h-8 text-[13px] transition-colors whitespace-nowrap ${
                   side === "SELL"
-                    ? "bg-[var(--color-loss)] text-[var(--color-paper)]"
-                    : "text-[var(--color-muted)] hover:text-[var(--color-ink)]"
+                    ? "font-semibold text-[var(--color-loss)] after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-[var(--color-loss)]"
+                    : "font-medium text-[var(--color-muted)] hover:text-[var(--color-ink)]"
                 }`}
               >
-                Bán cổ phiếu
+                Bán
               </button>
             </div>
 
-            {/* 2. Loại lệnh chuẩn HOSE: LO / MP / ATO / ATC */}
-            <div className="grid grid-cols-4 gap-1.5">
+            {/* Quiet Soft-Pill HOSE Order Types: LO / MP / ATO / ATC (Zero Pitch-Black Block) */}
+            <div className="grid grid-cols-4 gap-1">
               {(
                 [
-                  { id: "LO", sub: "Giới hạn" },
-                  { id: "MP", sub: "Thị trường" },
-                  { id: "ATO", sub: "Mở cửa" },
-                  { id: "ATC", sub: "Đóng cửa" },
+                  { id: "LO", tip: "LO — Lệnh giới hạn" },
+                  { id: "MP", tip: "MP — Lệnh thị trường" },
+                  { id: "ATO", tip: "ATO — Khớp định kỳ mở cửa (09:00–09:15)" },
+                  { id: "ATC", tip: "ATC — Khớp định kỳ đóng cửa (14:30–14:45)" },
                 ] as const
               ).map((item) => (
                 <button
                   key={item.id}
                   type="button"
+                  title={item.tip}
                   onClick={() => setOrderType(item.id)}
-                  className={`rounded-[var(--radius-sm)] border py-1.5 px-1 text-center transition-colors whitespace-nowrap active:scale-[0.98] ${
+                  className={`h-7 rounded-[6px] font-mono text-[11.5px] transition-colors whitespace-nowrap ${
                     orderType === item.id
-                      ? "border-[var(--color-ink)] bg-[var(--color-ink)] text-[var(--color-paper)]"
-                      : "border-[var(--color-line)] bg-[var(--color-surface-2)] text-[var(--color-muted)] hover:text-[var(--color-ink)]"
+                      ? "bg-[var(--color-soft)] text-[var(--color-ink)] font-semibold ring-1 ring-inset ring-[var(--color-line-strong)]"
+                      : "text-[var(--color-muted)] hover:bg-[var(--color-paper)] hover:text-[var(--color-ink)]"
                   }`}
                 >
-                  <span className="block font-mono text-[12px] font-bold leading-tight">{item.id}</span>
-                  <span className="block text-[9.5px] opacity-80 leading-tight">{item.sub}</span>
+                  {item.id}
                 </button>
               ))}
             </div>
 
-            {/* 3. Thông tin Sức mua / Cổ phiếu đang giữ & Ký quỹ */}
-            <div className="rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-surface-2)]/65 px-3 py-2 text-[12px] space-y-1">
+            {/* Clean Borderless Account Telemetry */}
+            <div className="space-y-1 py-0.5 text-[11.5px]">
               {side === "BUY" ? (
                 <>
                   <div className="flex items-center justify-between gap-2">
@@ -1757,8 +2228,8 @@ export default function TradePage() {
                   </div>
                   {lockedCashTotal > 0 && (
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[var(--color-muted)]">Tiền phong tỏa chờ khớp</span>
-                      <span className="font-mono text-[11.5px] text-[var(--color-ref)] tabular-nums whitespace-nowrap">
+                      <span className="text-[var(--color-muted)]">Tiền phong tỏa</span>
+                      <span className="font-mono text-[var(--color-ref)] tabular-nums whitespace-nowrap">
                         {fmtVND(lockedCashTotal)} ₫
                       </span>
                     </div>
@@ -1773,29 +2244,29 @@ export default function TradePage() {
               ) : (
                 <>
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[var(--color-muted)]">Số dư khả dụng ({symbol})</span>
+                    <span className="text-[var(--color-muted)]">Khả dụng ({symbol})</span>
                     <strong className="font-mono text-[var(--color-ink)] tabular-nums whitespace-nowrap">
                       {fmtNumber(sellableShares)} CP
                     </strong>
                   </div>
                   {lockedSellShares > 0 && (
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[var(--color-muted)]">KL phong tỏa chờ bán</span>
-                      <span className="font-mono text-[11.5px] text-[var(--color-ref)] tabular-nums whitespace-nowrap">
+                      <span className="text-[var(--color-muted)]">KL chờ bán</span>
+                      <span className="font-mono text-[var(--color-ref)] tabular-nums whitespace-nowrap">
                         {fmtNumber(lockedSellShares)} CP
                       </span>
                     </div>
                   )}
                   {pendingT2Shares > 0 && (
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[var(--color-muted)]">Chờ về VSDC (T+2.5)</span>
-                      <span className="font-mono text-[11.5px] text-[var(--color-muted)] tabular-nums whitespace-nowrap">
+                      <span className="text-[var(--color-muted)]">Chờ về VSDC (T+2)</span>
+                      <span className="font-mono text-[var(--color-muted)] tabular-nums whitespace-nowrap">
                         {fmtNumber(pendingT2Shares)} CP
                       </span>
                     </div>
                   )}
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[var(--color-muted)]">Giá vốn trung bình</span>
+                    <span className="text-[var(--color-muted)]">Giá vốn TB</span>
                     <strong className="font-mono text-[var(--color-ink-2)] tabular-nums whitespace-nowrap">
                       {currentPosition ? `${fmtPrice(currentPosition.avgPrice)} ₫` : "—"}
                     </strong>
@@ -1804,50 +2275,73 @@ export default function TradePage() {
               )}
             </div>
 
-            {/* 4. Khối lượng đặt (Lô 100 CP) */}
+            {/* Unified Quantity Input Control (Formatted VN Thousand Dots) */}
             <div>
-              <div className="flex items-center justify-between text-[12px] mb-1">
-                <span className="text-[var(--color-muted)]">Khối lượng (Lô 100 CP)</span>
-                <span className="font-mono text-[11.5px] text-[var(--color-ink-2)] tabular-nums">
-                  {Math.floor(quantity / 100)} lô
+              <div className="flex items-center justify-between text-[11px] mb-1">
+                <span className="text-[var(--color-muted)]">Khối lượng (Lô 100)</span>
+                <span
+                  className={`font-mono text-[10.5px] tabular-nums ${
+                    !validLotQty && previewQuantity > 0
+                      ? "font-semibold text-[var(--color-loss)]"
+                      : "text-[var(--color-muted)]"
+                  }`}
+                >
+                  {lotLabel}
                 </span>
               </div>
-              <div className="flex items-center gap-1.5">
+              <div
+                className={`flex h-8.5 items-center rounded-[6px] border bg-[var(--color-surface)] overflow-hidden transition-colors ${
+                  !validLotQty && previewQuantity > 0
+                    ? "border-[var(--color-loss)]"
+                    : "border-[var(--color-line-strong)] focus-within:border-[var(--color-ink)]"
+                }`}
+              >
                 <button
                   type="button"
-                  onClick={() => setQtyInput(String(Math.max(100, (Math.floor(quantity / 100) - 1) * 100)))}
-                  className="h-9 w-9 shrink-0 rounded-[var(--radius-sm)] border border-[var(--color-line-strong)] bg-[var(--color-surface-2)] font-mono text-[15px] font-bold text-[var(--color-ink)] hover:border-[var(--color-ink)] transition-colors"
+                  onClick={() =>
+                    setQtyInput(String(Math.max(100, (Math.floor(previewQuantity / 100) - 1) * 100)))
+                  }
+                  aria-label="Giảm 100 cổ phiếu"
+                  className="h-full w-8 shrink-0 font-mono text-[14px] text-[var(--color-muted)] hover:bg-[var(--color-soft)] hover:text-[var(--color-ink)] transition-colors"
                 >
                   −
                 </button>
                 <input
-                  type="number"
-                  step={100}
-                  min={100}
-                  value={qtyInput}
-                  onChange={(e) => setQtyInput(e.target.value)}
-                  className="h-9 w-full rounded-[var(--radius-sm)] border border-[var(--color-line-strong)] bg-[var(--color-surface)] px-3 text-center font-mono text-[14px] font-semibold text-[var(--color-ink)] tabular-nums focus:border-[var(--color-ink)] focus:outline-none"
+                  type="text"
+                  inputMode="numeric"
+                  aria-label="Khối lượng cổ phiếu"
+                  value={formatGroupedIntInput(qtyInput)}
+                  onChange={(e) => setQtyInput(stripNonDigits(e.target.value))}
+                  className="h-full min-w-0 flex-1 bg-transparent px-1 text-center font-mono text-[13px] font-semibold text-[var(--color-ink)] tabular-nums focus:outline-none"
                 />
+                <span className="pr-2 font-mono text-[10.5px] text-[var(--color-muted)] select-none">
+                  CP
+                </span>
                 <button
                   type="button"
-                  onClick={() => setQtyInput(String(Math.max(100, (Math.floor(quantity / 100) + 1) * 100)))}
-                  className="h-9 w-9 shrink-0 rounded-[var(--radius-sm)] border border-[var(--color-line-strong)] bg-[var(--color-surface-2)] font-mono text-[15px] font-bold text-[var(--color-ink)] hover:border-[var(--color-ink)] transition-colors"
+                  onClick={() =>
+                    setQtyInput(String(Math.max(100, (Math.floor(previewQuantity / 100) + 1) * 100)))
+                  }
+                  aria-label="Tăng 100 cổ phiếu"
+                  className="h-full w-8 shrink-0 font-mono text-[14px] text-[var(--color-muted)] hover:bg-[var(--color-soft)] hover:text-[var(--color-ink)] transition-colors"
                 >
                   +
                 </button>
               </div>
 
-              <div className="mt-1.5 grid grid-cols-4 gap-1.5">
+              {/* Borderless Ratio Chips */}
+              <div className="mt-1.5 grid grid-cols-4 gap-1">
                 {([0.25, 0.5, 0.75, 1] as const).map((ratio) => {
-                  const maxBase = side === "BUY" ? maxBuyableShares : sellableShares
-                  const targetQty =
-                    maxBase >= 100 ? Math.max(100, Math.floor((maxBase * ratio) / 100) * 100) : 100
+                  const targetQty = computeQuickLotQuantity(maxQuickBase, ratio)
                   return (
                     <button
                       key={ratio}
                       type="button"
-                      onClick={() => setQtyInput(String(targetQty))}
-                      className="rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-surface-2)] py-1 font-mono text-[11.5px] font-medium text-[var(--color-ink-2)] hover:border-[var(--color-ink)] transition-colors whitespace-nowrap"
+                      disabled={targetQty === null}
+                      onClick={() => {
+                        if (targetQty !== null) setQtyInput(String(targetQty))
+                      }}
+                      className="h-6 rounded-[5px] bg-[var(--color-paper)] hover:bg-[var(--color-soft)] font-mono text-[10.5px] font-medium text-[var(--color-ink-2)] hover:text-[var(--color-ink)] disabled:opacity-35 disabled:pointer-events-none transition-colors whitespace-nowrap"
                     >
                       {ratio === 1 ? "Tối đa" : `${ratio * 100}%`}
                     </button>
@@ -1856,39 +2350,49 @@ export default function TradePage() {
               </div>
             </div>
 
-            {/* 5. Mức giá đặt (VND) */}
+            {/* Unified Limit Price Control (VN Dot Formatting 20.000, Zero Redundant Box Row) */}
             {orderType === "LO" ? (
               <div>
-                <div className="flex items-center justify-between text-[12px] mb-1">
-                  <span className="text-[var(--color-muted)]">Giá đặt (VND)</span>
-                  <span className="font-mono text-[11.5px] text-[var(--color-muted)]">
-                    Bước giá: {fmtPrice(priceStep)} ₫
+                <div className="flex items-center justify-between text-[11px] mb-1">
+                  <span className="text-[var(--color-muted)]">Giá giới hạn</span>
+                  <span className="font-mono text-[10.5px] text-[var(--color-muted)] tabular-nums">
+                    Bước {fmtPrice(priceStep)} ₫
                   </span>
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div
+                  className={`flex h-8.5 items-center rounded-[6px] border bg-[var(--color-surface)] overflow-hidden transition-all ${
+                    priceInputFlash
+                      ? "border-[var(--color-gain)] shadow-[0_0_0_2px_rgba(36,115,80,0.16)]"
+                      : priceBandWarning
+                        ? "border-[var(--color-loss)]"
+                        : "border-[var(--color-line-strong)] focus-within:border-[var(--color-ink)]"
+                  }`}
+                >
                   <button
                     type="button"
                     onClick={() =>
                       fillPriceInput(Math.max(stock.floor || priceStep, effectivePrice - priceStep))
                     }
-                    className="h-9 w-9 shrink-0 rounded-[var(--radius-sm)] border border-[var(--color-line-strong)] bg-[var(--color-surface-2)] font-mono text-[15px] font-bold text-[var(--color-ink)] hover:border-[var(--color-ink)] transition-colors"
+                    aria-label="Giảm 1 bước giá"
+                    className="h-full w-8 shrink-0 font-mono text-[14px] text-[var(--color-muted)] hover:bg-[var(--color-soft)] hover:text-[var(--color-ink)] transition-colors"
                   >
                     −
                   </button>
                   <input
-                    type="number"
-                    step={priceStep}
-                    value={priceInput}
+                    type="text"
+                    inputMode="numeric"
+                    aria-label="Giá đặt giới hạn VND"
+                    value={formatGroupedIntInput(priceInput)}
                     onChange={(e) => {
-                      setPriceInput(e.target.value)
-                      setShowDraftOrderOnChart(e.target.value.trim() !== "")
+                      const digits = stripNonDigits(e.target.value)
+                      setPriceInput(digits)
+                      setShowDraftOrderOnChart(digits !== "")
                     }}
-                    className={`h-9 w-full rounded-[var(--radius-sm)] border bg-[var(--color-surface)] px-3 text-center font-mono text-[14px] font-semibold text-[var(--color-ink)] tabular-nums focus:outline-none transition-shadow ${
-                      priceInputFlash
-                        ? "border-[var(--color-gain)] shadow-[0_0_0_3px_rgba(27,107,74,0.18)]"
-                        : "border-[var(--color-line-strong)] focus:border-[var(--color-ink)]"
-                    }`}
+                    className="h-full min-w-0 flex-1 bg-transparent px-1 text-center font-mono text-[13px] font-semibold text-[var(--color-ink)] tabular-nums focus:outline-none"
                   />
+                  <span className="pr-2 font-mono text-[10.5px] text-[var(--color-muted)] select-none">
+                    ₫
+                  </span>
                   <button
                     type="button"
                     onClick={() =>
@@ -1898,456 +2402,200 @@ export default function TradePage() {
                           : effectivePrice + priceStep
                       )
                     }
-                    className="h-9 w-9 shrink-0 rounded-[var(--radius-sm)] border border-[var(--color-line-strong)] bg-[var(--color-surface-2)] font-mono text-[15px] font-bold text-[var(--color-ink)] hover:border-[var(--color-ink)] transition-colors"
+                    aria-label="Tăng 1 bước giá"
+                    className="h-full w-8 shrink-0 font-mono text-[14px] text-[var(--color-muted)] hover:bg-[var(--color-soft)] hover:text-[var(--color-ink)] transition-colors"
                   >
                     +
                   </button>
                 </div>
 
-                {/* Nút chọn nhanh giá: Ưu tiên Mua 1 / TC / Bán 1 khi có sổ lệnh thật, hoặc Sàn / Thị giá / Trần ngoài giờ */}
-                {bestBidPrice > 0 || bestAskPrice > 0 ? (
-                  <div className="mt-1.5 grid grid-cols-3 gap-1.5">
-                    <button
-                      type="button"
-                      disabled={bestBidPrice <= 0}
-                      onClick={() => fillPriceInput(bestBidPrice)}
-                      className="rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-surface-2)] px-2 py-1 text-center font-mono tabular-nums hover:border-[var(--color-gain)] disabled:opacity-45 transition-colors whitespace-nowrap"
-                    >
-                      <span className="block text-[10px] font-sans text-[var(--color-muted)]">Mua 1</span>
-                      <span
-                        className={`block text-[12px] font-semibold ${hosePriceTone(
-                          bestBidPrice,
-                          stock.ref,
-                          stock.ceiling,
-                          stock.floor
-                        )}`}
+                {/* Whisper-Quiet Text Shortcuts (Zero Extra Boxes) */}
+                <div className="mt-1.5 flex items-center justify-between text-[10.5px] text-[var(--color-muted)]">
+                  <span>Điền nhanh</span>
+                  {bestBidPrice > 0 || bestAskPrice > 0 ? (
+                    <div className="inline-flex items-center gap-2.5 font-mono tabular-nums">
+                      <button
+                        type="button"
+                        disabled={bestBidPrice <= 0}
+                        onClick={() => fillPriceInput(bestBidPrice)}
+                        className="hover:underline disabled:opacity-35 text-[var(--color-gain)] font-medium"
                       >
-                        {fmtPrice(bestBidPrice)}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => fillPriceInput(stock.ref ?? stock.price)}
-                      className="rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-surface-2)] px-2 py-1 text-center font-mono tabular-nums hover:border-[var(--color-ref)] transition-colors whitespace-nowrap"
-                    >
-                      <span className="block text-[10px] font-sans text-[var(--color-muted)]">Tham chiếu</span>
-                      <span className="block text-[12px] font-semibold text-[var(--color-ref)]">
-                        {fmtPrice(stock.ref ?? stock.price)}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={bestAskPrice <= 0}
-                      onClick={() => fillPriceInput(bestAskPrice)}
-                      className="rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-surface-2)] px-2 py-1 text-center font-mono tabular-nums hover:border-[var(--color-loss)] disabled:opacity-45 transition-colors whitespace-nowrap"
-                    >
-                      <span className="block text-[10px] font-sans text-[var(--color-muted)]">Bán 1</span>
-                      <span
-                        className={`block text-[12px] font-semibold ${hosePriceTone(
-                          bestAskPrice,
-                          stock.ref,
-                          stock.ceiling,
-                          stock.floor
-                        )}`}
+                        Mua 1
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => fillPriceInput(stock.ref ?? stock.price)}
+                        className="hover:underline text-[var(--color-ref)] font-medium"
                       >
-                        {fmtPrice(bestAskPrice)}
-                      </span>
-                    </button>
-                  </div>
-                ) : (
-                  <div className="mt-1.5 grid grid-cols-3 gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => fillPriceInput(stock.floor)}
-                      className="rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-surface-2)] px-2 py-1 text-center font-mono tabular-nums hover:border-[var(--color-floor)] transition-colors whitespace-nowrap"
-                    >
-                      <span className="block text-[10px] font-sans text-[var(--color-muted)]">Giá sàn</span>
-                      <span className="block text-[12px] font-semibold text-[var(--color-floor)]">
-                        {fmtPrice(stock.floor)}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => fillPriceInput(stock.price)}
-                      className="rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-surface-2)] px-2 py-1 text-center font-mono tabular-nums hover:border-[var(--color-ink)] transition-colors whitespace-nowrap"
-                    >
-                      <span className="block text-[10px] font-sans text-[var(--color-muted)]">Thị giá</span>
-                      <span className={`block text-[12px] font-semibold ${mainPriceTone}`}>
-                        {fmtPrice(stock.price)}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => fillPriceInput(stock.ceiling)}
-                      className="rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-surface-2)] px-2 py-1 text-center font-mono tabular-nums hover:border-[var(--color-ceiling)] transition-colors whitespace-nowrap"
-                    >
-                      <span className="block text-[10px] font-sans text-[var(--color-muted)]">Giá trần</span>
-                      <span className="block text-[12px] font-semibold text-[var(--color-ceiling)]">
-                        {fmtPrice(stock.ceiling)}
-                      </span>
-                    </button>
-                  </div>
-                )}
+                        TC
+                      </button>
+                      <button
+                        type="button"
+                        disabled={bestAskPrice <= 0}
+                        onClick={() => fillPriceInput(bestAskPrice)}
+                        className="hover:underline disabled:opacity-35 text-[var(--color-loss)] font-medium"
+                      >
+                        Bán 1
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="inline-flex items-center gap-2.5 font-mono tabular-nums">
+                      <button
+                        type="button"
+                        onClick={() => fillPriceInput(stock.floor)}
+                        className="hover:underline text-[var(--color-floor)] font-medium"
+                      >
+                        Sàn
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => fillPriceInput(stock.price)}
+                        className={`hover:underline font-medium ${mainPriceTone}`}
+                      >
+                        Thị giá
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => fillPriceInput(stock.ceiling)}
+                        className="hover:underline text-[var(--color-ceiling)] font-medium"
+                      >
+                        Trần
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
             ) : orderType === "MP" ? (
-              <div className="rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-surface-2)] px-3.5 py-2.5 text-[12px] text-[var(--color-ink-2)] leading-relaxed">
-                Lệnh <strong>MP</strong> quét khớp ngay qua các bước giá {side === "BUY" ? "Bán" : "Mua"} tốt nhất trên Sổ lệnh LIVE ({side === "BUY" ? "Bán 1" : "Mua 1"} tạm tính:{" "}
-                <strong className="font-mono">{fmtPrice(mpCounterPrice)} ₫</strong>); phần dư tự chuyển thành <strong>LO</strong> theo quy tắc MTL HOSE.
+              <div className="rounded-[6px] bg-[var(--color-paper)] px-3 py-2 text-[11px] text-[var(--color-ink-2)] leading-snug">
+                <strong>MP (Thị trường)</strong> khớp ngay theo giá đối ứng (tạm tính{" "}
+                <strong className="font-mono">{fmtPrice(mpCounterPrice)} ₫</strong>); phần dư chuyển{" "}
+                <strong>LO</strong> theo quy tắc MTL HOSE.
               </div>
             ) : (
-              <div className="rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-surface-2)] px-3.5 py-2.5 text-[12px] text-[var(--color-ink-2)] leading-relaxed">
-                Lệnh <strong>{orderType}</strong> ưu tiên khớp tại phiên định kỳ{" "}
-                {orderType === "ATO" ? "mở cửa (09:00–09:15)" : "đóng cửa (14:30–14:45)"} HOSE · Ký quỹ tạm tính theo giá{" "}
-                {side === "BUY" ? "Trần" : "Sàn"} (<strong className="font-mono">{fmtPrice(auctionReferencePrice)} ₫</strong>).
+              <div className="rounded-[6px] bg-[var(--color-paper)] px-3 py-2 text-[11px] text-[var(--color-ink-2)] leading-snug">
+                <strong>{orderType}</strong> khớp định kỳ{" "}
+                {orderType === "ATO" ? "mở cửa (09:00–09:15)" : "đóng cửa (14:30–14:45)"} · Ký quỹ theo{" "}
+                {side === "BUY" ? "Trần" : "Sàn"} (
+                <strong className="font-mono">{fmtPrice(auctionReferencePrice)} ₫</strong>).
               </div>
             )}
-          </div>
 
-          {/* 6. Tóm tắt giá trị lệnh & Nút xác nhận */}
-          <div className="mt-3 pt-3 border-t border-[var(--color-line)] space-y-2.5">
-            <div className="space-y-1 text-[12px]">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[var(--color-muted)]">Giá trị lệnh</span>
-                <span className="font-mono text-[var(--color-ink-2)] tabular-nums whitespace-nowrap">
-                  {fmtVND(financials.gross)} ₫
-                </span>
+            {/* Financial Summary & Single Unmistakable Primary Submit CTA */}
+            <div className="pt-2.5 border-t border-[var(--color-line)] space-y-2">
+              <div className="space-y-1 text-[11.5px]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--color-muted)]">Giá trị lệnh</span>
+                  <span className="font-mono text-[var(--color-ink-2)] tabular-nums whitespace-nowrap">
+                    {fmtVND(financials.gross)} ₫
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--color-muted)]">
+                    Phí & thuế ({side === "SELL" ? "0,20%" : "0,10%"})
+                  </span>
+                  <span className="font-mono text-[var(--color-ink-2)] tabular-nums whitespace-nowrap">
+                    {fmtVND(financials.fee + financials.tax)} ₫
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[var(--color-line)]/70">
+                  <span className="font-medium text-[var(--color-ink)]">
+                    {side === "BUY" ? "Tổng thanh toán" : "Tiền ròng nhận về"}
+                  </span>
+                  <span
+                    className={`font-mono text-[14px] font-bold tabular-nums whitespace-nowrap ${
+                      side === "BUY" ? "text-[var(--color-ink)]" : "text-[var(--color-gain)]"
+                    }`}
+                  >
+                    {fmtVND(financials.totalCostOrProceeds)} ₫
+                  </span>
+                </div>
               </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[var(--color-muted)]">
-                  Phí & thuế tạm tính ({side === "SELL" ? "0,20%" : "0,10%"})
-                </span>
-                <span className="font-mono text-[var(--color-ink-2)] tabular-nums whitespace-nowrap">
-                  {fmtVND(financials.fee + financials.tax)} ₫
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[var(--color-line)]/70">
-                <span className="font-medium text-[var(--color-ink)]">
-                  {side === "BUY" ? "Tổng thanh toán" : "Tiền ròng nhận về"}
-                </span>
-                <span
-                  className={`font-mono text-[14.5px] font-bold tabular-nums whitespace-nowrap ${
-                    side === "BUY" ? "text-[var(--color-ink)]" : "text-[var(--color-gain)]"
+
+              {validationError && (
+                <div className="rounded-[6px] bg-[var(--color-loss-soft)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--color-loss)] leading-snug">
+                  {validationError}
+                </div>
+              )}
+
+              {orderNotice && (
+                <div
+                  className={`rounded-[6px] px-2.5 py-1.5 text-[11px] leading-snug ${
+                    orderNotice.tone === "gain"
+                      ? "bg-[var(--color-gain-soft)] text-[var(--color-gain)]"
+                      : "bg-[var(--color-loss-soft)] text-[var(--color-loss)]"
                   }`}
                 >
-                  {fmtVND(financials.totalCostOrProceeds)} ₫
-                </span>
-              </div>
-            </div>
+                  <div>{orderNotice.text}</div>
+                  {orderNotice.orderId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const found = orders.find((o) => o.id === orderNotice.orderId)
+                        if (found) setSelectedOrderReceipt(found)
+                      }}
+                      className="mt-1 font-mono text-[10.5px] underline"
+                    >
+                      Xem biên lai lệnh →
+                    </button>
+                  )}
+                </div>
+              )}
 
-            {validationError && (
-              <div className="rounded-[var(--radius-sm)] border border-[var(--color-loss)]/40 bg-[var(--color-loss-soft)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--color-loss)]">
-                {validationError}
-              </div>
-            )}
-
-            {orderNotice && (
-              <div
-                className={`rounded-[var(--radius-sm)] border px-3 py-1.5 text-[11.5px] ${
-                  orderNotice.tone === "gain"
-                    ? "border-[var(--color-gain)]/40 bg-[var(--color-gain-soft)] text-[var(--color-gain)]"
-                    : "border-[var(--color-loss)]/40 bg-[var(--color-loss-soft)] text-[var(--color-loss)]"
-                }`}
+              <button
+                type="button"
+                onClick={handleSubmitOrder}
+                disabled={!canSubmit}
+                className={`h-9.5 w-full rounded-[7px] text-[12.5px] font-semibold text-[var(--color-paper)] transition-opacity whitespace-nowrap active:scale-[0.99] ${
+                  side === "BUY" ? "bg-[var(--color-gain)]" : "bg-[var(--color-loss)]"
+                } disabled:opacity-40 disabled:cursor-not-allowed`}
               >
-                <div>{orderNotice.text}</div>
-                {orderNotice.orderId && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const found = orders.find((o) => o.id === orderNotice.orderId)
-                      if (found) setSelectedOrderReceipt(found)
-                    }}
-                    className="mt-1 font-mono text-[11px] underline"
-                  >
-                    Xem chi tiết lệnh →
-                  </button>
-                )}
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={handleSubmitOrder}
-              disabled={!canSubmit}
-              className={`h-10 w-full rounded-[var(--radius-sm)] text-[13px] font-semibold text-[var(--color-paper)] transition-opacity whitespace-nowrap active:scale-[0.98] ${
-                side === "BUY" ? "bg-[var(--color-gain)]" : "bg-[var(--color-loss)]"
-              } disabled:opacity-40 disabled:cursor-not-allowed`}
-            >
-              {submitting
-                ? "Đang gửi lệnh..."
-                : `Đặt lệnh ${orderType} ${side === "BUY" ? "Mua" : "Bán"} ${fmtNumber(validLotQty ? quantity : 0)} ${symbol}`}
-            </button>
+                {submitting
+                  ? "Đang gửi lệnh…"
+                  : `Đặt lệnh ${orderType} ${side === "BUY" ? "Mua" : "Bán"} ${
+                      previewQuantity > 0 ? fmtNumber(previewQuantity) : "—"
+                    } ${symbol}`}
+              </button>
+            </div>
           </div>
-        </Panel>
+        </aside>
       </div>
 
       {/* ====================================================================
-       * 4. SỔ LỆNH LIVE & LỊCH SỬ GIAO DỊCH
-       * ==================================================================== */}
-      <Panel>
-        <PanelHead
-          title="Sổ lệnh LIVE & Lịch sử giao dịch"
-          sub={`Tổng ${orders.length} lệnh (${openOrdersTotalCount} lệnh đang chờ khớp trên sổ) · Hỗ trợ Sửa / Hủy O(1) theo thời gian thực.`}
-          action={
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-surface-2)] p-0.5">
-                {(
-                  [
-                    { id: "ALL", label: `Tất cả (${orders.length})` },
-                    { id: "OPEN", label: `Chờ khớp (${openOrdersTotalCount})` },
-                    {
-                      id: "SYMBOL",
-                      label: `${symbol} (${orders.filter((o) => o.symbol.toUpperCase() === symbol).length})`,
-                    },
-                    { id: "BUY", label: "Mua" },
-                    { id: "SELL", label: "Bán" },
-                  ] as const
-                ).map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setLedgerFilter(tab.id)}
-                    className={`px-2.5 py-1 text-[11.5px] font-medium rounded-[4px] transition-colors whitespace-nowrap ${
-                      ledgerFilter === tab.id
-                        ? "bg-[var(--color-ink)] text-[var(--color-paper)]"
-                        : "text-[var(--color-muted)] hover:text-[var(--color-ink)]"
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
-
-              <input
-                type="text"
-                value={ledgerSearch}
-                onChange={(e) => setLedgerSearch(e.target.value)}
-                placeholder="Lọc mã CP..."
-                className="h-8 w-[150px] rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-surface)] px-2.5 text-[12px] text-[var(--color-ink)] placeholder:text-[var(--color-muted)] focus:border-[var(--color-ink)] focus:outline-none"
-              />
-            </div>
-          }
-        />
-
-        <div className="max-h-[380px] overflow-auto bg-[var(--color-surface)] overscroll-contain border-t border-[var(--color-line)]">
-          <table className="w-full text-left text-[12.5px]">
-            <thead className="sticky top-0 z-10 bg-[var(--color-surface)]">
-              <tr className="border-b border-[var(--color-line)] text-[10.5px] font-mono uppercase tracking-[0.08em] text-[var(--color-muted)] whitespace-nowrap">
-                <th className="py-2.5 pr-3">Thời gian</th>
-                <th className="py-2.5 px-3">Mã CP</th>
-                <th className="py-2.5 px-3">Loại lệnh</th>
-                <th className="py-2.5 px-3 text-right">KL khớp / Đặt</th>
-                <th className="py-2.5 px-3 text-right">Giá đặt / Khớp</th>
-                <th className="py-2.5 px-3 text-right">Phí & Thuế</th>
-                <th className="py-2.5 px-3 text-right">Giá trị / Phong tỏa</th>
-                <th className="py-2.5 pl-3 text-right">Trạng thái & Thao tác</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--color-line)]/70 font-mono tabular-nums">
-              {filteredOrders.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className="py-8 text-center font-sans text-[13px] text-[var(--color-muted)]">
-                    Chưa có lệnh giao dịch nào khớp với bộ lọc.
-                  </td>
-                </tr>
-              ) : (
-                filteredOrders.slice(0, 25).map((ord) => {
-                  const dt = formatDateTimeVi(ord.createdAt)
-                  const isOpen = ord.status === "PENDING" || ord.status === "PARTIALLY_FILLED"
-                  const isCancelled = ord.status === "CANCELLED"
-                  const filledQty = ord.filledQuantity ?? (ord.status === "FILLED" ? ord.quantity : 0)
-                  const basisQty = filledQty > 0 ? filledQty : ord.quantity
-                  const basisPrice =
-                    filledQty > 0 && ord.avgFillPrice
-                      ? ord.avgFillPrice
-                      : ord.limitPrice || ord.price
-                  const fin = computeOrderFinancials(ord.side, Number(basisPrice), Number(basisQty))
-                  const isBuy = ord.side === "BUY"
-                  const busy = actionOrderId === ord.id
-
-                  const statusMeta =
-                    ord.status === "FILLED"
-                      ? {
-                          label: "Đã khớp",
-                          cls: "bg-[var(--color-gain-soft)] text-[var(--color-gain)]",
-                        }
-                      : ord.status === "PARTIALLY_FILLED"
-                        ? {
-                            label: "Khớp 1 phần",
-                            cls: "bg-amber-500/15 text-[var(--color-ref)]",
-                          }
-                        : ord.status === "PENDING"
-                          ? {
-                              label: "Chờ khớp",
-                              cls: "bg-[var(--color-surface-2)] text-[var(--color-ink)] border border-[var(--color-line-strong)]",
-                            }
-                          : {
-                              label: isCancelled && filledQty > 0 ? "Hủy phần dư" : "Đã hủy",
-                              cls: "bg-[var(--color-surface-2)] text-[var(--color-muted)]",
-                            }
-
-                  return (
-                    <tr
-                      key={ord.id}
-                      onClick={() => setSelectedOrderReceipt(ord)}
-                      className="cursor-pointer hover:bg-[var(--color-surface-2)]/65 transition-colors"
-                    >
-                      <td className="py-2.5 pr-3 whitespace-nowrap">
-                        <span className="text-[12px] text-[var(--color-ink)]">{dt.date}</span>
-                        {dt.time && (
-                          <span className="ml-1.5 text-[11px] text-[var(--color-muted)]">{dt.time}</span>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap">
-                        <span className="font-bold text-[var(--color-ink)]">{ord.symbol}</span>
-                        {ord.sector && (
-                          <span className="ml-2 font-sans text-[11.5px] text-[var(--color-muted)]">
-                            {ord.sector}
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap">
-                        <span
-                          className={`inline-flex items-center rounded px-2 py-0.5 text-[10.5px] font-semibold ${
-                            isBuy
-                              ? "bg-[var(--color-gain-soft)] text-[var(--color-gain)]"
-                              : "bg-[var(--color-loss-soft)] text-[var(--color-loss)]"
-                          }`}
-                        >
-                          {isBuy ? "Mua" : "Bán"} · {ord.orderType || "LO"}
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-semibold text-[var(--color-ink)] whitespace-nowrap">
-                        {fmtNumber(filledQty)}/{fmtNumber(ord.quantity)} CP
-                      </td>
-                      <td className="py-2.5 px-3 text-right text-[var(--color-ink)] whitespace-nowrap">
-                        {ord.avgFillPrice && filledQty > 0 ? (
-                          <div>
-                            <div className="font-semibold">{fmtPrice(ord.avgFillPrice)} ₫</div>
-                            {isOpen && ord.limitPrice ? (
-                              <div className="text-[10.5px] text-[var(--color-muted)]">
-                                Đặt: {fmtPrice(ord.limitPrice)} ₫
-                              </div>
-                            ) : null}
-                          </div>
-                        ) : ord.orderType === "ATO" || ord.orderType === "ATC" ? (
-                          <span>{ord.orderType}</span>
-                        ) : (
-                          <span>{fmtPrice(ord.limitPrice || ord.price)} ₫</span>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 text-right text-[var(--color-muted)] whitespace-nowrap">
-                        {filledQty > 0 ? `${fmtVND(fin.fee + fin.tax)} ₫` : "—"}
-                      </td>
-                      <td
-                        className={`py-2.5 px-3 text-right font-semibold whitespace-nowrap ${
-                          isCancelled && filledQty === 0
-                            ? "text-[var(--color-muted)]"
-                            : isBuy
-                              ? "text-[var(--color-ink)]"
-                              : "text-[var(--color-gain)]"
-                        }`}
-                      >
-                        {isCancelled && filledQty === 0 ? (
-                          "—"
-                        ) : isOpen && filledQty === 0 && isBuy && (ord.lockedCash ?? 0) > 0 ? (
-                          <span className="text-[var(--color-ref)]">
-                            🔒 {fmtVND(ord.lockedCash ?? 0)} ₫
-                          </span>
-                        ) : (
-                          <>
-                            {isBuy ? "−" : "+"}
-                            {fmtVND(fin.totalCostOrProceeds)} ₫
-                          </>
-                        )}
-                      </td>
-                      <td
-                        className="py-2.5 pl-3 text-right whitespace-nowrap"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <div className="inline-flex items-center gap-1.5">
-                          <span
-                            className={`rounded-full px-2 py-0.5 font-sans text-[11px] font-medium ${statusMeta.cls}`}
-                          >
-                            {statusMeta.label}
-                          </span>
-                          {isOpen ? (
-                            <>
-                              {ord.orderType === "LO" && (
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() => openAmendDialog(ord)}
-                                  className="rounded border border-[var(--color-line-strong)] bg-[var(--color-surface)] px-2 py-0.5 font-sans text-[11px] font-medium text-[var(--color-ink)] hover:border-[var(--color-ink)] disabled:opacity-45 transition-colors"
-                                >
-                                  Sửa
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() => handleCancelOrder(ord)}
-                                className="rounded border border-[var(--color-loss)]/45 bg-[var(--color-loss-soft)] px-2 py-0.5 font-sans text-[11px] font-semibold text-[var(--color-loss)] hover:border-[var(--color-loss)] disabled:opacity-45 transition-colors"
-                              >
-                                {busy ? "…" : "Hủy"}
-                              </button>
-                            </>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                selectSymbol(ord.symbol, ord.side, ord.quantity)
-                                fillPriceInput(Number(ord.limitPrice || ord.price))
-                                window.scrollTo({ top: 0, behavior: "smooth" })
-                              }}
-                              className="rounded border border-[var(--color-line)] bg-[var(--color-surface)] px-2 py-0.5 font-sans text-[11px] font-medium text-[var(--color-ink-2)] hover:border-[var(--color-ink)] transition-colors"
-                            >
-                              Đặt lại
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  )
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </Panel>
-
-      {/* ====================================================================
-       * MODAL: SỬA LỆNH LIVE (AMEND ORDER O(1))
+       * MODAL: SỬA LỆNH CHỜ KHỚP (AMEND ORDER)
        * ==================================================================== */}
       {amendingOrder && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-enter"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[2px]"
           onClick={() => setAmendingOrder(null)}
         >
           <div
-            className="w-full max-w-[400px] rounded-[var(--radius-md)] border border-[var(--color-line-strong)] bg-[var(--color-paper)] p-5 shadow-2xl space-y-4 modal-enter"
+            role="dialog"
+            aria-label="Sửa lệnh chờ khớp"
+            className="w-full max-w-[400px] rounded-[10px] border border-[var(--color-line-strong)] bg-[var(--color-surface)] p-5 shadow-2xl space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between border-b border-[var(--color-line)] pb-3">
               <div>
-                <span className="font-mono text-[10.5px] uppercase tracking-[0.12em] text-[var(--color-muted)]">
-                  Sửa lệnh trên Sổ lệnh LIVE
+                <span className="font-mono text-[10.5px] uppercase tracking-[0.08em] text-[var(--color-muted)]">
+                  Sửa lệnh chờ khớp
                 </span>
-                <h3 className="mt-0.5 font-display text-[19px] font-semibold text-[var(--color-ink)]">
+                <h3 className="mt-0.5 text-[16px] font-semibold tracking-tight text-[var(--color-ink)]">
                   {amendingOrder.side === "BUY" ? "Mua" : "Bán"} {amendingOrder.symbol} ·{" "}
-                  {amendingOrder.orderType}
+                  {formatOrderTypeVi(amendingOrder.orderType)}
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={() => setAmendingOrder(null)}
-                className="rounded border border-[var(--color-line)] px-2 py-0.5 text-[12px] text-[var(--color-muted)] hover:text-[var(--color-ink)]"
+                aria-label="Đóng"
+                className="rounded-[5px] border border-[var(--color-line)] px-2 py-0.5 text-[12px] text-[var(--color-muted)] hover:text-[var(--color-ink)]"
               >
                 ✕
               </button>
             </div>
 
             <div className="space-y-3 text-[12.5px]">
-              <div className="rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-surface-2)] px-3 py-2 font-mono text-[11.5px] flex items-center justify-between">
+              <div className="rounded-[6px] border border-[var(--color-line)] bg-[var(--color-paper)] px-3 py-2 font-mono text-[11.5px] flex items-center justify-between">
                 <span className="font-sans text-[var(--color-muted)]">Đã khớp / Tổng đặt</span>
                 <strong className="text-[var(--color-ink)]">
                   {fmtNumber(amendingOrder.filledQuantity ?? 0)} / {fmtNumber(amendingOrder.quantity)} CP
@@ -2356,33 +2604,86 @@ export default function TradePage() {
 
               {amendingOrder.orderType === "LO" && (
                 <div>
-                  <label className="block text-[12px] text-[var(--color-muted)] mb-1">
+                  <label className="block text-[11.5px] text-[var(--color-muted)] mb-1">
                     Giá giới hạn mới (VND)
                   </label>
-                  <input
-                    type="number"
-                    step={getTickStep(Number(amendPriceInput) || amendingOrder.price || 20_000)}
-                    value={amendPriceInput}
-                    onChange={(e) => setAmendPriceInput(e.target.value)}
-                    className="h-9 w-full rounded-[var(--radius-sm)] border border-[var(--color-line-strong)] bg-[var(--color-surface)] px-3 font-mono text-[14px] font-semibold text-[var(--color-ink)] focus:border-[var(--color-ink)] focus:outline-none"
-                  />
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cur = Number(amendPriceInput) || amendingOrder.price || 20_000
+                        const st = getHoseTickStepVnd(cur)
+                        setAmendPriceInput(String(Math.max(st, cur - st)))
+                      }}
+                      className="h-9 w-9 shrink-0 rounded-[5px] border border-[var(--color-line-strong)] font-mono font-bold hover:bg-[var(--color-soft)]"
+                    >
+                      −
+                    </button>
+                    <input
+                      type="number"
+                      step={getHoseTickStepVnd(Number(amendPriceInput) || amendingOrder.price || 20_000)}
+                      value={amendPriceInput}
+                      onChange={(e) => setAmendPriceInput(e.target.value)}
+                      className="h-9 w-full rounded-[5px] border border-[var(--color-line-strong)] bg-[var(--color-surface)] px-3 text-center font-mono text-[13.5px] font-semibold text-[var(--color-ink)] focus:border-[var(--color-ink)] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cur = Number(amendPriceInput) || amendingOrder.price || 20_000
+                        const st = getHoseTickStepVnd(cur)
+                        setAmendPriceInput(String(cur + st))
+                      }}
+                      className="h-9 w-9 shrink-0 rounded-[5px] border border-[var(--color-line-strong)] font-mono font-bold hover:bg-[var(--color-soft)]"
+                    >
+                      +
+                    </button>
+                  </div>
                 </div>
               )}
 
               <div>
-                <label className="block text-[12px] text-[var(--color-muted)] mb-1">
+                <label className="block text-[11.5px] text-[var(--color-muted)] mb-1">
                   Tổng khối lượng lệnh mới (Lô 100 CP)
                 </label>
-                <input
-                  type="number"
-                  step={100}
-                  min={Math.max(100, Math.ceil(((amendingOrder.filledQuantity ?? 0) + 100) / 100) * 100)}
-                  value={amendQtyInput}
-                  onChange={(e) => setAmendQtyInput(e.target.value)}
-                  className="h-9 w-full rounded-[var(--radius-sm)] border border-[var(--color-line-strong)] bg-[var(--color-surface)] px-3 font-mono text-[14px] font-semibold text-[var(--color-ink)] focus:border-[var(--color-ink)] focus:outline-none"
-                />
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const minQ = Math.max(
+                        100,
+                        Math.ceil(((amendingOrder.filledQuantity ?? 0) + 100) / 100) * 100
+                      )
+                      const cur = Number(amendQtyInput) || amendingOrder.quantity
+                      setAmendQtyInput(String(Math.max(minQ, cur - 100)))
+                    }}
+                    className="h-9 w-9 shrink-0 rounded-[5px] border border-[var(--color-line-strong)] font-mono font-bold hover:bg-[var(--color-soft)]"
+                  >
+                    −
+                  </button>
+                  <input
+                    type="number"
+                    step={100}
+                    min={Math.max(
+                      100,
+                      Math.ceil(((amendingOrder.filledQuantity ?? 0) + 100) / 100) * 100
+                    )}
+                    value={amendQtyInput}
+                    onChange={(e) => setAmendQtyInput(e.target.value)}
+                    className="h-9 w-full rounded-[5px] border border-[var(--color-line-strong)] bg-[var(--color-surface)] px-3 text-center font-mono text-[13.5px] font-semibold text-[var(--color-ink)] focus:border-[var(--color-ink)] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cur = Number(amendQtyInput) || amendingOrder.quantity
+                      setAmendQtyInput(String(cur + 100))
+                    }}
+                    className="h-9 w-9 shrink-0 rounded-[5px] border border-[var(--color-line-strong)] font-mono font-bold hover:bg-[var(--color-soft)]"
+                  >
+                    +
+                  </button>
+                </div>
                 <p className="mt-1 text-[11px] text-[var(--color-muted)]">
-                  Giảm khối lượng khi giữ nguyên giá sẽ bảo toàn thứ tự ưu tiên thời gian (FIFO HOSE).
+                  Giảm khối lượng khi giữ nguyên giá giúp giữ nguyên thứ tự ưu tiên thời gian (FIFO HOSE).
                 </p>
               </div>
             </div>
@@ -2391,7 +2692,7 @@ export default function TradePage() {
               <button
                 type="button"
                 onClick={() => setAmendingOrder(null)}
-                className="h-9 rounded-[var(--radius-sm)] border border-[var(--color-line-strong)] bg-[var(--color-surface)] text-[12.5px] font-medium text-[var(--color-ink)]"
+                className="h-9 rounded-[6px] border border-[var(--color-line-strong)] bg-[var(--color-surface)] text-[12.5px] font-medium text-[var(--color-ink)] hover:bg-[var(--color-soft)]"
               >
                 Đóng
               </button>
@@ -2399,9 +2700,9 @@ export default function TradePage() {
                 type="button"
                 disabled={actionOrderId === amendingOrder.id}
                 onClick={handleConfirmAmend}
-                className="h-9 rounded-[var(--radius-sm)] bg-[var(--color-ink)] text-[12.5px] font-semibold text-[var(--color-paper)] disabled:opacity-45"
+                className="h-9 rounded-[6px] bg-[var(--color-ink)] text-[12.5px] font-semibold text-[var(--color-paper)] disabled:opacity-45"
               >
-                {actionOrderId === amendingOrder.id ? "Đang lưu..." : "Xác nhận sửa lệnh"}
+                {actionOrderId === amendingOrder.id ? "Đang lưu…" : "Xác nhận sửa"}
               </button>
             </div>
           </div>
@@ -2409,221 +2710,252 @@ export default function TradePage() {
       )}
 
       {/* ====================================================================
-       * DRAWER: CHI TIẾT LỆNH GIAO DỊCH
+       * COMPACT RECEIPT DIALOG: CHI TIẾT LỆNH GIAO DỊCH (ZERO VERTICAL VOID)
        * ==================================================================== */}
       {selectedOrderReceipt && (
         <div
-          className="fixed inset-0 z-50 flex justify-end bg-black/35 backdrop-blur-[2px] backdrop-enter"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[2px]"
           onClick={() => setSelectedOrderReceipt(null)}
         >
           <div
-            className="flex h-full w-full max-w-[420px] flex-col justify-between border-l border-[var(--color-line-strong)] bg-[var(--color-paper)] p-6 shadow-2xl overflow-y-auto drawer-enter"
+            role="dialog"
+            aria-label="Chi tiết lệnh giao dịch"
+            className="w-full max-w-[430px] rounded-[10px] border border-[var(--color-line-strong)] bg-[var(--color-surface)] p-5 shadow-2xl space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="space-y-5">
-              <div className="flex items-start justify-between gap-3 border-b border-[var(--color-line)] pb-4">
-                <div>
-                  <span className="font-mono text-[10.5px] uppercase tracking-[0.12em] text-[var(--color-muted)]">
-                    Chi tiết lệnh giao dịch
-                  </span>
-                  <h3 className="mt-1 font-display text-[22px] font-semibold text-[var(--color-ink)]">
-                    {selectedOrderReceipt.side === "BUY" ? "Mua" : "Bán"} {selectedOrderReceipt.symbol}
-                  </h3>
-                  <p className="text-[12px] text-[var(--color-muted)]">
-                    {selectedOrderReceipt.sector || "HOSE"}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSelectedOrderReceipt(null)}
-                  className="rounded-[var(--radius-sm)] border border-[var(--color-line)] px-2.5 py-1 text-[12px] text-[var(--color-muted)] hover:border-[var(--color-ink)] hover:text-[var(--color-ink)]"
-                >
-                  Đóng ✕
-                </button>
-              </div>
+            {(() => {
+              const filledQty =
+                selectedOrderReceipt.filledQuantity ??
+                (selectedOrderReceipt.status === "FILLED" ||
+                selectedOrderReceipt.status === "EXECUTED" ||
+                selectedOrderReceipt.status === "FILLED_REPLAY"
+                  ? selectedOrderReceipt.quantity
+                  : 0)
+              const remQty =
+                selectedOrderReceipt.remainingQuantity ??
+                Math.max(0, selectedOrderReceipt.quantity - filledQty)
+              const statusMeta = resolveTradeOrderStatusMeta(selectedOrderReceipt.status, filledQty)
+              const basisQty = filledQty > 0 ? filledQty : selectedOrderReceipt.quantity
+              const basisPrice =
+                filledQty > 0 && selectedOrderReceipt.avgFillPrice
+                  ? selectedOrderReceipt.avgFillPrice
+                  : selectedOrderReceipt.limitPrice || selectedOrderReceipt.price
+              const fin = computeOrderFinancials(
+                selectedOrderReceipt.side,
+                Number(basisPrice),
+                Number(basisQty)
+              )
+              const dt = formatDateTimeVi(selectedOrderReceipt.createdAt)
+              const isBuy = selectedOrderReceipt.side === "BUY"
+              const themeCode = classifyVnTheme(
+                selectedOrderReceipt.symbol,
+                selectedOrderReceipt.sector
+              )
+              const sectorVi = formatShortSectorName(themeCode)
 
-              {(() => {
-                const filledQty =
-                  selectedOrderReceipt.filledQuantity ??
-                  (selectedOrderReceipt.status === "FILLED" ? selectedOrderReceipt.quantity : 0)
-                const remQty =
-                  selectedOrderReceipt.remainingQuantity ??
-                  Math.max(0, selectedOrderReceipt.quantity - filledQty)
-                const basisQty = filledQty > 0 ? filledQty : selectedOrderReceipt.quantity
-                const basisPrice =
-                  filledQty > 0 && selectedOrderReceipt.avgFillPrice
-                    ? selectedOrderReceipt.avgFillPrice
-                    : selectedOrderReceipt.limitPrice || selectedOrderReceipt.price
-                const fin = computeOrderFinancials(
-                  selectedOrderReceipt.side,
-                  Number(basisPrice),
-                  Number(basisQty)
-                )
-                const dt = formatDateTimeVi(selectedOrderReceipt.createdAt)
-                const isBuy = selectedOrderReceipt.side === "BUY"
-                const statusLabel =
-                  selectedOrderReceipt.status === "FILLED"
-                    ? "Đã khớp"
-                    : selectedOrderReceipt.status === "PARTIALLY_FILLED"
-                      ? "Khớp 1 phần"
-                      : selectedOrderReceipt.status === "PENDING"
-                        ? "Đang chờ khớp"
-                        : "Đã hủy"
-
-                return (
-                  <div className="space-y-4 font-mono text-[12px] tabular-nums">
-                    <div className="rounded-[var(--radius-md)] border border-[var(--color-line)] bg-[var(--color-surface)] p-4 space-y-2.5">
-                      <div className="flex items-center justify-between">
-                        <span className="font-sans text-[var(--color-muted)]">Mã lệnh</span>
-                        <span className="text-[var(--color-ink)] font-semibold">
-                          #{String(selectedOrderReceipt.id).slice(0, 12)}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span className="font-sans text-[var(--color-muted)]">Thời gian đặt</span>
-                        <span className="text-[var(--color-ink)]">
-                          {dt.date} {dt.time}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span className="font-sans text-[var(--color-muted)]">Trạng thái</span>
-                        <span className="rounded bg-[var(--color-surface-2)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--color-ink)]">
-                          {statusLabel} · {selectedOrderReceipt.orderType || "LO"}
-                        </span>
-                      </div>
+              return (
+                <>
+                  <div className="flex items-start justify-between gap-3 border-b border-[var(--color-line)] pb-3">
+                    <div>
+                      <span className="font-mono text-[10.5px] uppercase tracking-[0.08em] text-[var(--color-muted)]">
+                        Biên lai lệnh giao dịch
+                      </span>
+                      <h3 className="mt-0.5 text-[17px] font-semibold tracking-tight text-[var(--color-ink)]">
+                        {isBuy ? "Mua" : "Bán"} {selectedOrderReceipt.symbol} ·{" "}
+                        {formatOrderTypeVi(selectedOrderReceipt.orderType)}
+                      </h3>
+                      <p className="text-[11.5px] text-[var(--color-muted)]">
+                        {resolveStockDisplayName(
+                          selectedOrderReceipt.symbol,
+                          selectedOrderReceipt.stockName
+                        ) || sectorVi}{" "}
+                        · {sectorVi} · HOSE
+                      </p>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedOrderReceipt(null)}
+                      className="rounded-[5px] border border-[var(--color-line)] px-2 py-0.5 text-[12px] text-[var(--color-muted)] hover:border-[var(--color-ink)] hover:text-[var(--color-ink)]"
+                    >
+                      Đóng ✕
+                    </button>
+                  </div>
 
-                    <div className="rounded-[var(--radius-md)] border border-[var(--color-line)] bg-[var(--color-surface)] p-4 space-y-2.5">
-                      <div className="flex items-center justify-between">
-                        <span className="font-sans text-[var(--color-muted)]">KL đã khớp / Tổng đặt</span>
-                        <strong className="text-[var(--color-ink)]">
-                          {fmtNumber(filledQty)} / {fmtNumber(selectedOrderReceipt.quantity)} CP
-                        </strong>
-                      </div>
-                      {remQty > 0 && (
-                        <div className="flex items-center justify-between">
-                          <span className="font-sans text-[var(--color-muted)]">KL đang chờ khớp</span>
-                          <span className="text-[var(--color-ref)] font-semibold">
-                            {fmtNumber(remQty)} CP
-                          </span>
-                        </div>
-                      )}
-                      <div className="flex items-center justify-between">
-                        <span className="font-sans text-[var(--color-muted)]">
-                          {filledQty > 0 ? "Giá khớp bình quân" : "Giá đặt"}
+                  <div className="divide-y divide-[var(--color-line)]/70 border-y border-[var(--color-line)] py-1 font-mono text-[12px] tabular-nums">
+                    <div className="flex items-center justify-between py-1.5">
+                      <span className="font-sans text-[var(--color-muted)]">Mã lệnh</span>
+                      <span className="text-[var(--color-ink)] font-semibold">
+                        #{String(selectedOrderReceipt.id).slice(0, 12)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between py-1.5">
+                      <span className="font-sans text-[var(--color-muted)]">Thời gian đặt</span>
+                      <span className="text-[var(--color-ink)]">
+                        {dt.date} {dt.time}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between py-1.5">
+                      <span className="font-sans text-[var(--color-muted)]">Trạng thái</span>
+                      <span className="font-sans text-[11.5px] font-semibold text-[var(--color-ink)]">
+                        {statusMeta.label}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between py-1.5">
+                      <span className="font-sans text-[var(--color-muted)]">KL đã khớp / Tổng đặt</span>
+                      <strong className="text-[var(--color-ink)]">
+                        {fmtNumber(filledQty)} / {fmtNumber(selectedOrderReceipt.quantity)} CP
+                      </strong>
+                    </div>
+                    {statusMeta.isOpen && remQty > 0 && (
+                      <div className="flex items-center justify-between py-1.5">
+                        <span className="font-sans text-[var(--color-muted)]">KL đang chờ khớp</span>
+                        <span className="text-[var(--color-ref)] font-semibold">
+                          {fmtNumber(remQty)} CP
                         </span>
-                        <strong className="text-[var(--color-ink)]">
-                          {fmtPrice(basisPrice)} ₫
-                        </strong>
                       </div>
-                      {(selectedOrderReceipt.lockedCash ?? 0) > 0 && (
-                        <div className="flex items-center justify-between">
-                          <span className="font-sans text-[var(--color-muted)]">Tiền đang phong tỏa</span>
-                          <span className="text-[var(--color-ref)]">
-                            {fmtVND(selectedOrderReceipt.lockedCash ?? 0)} ₫
-                          </span>
-                        </div>
-                      )}
-                      <div className="flex items-center justify-between">
-                        <span className="font-sans text-[var(--color-muted)]">
-                          Giá trị {filledQty > 0 ? "đã khớp" : "dự kiến"}
+                    )}
+                    <div className="flex items-center justify-between py-1.5">
+                      <span className="font-sans text-[var(--color-muted)]">
+                        {filledQty > 0 ? "Giá khớp bình quân" : "Giá đặt"}
+                      </span>
+                      <strong className="text-[var(--color-ink)]">{fmtPrice(basisPrice)} ₫</strong>
+                    </div>
+                    {(selectedOrderReceipt.lockedCash ?? 0) > 0 && (
+                      <div className="flex items-center justify-between py-1.5">
+                        <span className="font-sans text-[var(--color-muted)]">Tiền đang phong tỏa</span>
+                        <span className="text-[var(--color-ref)]">
+                          {fmtVND(selectedOrderReceipt.lockedCash ?? 0)} ₫
                         </span>
-                        <span className="text-[var(--color-ink-2)]">{fmtVND(fin.gross)} ₫</span>
                       </div>
-                      <div className="flex items-center justify-between">
-                        <span className="font-sans text-[var(--color-muted)]">Phí giao dịch (0,10%)</span>
-                        <span className="text-[var(--color-loss)]">−{fmtVND(fin.fee)} ₫</span>
-                      </div>
-                      {!isBuy && (
-                        <div className="flex items-center justify-between">
-                          <span className="font-sans text-[var(--color-muted)]">Thuế bán (0,10%)</span>
-                          <span className="text-[var(--color-loss)]">−{fmtVND(fin.tax)} ₫</span>
-                        </div>
-                      )}
-                      <div className="flex items-center justify-between border-t border-[var(--color-line)] pt-2.5 text-[13.5px]">
-                        <span className="font-sans font-semibold text-[var(--color-ink)]">
-                          {isBuy ? "Tổng thanh toán" : "Tiền ròng nhận về"}
+                    )}
+                    <div className="flex items-center justify-between py-1.5">
+                      <span className="font-sans text-[var(--color-muted)]">
+                        Giá trị {filledQty > 0 ? "đã khớp" : statusMeta.isCancelled ? "khớp" : "dự kiến"}
+                      </span>
+                      <span className="text-[var(--color-ink-2)]">
+                        {statusMeta.isCancelled && filledQty === 0 ? "0 ₫" : `${fmtVND(fin.gross)} ₫`}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between py-1.5">
+                      <span className="font-sans text-[var(--color-muted)]">Phí giao dịch (0,10%)</span>
+                      <span
+                        className={
+                          statusMeta.isCancelled && filledQty === 0
+                            ? "text-[var(--color-muted)]"
+                            : "text-[var(--color-loss)]"
+                        }
+                      >
+                        {statusMeta.isCancelled && filledQty === 0 ? "0 ₫" : `−${fmtVND(fin.fee)} ₫`}
+                      </span>
+                    </div>
+                    {!isBuy && (
+                      <div className="flex items-center justify-between py-1.5">
+                        <span className="font-sans text-[var(--color-muted)]">Thuế bán (0,10%)</span>
+                        <span
+                          className={
+                            statusMeta.isCancelled && filledQty === 0
+                              ? "text-[var(--color-muted)]"
+                              : "text-[var(--color-loss)]"
+                          }
+                        >
+                          {statusMeta.isCancelled && filledQty === 0 ? "0 ₫" : `−${fmtVND(fin.tax)} ₫`}
                         </span>
-                        <strong className={isBuy ? "text-[var(--color-ink)]" : "text-[var(--color-gain)]"}>
-                          {isBuy ? "−" : "+"}
-                          {fmtVND(fin.totalCostOrProceeds)} ₫
-                        </strong>
                       </div>
+                    )}
+                    <div className="flex items-center justify-between py-2 text-[13.5px]">
+                      <span className="font-sans font-semibold text-[var(--color-ink)]">
+                        {isBuy ? "Tổng thanh toán" : "Tiền ròng nhận về"}
+                      </span>
+                      <strong
+                        className={
+                          statusMeta.isCancelled && filledQty === 0
+                            ? "text-[var(--color-muted)]"
+                            : isBuy
+                              ? "text-[var(--color-ink)]"
+                              : "text-[var(--color-gain)]"
+                        }
+                      >
+                        {statusMeta.isCancelled && filledQty === 0
+                          ? "0 ₫"
+                          : `${isBuy ? "−" : "+"}${fmtVND(fin.totalCostOrProceeds)} ₫`}
+                      </strong>
                     </div>
                   </div>
-                )
-              })()}
-            </div>
 
-            {selectedOrderReceipt.status === "PENDING" ||
-            selectedOrderReceipt.status === "PARTIALLY_FILLED" ? (
-              <div className="mt-6 grid grid-cols-2 gap-2.5 pt-4 border-t border-[var(--color-line)]">
-                {selectedOrderReceipt.orderType === "LO" ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const target = selectedOrderReceipt
-                      setSelectedOrderReceipt(null)
-                      openAmendDialog(target)
-                    }}
-                    className="rounded-[var(--radius-sm)] border border-[var(--color-line-strong)] bg-[var(--color-surface)] py-2.5 text-[12.5px] font-semibold text-[var(--color-ink)] hover:border-[var(--color-ink)] transition-colors"
-                  >
-                    Sửa lệnh này
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      selectSymbol(selectedOrderReceipt.symbol)
-                      setSelectedOrderReceipt(null)
-                    }}
-                    className="rounded-[var(--radius-sm)] border border-[var(--color-line-strong)] bg-[var(--color-surface)] py-2.5 text-[12.5px] font-medium text-[var(--color-ink)] hover:border-[var(--color-ink)] transition-colors"
-                  >
-                    Xem biểu đồ {selectedOrderReceipt.symbol}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  disabled={actionOrderId === selectedOrderReceipt.id}
-                  onClick={() => handleCancelOrder(selectedOrderReceipt)}
-                  className="rounded-[var(--radius-sm)] bg-[var(--color-loss)] py-2.5 text-[12.5px] font-semibold text-[var(--color-paper)] hover:opacity-90 disabled:opacity-45 transition-opacity"
-                >
-                  Hủy phần chờ khớp
-                </button>
-              </div>
-            ) : (
-              <div className="mt-6 grid grid-cols-2 gap-2.5 pt-4 border-t border-[var(--color-line)]">
-                <button
-                  type="button"
-                  onClick={() => {
-                    selectSymbol(selectedOrderReceipt.symbol)
-                    setSelectedOrderReceipt(null)
-                  }}
-                  className="rounded-[var(--radius-sm)] border border-[var(--color-line-strong)] bg-[var(--color-surface)] py-2.5 text-[12.5px] font-medium text-[var(--color-ink)] hover:border-[var(--color-ink)] transition-colors"
-                >
-                  Xem biểu đồ {selectedOrderReceipt.symbol}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    selectSymbol(
-                      selectedOrderReceipt.symbol,
-                      selectedOrderReceipt.side,
-                      selectedOrderReceipt.quantity
-                    )
-                    fillPriceInput(Number(selectedOrderReceipt.limitPrice || selectedOrderReceipt.price))
-                    setSelectedOrderReceipt(null)
-                    window.scrollTo({ top: 0, behavior: "smooth" })
-                  }}
-                  className="rounded-[var(--radius-sm)] bg-[var(--color-ink)] py-2.5 text-[12.5px] font-semibold text-[var(--color-paper)] hover:opacity-90 transition-opacity"
-                >
-                  Đặt lại lệnh này
-                </button>
-              </div>
-            )}
+                  {statusMeta.isOpen ? (
+                    <div className="grid grid-cols-2 gap-2">
+                      {selectedOrderReceipt.orderType === "LO" ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const target = selectedOrderReceipt
+                            setSelectedOrderReceipt(null)
+                            openAmendDialog(target)
+                          }}
+                          className="h-9 rounded-[6px] border border-[var(--color-line-strong)] bg-[var(--color-surface)] text-[12.5px] font-semibold text-[var(--color-ink)] hover:border-[var(--color-ink)] transition-colors"
+                        >
+                          Sửa lệnh này
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            selectSymbol(selectedOrderReceipt.symbol)
+                            setWorkspaceView("chart")
+                            setSelectedOrderReceipt(null)
+                          }}
+                          className="h-9 rounded-[6px] border border-[var(--color-line-strong)] bg-[var(--color-surface)] text-[12.5px] font-medium text-[var(--color-ink)] hover:border-[var(--color-ink)] transition-colors"
+                        >
+                          Xem biểu đồ {selectedOrderReceipt.symbol}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={actionOrderId === selectedOrderReceipt.id}
+                        onClick={() => handleCancelOrder(selectedOrderReceipt)}
+                        className="h-9 rounded-[6px] bg-[var(--color-loss)] text-[12.5px] font-semibold text-[var(--color-paper)] hover:opacity-90 disabled:opacity-45 transition-opacity"
+                      >
+                        Hủy phần chờ khớp
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          selectSymbol(selectedOrderReceipt.symbol)
+                          setWorkspaceView("chart")
+                          setSelectedOrderReceipt(null)
+                        }}
+                        className="h-9 rounded-[6px] border border-[var(--color-line-strong)] bg-[var(--color-surface)] text-[12.5px] font-medium text-[var(--color-ink)] hover:border-[var(--color-ink)] transition-colors"
+                      >
+                        Xem biểu đồ {selectedOrderReceipt.symbol}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          selectSymbol(
+                            selectedOrderReceipt.symbol,
+                            selectedOrderReceipt.side,
+                            selectedOrderReceipt.quantity
+                          )
+                          fillPriceInput(
+                            Number(selectedOrderReceipt.limitPrice || selectedOrderReceipt.price)
+                          )
+                          setSelectedOrderReceipt(null)
+                        }}
+                        className="h-9 rounded-[6px] bg-[var(--color-ink)] text-[12.5px] font-semibold text-[var(--color-paper)] hover:opacity-90 transition-opacity"
+                      >
+                        Đặt lại lệnh này
+                      </button>
+                    </div>
+                  )}
+                </>
+              )
+            })()}
           </div>
         </div>
       )}
-    </Page>
+    </div>
   )
 }

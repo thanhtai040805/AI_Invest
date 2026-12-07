@@ -8,6 +8,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react"
+import dynamic from "next/dynamic"
 import { createPortal } from "react-dom"
 import {
   BookOpenText,
@@ -28,8 +29,12 @@ import { useResource } from "../lib/api/use-resource"
 import { useRealtimeMarket } from "../lib/use-realtime"
 import { trackUserActivity } from "../lib/analytics-beacon"
 import { acquireBodyScrollLock } from "../lib/scroll-lock"
-import { StockDetailModal } from "./StockDetailView"
 import { PercentChange } from "./ui"
+
+const StockDetailModal = dynamic(
+  () => import("./StockDetailView").then((m) => m.StockDetailModal),
+  { ssr: false }
+)
 
 interface NavItem {
   label: string
@@ -76,9 +81,10 @@ function subscribeSidebar(callback: () => void) {
 function getSidebarCollapsedSnapshot(): boolean {
   try {
     const raw = window.localStorage.getItem(SIDEBAR_STORAGE_KEY)
-    return raw === null ? true : raw === "1"
+    if (raw !== null) return raw === "1"
+    return typeof window !== "undefined" && window.innerWidth < 1280
   } catch {
-    return true
+    return false
   }
 }
 
@@ -106,14 +112,16 @@ function useIsApplePlatform(): boolean {
 const numberValue = (value: unknown) =>
   value == null || value === "" || !Number.isFinite(Number(value)) ? null : Number(value)
 
+const HOSE_PHASE_FORMATTER = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Ho_Chi_Minh",
+  weekday: "short",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+})
+
 function getHoseSessionPhase(now: Date): string {
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Asia/Ho_Chi_Minh",
-    weekday: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).formatToParts(now)
+  const parts = HOSE_PHASE_FORMATTER.formatToParts(now)
   const weekday = parts.find((p) => p.type === "weekday")?.value ?? "Mon"
   if (weekday === "Sat" || weekday === "Sun") return "Nghỉ cuối tuần"
   const hh = Number(parts.find((p) => p.type === "hour")?.value ?? 0)
@@ -153,12 +161,13 @@ function UserMenu() {
       .join("") || "AI"
 
   useEffect(() => {
+    if (!open) return
     const onDoc = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
     }
     document.addEventListener("mousedown", onDoc)
     return () => document.removeEventListener("mousedown", onDoc)
-  }, [])
+  }, [open])
 
   return (
     <div ref={ref} className="relative">
@@ -206,6 +215,8 @@ function TopBar({ onSearch }: { onSearch: () => void }) {
   const { path, navigate } = useRouter()
   const isApple = useIsApplePlatform()
   const market = useResource(() => marketApi.indices(), [])
+  const eodBreadth = useResource(() => marketApi.breadth(), [])
+  const eodLiquidity = useResource(() => marketApi.liquidity(), [])
   const [nowMs, setNowMs] = useState(() => Date.now())
 
   useEffect(() => {
@@ -281,7 +292,20 @@ function TopBar({ onSearch }: { onSearch: () => void }) {
   const vniFlashClass =
     indexFlash.dir === "gain" ? "tick-up" : indexFlash.dir === "loss" ? "tick-down" : ""
 
-  const totalBillion = numberValue(liquidity?.totalValueBillion)
+  const rawEodBreadth = eodBreadth.data as { advancers?: unknown; decliners?: unknown; unchanged?: unknown } | null
+  const activeBreadth =
+    breadth ??
+    (numberValue(rawEodBreadth?.advancers) != null && numberValue(rawEodBreadth?.decliners) != null
+      ? {
+          advancers: Number(rawEodBreadth!.advancers),
+          decliners: Number(rawEodBreadth!.decliners),
+          unchanged: numberValue(rawEodBreadth?.unchanged) ?? undefined,
+        }
+      : null)
+
+  const rawEodLiq = eodLiquidity.data as { totalValueBillion?: unknown } | null
+  const totalBillion =
+    numberValue(liquidity?.totalValueBillion) ?? numberValue(rawEodLiq?.totalValueBillion)
 
   return (
     <header className="sticky top-0 z-40 h-12 bg-surface border-b border-line flex items-center gap-2 px-3.5 md:px-5 shrink-0">
@@ -338,24 +362,31 @@ function TopBar({ onSearch }: { onSearch: () => void }) {
           vniFlashClass,
         )}
 
-        {stat(
-          "VN30",
-          indices?.vn30Val ?? "—",
-          indices?.vn30Pct == null ? (
-            <span className="text-muted">—</span>
-          ) : (
-            <PercentChange value={indices.vn30Pct} className="text-[11px]" arrow={false} />
-          ),
-          "hidden lg:flex",
-        )}
+        {indices?.vn30Val &&
+          stat(
+            "VN30",
+            indices.vn30Val,
+            indices.vn30Pct == null ? (
+              <span className="text-muted">—</span>
+            ) : (
+              <PercentChange value={indices.vn30Pct} className="text-[11px]" arrow={false} />
+            ),
+            "hidden lg:flex",
+          )}
 
         {stat(
-          "Độ rộng",
-          breadth ? (
-            <span className="flex items-center gap-1">
-              <span className="text-gain">{breadth.advancers}↑</span>
-              <span className="text-muted">·</span>
-              <span className="text-loss">{breadth.decliners}↓</span>
+          "Độ rộng HOSE",
+          activeBreadth ? (
+            <span className="flex items-center gap-1.5">
+              <span className="text-gain font-medium">{activeBreadth.advancers}↑</span>
+              {activeBreadth.unchanged != null && (
+                <>
+                  <span className="text-line-strong">·</span>
+                  <span className="text-ref">{activeBreadth.unchanged}=</span>
+                </>
+              )}
+              <span className="text-line-strong">·</span>
+              <span className="text-loss font-medium">{activeBreadth.decliners}↓</span>
             </span>
           ) : (
             "—"
@@ -401,7 +432,7 @@ type nodeOrStr = ReactNode
 function Sidebar({ suppressTips = false }: { suppressTips?: boolean }) {
   const { path } = useRouter()
   const isApple = useIsApplePlatform()
-  const collapsed = useSyncExternalStore(subscribeSidebar, getSidebarCollapsedSnapshot, () => true)
+  const collapsed = useSyncExternalStore(subscribeSidebar, getSidebarCollapsedSnapshot, () => false)
   const [hoveredTip, setHoveredTip] = useState<{ label: string; top: number; left: number } | null>(
     null,
   )
@@ -763,9 +794,14 @@ function CommandPalette({ onClose }: { onClose: () => void }) {
             placeholder={`Nhập mã CP, tên công ty (HPG, FPT, VCB) hoặc điều hướng… (${isApple ? "⌘K" : "Ctrl K"})`}
             className="flex-1 bg-transparent outline-none text-[13.5px] text-ink placeholder:text-muted"
           />
-          <kbd className="text-[10px] font-mono bg-soft border border-line rounded px-1.5 py-0.5 text-muted">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Đóng hộp thoại (Esc)"
+            className="text-[10px] font-mono bg-soft hover:bg-raised border border-line hover:border-line-strong rounded px-1.5 py-0.5 text-secondary hover:text-ink transition-colors"
+          >
             ESC
-          </kbd>
+          </button>
         </div>
         <div className="max-h-[52vh] overflow-y-auto bg-surface overscroll-contain py-2">
           {grouped.map((grp) => (
@@ -854,11 +890,20 @@ export function Shell({ children }: { children: ReactNode }) {
       })
     }
     window.addEventListener(STOCK_MODAL_EVENT, onOpenModal)
+    const initialStock = new URLSearchParams(window.location.search)
+      .get("stock")
+      ?.trim()
+      .toUpperCase()
+    if (initialStock) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setModalState({ symbol: initialStock, symbols: [] })
+    }
     return () => window.removeEventListener(STOCK_MODAL_EVENT, onOpenModal)
   }, [])
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
+    setCmd(false)
     setModalState((prev) => (prev.symbol ? { symbol: null, symbols: [] } : prev))
     if (path && !path.startsWith("/admin")) {
       trackUserActivity({ eventType: "PAGE_VIEW", route: path })
@@ -877,19 +922,22 @@ export function Shell({ children }: { children: ReactNode }) {
   }, [modalState.symbol, path])
 
   const overlayOpen = cmd || Boolean(modalState.symbol)
+  // StockDetailModal manages its own scroll lock; lock here only for CommandPalette
   useEffect(() => {
-    if (!overlayOpen) return
+    if (!cmd) return
     return acquireBodyScrollLock()
-  }, [overlayOpen])
+  }, [cmd])
 
   const activeIdx = modalState.symbol ? modalState.symbols.indexOf(modalState.symbol) : -1
 
   return (
     <div className="flex min-h-dvh bg-paper">
-      <Sidebar suppressTips={overlayOpen} />
-      <div className="flex-1 flex flex-col min-w-0 bg-paper">
-        <TopBar onSearch={() => setCmd(true)} />
-        <main className="flex-1 min-w-0 bg-paper">{children}</main>
+      <div className="flex flex-1 min-w-0 bg-paper" inert={overlayOpen || undefined}>
+        <Sidebar suppressTips={overlayOpen} />
+        <div className="flex-1 flex flex-col min-w-0 bg-paper">
+          <TopBar onSearch={() => setCmd(true)} />
+          <main className="flex-1 min-w-0 bg-paper">{children}</main>
+        </div>
       </div>
       {cmd && <CommandPalette onClose={() => setCmd(false)} />}
       {modalState.symbol && (

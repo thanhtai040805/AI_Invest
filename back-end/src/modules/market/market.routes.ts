@@ -783,7 +783,9 @@ async function dbSectorStrength(requestedWeighting: 'cap_25' | 'equal' = 'cap_25
 async function dbSuperStocks(filterSymbol?: string) {
   const symKey = filterSymbol ? filterSymbol.trim().toUpperCase() : 'ALL';
   const basePayload = await cached(`market:super-stocks:v7:${symKey}`, 120, async () => {
-    const rows = await prisma.$queryRaw<Array<Record<string, unknown>>>`
+    let vsaQueryFailed = false;
+    const [rows, vsaRows, flowRows] = await Promise.all([
+      prisma.$queryRaw<Array<Record<string, unknown>>>`
       WITH date_range AS (
         SELECT date
         FROM market_data_daily
@@ -982,13 +984,11 @@ async function dbSuperStocks(filterSymbol?: string) {
           OR COALESCE(a.vol_ma10, a.vol_ma20) >= 50000
           OR COALESCE(a.avg_val_20d, 0) >= 3000000000
         )
-    `;
-
-    let vsaQueryFailed = false;
-    const [vsaRows, flowRows] = await Promise.all([
+    `,
       prisma.$queryRaw<Array<{
-        symbol: string;
-        date: Date;
+        max_date: Date | null;
+        symbol: string | null;
+        date: Date | null;
         ru_nen: boolean;
         test_cung: boolean;
         dong_tien: boolean;
@@ -1004,7 +1004,11 @@ async function dbSuperStocks(filterSymbol?: string) {
         vni_above_ma50: boolean;
         trading_top5_signal: boolean;
       }>>`
-        SELECT v.symbol, v.date, v.ru_nen, v.test_cung, v.dong_tien, v.mo_mua,
+        WITH latest_vsa AS (
+          SELECT MAX(date) AS max_date FROM vsa_signals_daily
+        )
+        SELECT lv.max_date,
+               v.symbol, v.date, v.ru_nen, v.test_cung, v.dong_tien, v.mo_mua,
                v.vsa_score::float8 AS vsa_score, v.signal_tier,
                v.quiet_leader_score::float8 AS quiet_leader_score,
                v.pos_60d::float8 AS pos_60d,
@@ -1014,8 +1018,11 @@ async function dbSuperStocks(filterSymbol?: string) {
                v.ret_5d::float8 AS ret_5d,
                v.vni_above_ma50,
                v.trading_top5_signal
-        FROM vsa_signals_daily v
-        WHERE v.date = (SELECT MAX(date) FROM vsa_signals_daily)
+        FROM latest_vsa lv
+        LEFT JOIN vsa_signals_daily v
+          ON v.date = lv.max_date
+         AND (${filterSymbol ?? null}::text IS NULL OR v.symbol = ${filterSymbol ?? null})
+        WHERE lv.max_date IS NOT NULL
       `.catch((err) => {
         vsaQueryFailed = true;
         console.warn('[market/super-stocks] vsa_signals_daily query failed (failing closed in v2 mode):', err);
@@ -1032,6 +1039,7 @@ async function dbSuperStocks(filterSymbol?: string) {
                  ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY date DESC) AS rn
           FROM daily_order_flow
           WHERE (buy_active_vol + sell_active_vol) > 0
+            AND (${filterSymbol ?? null}::text IS NULL OR symbol = ${filterSymbol ?? null})
         )
         SELECT symbol,
                COUNT(*)::int AS sessions,
@@ -1046,12 +1054,15 @@ async function dbSuperStocks(filterSymbol?: string) {
       }),
     ]);
 
-    const vsaBySymbol = new Map(vsaRows.map((r) => [r.symbol, r]));
+    const vsaBySymbol = new Map(
+      vsaRows.filter((r): r is typeof r & { symbol: string } => Boolean(r.symbol)).map((r) => [r.symbol, r]),
+    );
     const flowBySymbol = new Map(flowRows.map((r) => [r.symbol, r]));
-    const hasVsaV2 = vsaRows.length > 0;
+    const latestVsaDate = vsaRows[0]?.max_date ?? vsaRows[0]?.date ?? null;
+    const hasVsaV2 = latestVsaDate !== null;
     // Fail closed on transient DB error: never silently re-enable legacy negative-EV mo_mua / bottom_score
     const vsaV2Mode = hasVsaV2 || vsaQueryFailed;
-    const vsaAsOf = vsaRows[0]?.date ? new Date(vsaRows[0].date).toISOString().slice(0, 10) : null;
+    const vsaAsOf = latestVsaDate ? new Date(latestVsaDate).toISOString().slice(0, 10) : null;
     const rawAsOf = rows[0]?.as_of;
     const asOfStr = rawAsOf ? new Date(rawAsOf as string | Date).toISOString().slice(0, 10) : null;
     const vsaStale = vsaQueryFailed || (hasVsaV2 && asOfStr !== null && vsaAsOf !== asOfStr);
@@ -1172,16 +1183,18 @@ router.get('/breadth', (req, res, next) =>
 );
 
 router.get('/liquidity', (req, res, next) =>
-  handle(req, res, next, async () => {
-    const live = await aiEngineService.getLiquidity().catch(() => null) as Payload | null;
-    const value = live?.totalValueBillion;
-    const updatedAt = Date.parse(String(live?.lastUpdate ?? ''));
-    const fresh = updatedAt > 0 && Date.now() - updatedAt < 15_000;
-    if (value != null && Number.isFinite(Number(value)) && Number(value) > 0 && fresh) {
-      return { ...live, approximate: false, stale: false };
-    }
-    return dbLiquidity();
-  }),
+  handle(req, res, next, () =>
+    cached('market:liquidity:v1', 8, async () => {
+      const live = await aiEngineService.getLiquidity().catch(() => null) as Payload | null;
+      const value = live?.totalValueBillion;
+      const updatedAt = Date.parse(String(live?.lastUpdate ?? ''));
+      const fresh = updatedAt > 0 && Date.now() - updatedAt < 15_000;
+      if (value != null && Number.isFinite(Number(value)) && Number(value) > 0 && fresh) {
+        return { ...live, approximate: false, stale: false };
+      }
+      return dbLiquidity();
+    }),
+  ),
 );
 
 router.get('/orderbooks', (req, res, next) => handle(req, res, next, async () => {
@@ -1269,13 +1282,16 @@ router.get('/heatmap', (req, res, next) => handle(req, res, next, () =>
 
 router.get('/news', (req, res, next) => {
   const symbol = req.query.symbol as string | undefined;
+  const cleanSymbol = symbol ? symbol.trim().toUpperCase() : '';
   const limit = Math.min(parseInt(req.query.limit as string, 10) || 30, 200);
-  return handle(req, res, next, async () => {
-    const where = symbol ? `WHERE symbol = $1` : ``;
-    const sql = `SELECT id, symbol, title, url, published_date, article_content, article_pdf_text, sentiment_score FROM news_events ${where} ORDER BY published_date DESC LIMIT $${symbol ? 2 : 1}::int`;
-    const params = symbol ? [symbol.toUpperCase(), limit] : [limit];
-    return prisma.$queryRawUnsafe(sql, ...params);
-  });
+  return handle(req, res, next, () =>
+    cached(`market:news:v2:${cleanSymbol || 'ALL'}:${limit}`, 30, async () => {
+      const where = cleanSymbol ? `WHERE symbol = $1` : ``;
+      const sql = `SELECT id, symbol, title, url, published_date, LEFT(article_content, 480) AS article_content, sentiment_score FROM news_events ${where} ORDER BY published_date DESC LIMIT $${cleanSymbol ? 2 : 1}::int`;
+      const params = cleanSymbol ? [cleanSymbol, limit] : [limit];
+      return prisma.$queryRawUnsafe(sql, ...params);
+    }),
+  );
 });
 
 router.get('/search', (req, res, next) => {

@@ -1,6 +1,6 @@
 "use client"
 
-import React, { useEffect, useState } from "react"
+import React, { useState } from "react"
 import { createPortal } from "react-dom"
 import { TvIcon } from "../icons/tv-icons"
 import { TV_DRAWING_TOOL_MAP } from "../drawings/tool-groups"
@@ -33,7 +33,6 @@ export interface ObjectTreeModalProps {
 
 export const ObjectTreeModal: React.FC<ObjectTreeModalProps> = ({
   isOpen,
-  isDark = false,
   symbol,
   activeCandle,
   hoveredBarIndex,
@@ -49,39 +48,30 @@ export const ObjectTreeModal: React.FC<ObjectTreeModalProps> = ({
   onRemoveIndicator,
   onClearAllDrawings,
 }) => {
-  const [mounted, setMounted] = useState(false)
   const [tab, setTab] = useState<"tree" | "data">("tree")
 
-  useEffect(() => {
-    setMounted(true)
-  }, [])
-
-  if (!isOpen || !mounted) return null
+  if (!isOpen || typeof document === "undefined") return null
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[9999] flex items-center justify-end bg-black/40 backdrop-blur-xs"
+      className="fixed inset-0 z-[9999] flex items-center justify-end bg-black/35 backdrop-blur-[2px]"
       onClick={onClose}
     >
       <div
         data-name="object-tree-dialog"
         onClick={(e) => e.stopPropagation()}
-        className={`w-full max-w-md h-full border-l shadow-2xl flex flex-col ${
-          isDark
-            ? "bg-[#1E222D] border-[#2A2E39] text-[#D1D4DC]"
-            : "bg-white border-[#E0E3EB] text-[#131722]"
-        }`}
+        className="w-full max-w-md h-full border-l border-[var(--color-line-strong)] bg-[var(--color-surface)] text-[var(--color-ink)] shadow-2xl flex flex-col"
       >
         {/* Header with Tabs */}
-        <div className="px-4 py-3 border-b border-current/10 flex items-center justify-between">
+        <div className="px-4 py-3 border-b border-[var(--color-line)] flex items-center justify-between">
           <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => setTab("tree")}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+              className={`px-3 py-1.5 rounded-[6px] text-xs font-semibold transition-colors ${
                 tab === "tree"
-                  ? "bg-[#2962FF] text-white"
-                  : "hover:bg-black/5 dark:hover:bg-white/5 opacity-75"
+                  ? "bg-[var(--color-ink)] text-[var(--color-paper)]"
+                  : "text-[var(--color-muted)] hover:bg-[var(--color-soft)] hover:text-[var(--color-ink)]"
               }`}
             >
               Cây đối tượng ({indicators.length + drawings.length})
@@ -89,10 +79,10 @@ export const ObjectTreeModal: React.FC<ObjectTreeModalProps> = ({
             <button
               type="button"
               onClick={() => setTab("data")}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+              className={`px-3 py-1.5 rounded-[6px] text-xs font-semibold transition-colors ${
                 tab === "data"
-                  ? "bg-[#2962FF] text-white"
-                  : "hover:bg-black/5 dark:hover:bg-white/5 opacity-75"
+                  ? "bg-[var(--color-ink)] text-[var(--color-paper)]"
+                  : "text-[var(--color-muted)] hover:bg-[var(--color-soft)] hover:text-[var(--color-ink)]"
               }`}
             >
               Cửa sổ dữ liệu
@@ -101,7 +91,8 @@ export const ObjectTreeModal: React.FC<ObjectTreeModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
+            aria-label="Đóng"
+            className="w-7 h-7 rounded-[6px] flex items-center justify-center text-[var(--color-muted)] hover:text-[var(--color-ink)] hover:bg-[var(--color-soft)]"
           >
             ✕
           </button>

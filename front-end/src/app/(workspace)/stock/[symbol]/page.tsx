@@ -1,20 +1,11 @@
-"use client"
+import { redirect } from "next/navigation"
 
-import { useEffect } from "react"
-import { useParams, useRouter } from "next/navigation"
-
-export default function StockDetailRedirectPage() {
-  const { symbol } = useParams<{ symbol: string }>()
-  const router = useRouter()
+export default async function StockDetailRedirectPage({
+  params,
+}: {
+  params: Promise<{ symbol: string }>
+}) {
+  const { symbol } = await params
   const cleanSymbol = (symbol || "HPG").trim().toUpperCase()
-
-  useEffect(() => {
-    router.replace(`/trade?symbol=${encodeURIComponent(cleanSymbol)}`)
-  }, [cleanSymbol, router])
-
-  return (
-    <div className="flex min-h-[40vh] items-center justify-center text-[13px] text-muted font-mono">
-      Đang mở bảng phân tích {cleanSymbol}…
-    </div>
-  )
+  redirect(`/trade?symbol=${encodeURIComponent(cleanSymbol)}`)
 }

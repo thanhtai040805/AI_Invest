@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { tokenStore } from "./api/client"
 import { getSocket, retainStock } from "./socket"
 
@@ -32,12 +32,25 @@ export interface PortfolioSnapshot {
 }
 type PriceTick = { price: number; receivedAt: number }
 
-/** Reuse symbol subscriptions; batch prices once/second, reload account state once/minute. */
+/** Reuse symbol subscriptions; batch live ticks at 1Hz, zero idle re-renders when prices & staleness are unchanged. */
 export function usePortfolio(base: PortfolioSnapshot | null | undefined, reload: () => Promise<void>) {
   const [live, setLive] = useState<{ accountId: string; ticks: Record<string, PriceTick> } | null>(null)
-  const [now, setNow] = useState(() => Date.now())
+  const [evalNow, setEvalNow] = useState(0)
+  const liveRef = useRef<{ accountId: string; ticks: Record<string, PriceTick> } | null>(null)
+  const baseRef = useRef(base)
+  const staleMaskRef = useRef("")
+
   const accountId = base?.summary.accountId
-  const symbols = base?.positions.map(p => p.symbol).sort().join(",") ?? ""
+  const symbols = base?.positions.map(p => p.symbol).toSorted().join(",") ?? ""
+
+  useEffect(() => {
+    baseRef.current = base
+  }, [base])
+
+  useEffect(() => {
+    liveRef.current = live
+  }, [live])
+
   useEffect(() => {
     if (!accountId) return
     const socket = getSocket()
@@ -59,18 +72,51 @@ export function usePortfolio(base: PortfolioSnapshot | null | undefined, reload:
     })
     let elapsed = 0
     const timer = setInterval(() => {
-      setNow(Date.now())
-      if (Object.keys(pending).length) {
+      const nowMs = Date.now()
+      const pendingKeys = Object.keys(pending)
+      if (pendingKeys.length > 0) {
         const batch = { ...pending }
-        for (const symbol of Object.keys(pending)) delete pending[symbol]
+        for (const symbol of pendingKeys) delete pending[symbol]
         setLive(previous => {
           const ticks = previous?.accountId === accountId ? { ...previous.ticks } : {}
+          let changed = previous?.accountId !== accountId
           for (const [symbol, tick] of Object.entries(batch)) {
-            if (!ticks[symbol] || tick.receivedAt >= ticks[symbol].receivedAt) ticks[symbol] = tick
+            const prevTick = ticks[symbol]
+            if (!prevTick || tick.receivedAt >= prevTick.receivedAt) {
+              if (!prevTick || prevTick.price !== tick.price || prevTick.receivedAt !== tick.receivedAt) {
+                changed = true
+              }
+              ticks[symbol] = tick
+            }
           }
-          return { accountId, ticks }
+          if (!changed && previous) return previous
+          const next = { accountId, ticks }
+          liveRef.current = next
+          return next
         })
+        setEvalNow(nowMs)
       }
+
+      // Only trigger a re-render for staleness when at least one position's boolean stale flag flips
+      const curBase = baseRef.current
+      if (curBase?.positions.length) {
+        const curLive = liveRef.current
+        const nextMask = curBase.positions
+          .map(pos => {
+            const tick = curLive?.accountId === accountId ? curLive.ticks[pos.symbol] : undefined
+            const newer = tick && tick.receivedAt > Date.parse(pos.priceAsOf ?? "")
+            const useTick = Boolean(tick && (newer || !pos.priceAsOf))
+            const receivedAt = useTick ? tick!.receivedAt : Date.parse(pos.priceAsOf ?? "")
+            const isStale = useTick ? nowMs - receivedAt > 30_000 : Boolean(pos.stale) || nowMs - receivedAt > 30_000
+            return `${pos.symbol}:${isStale ? 1 : 0}`
+          })
+          .join("|")
+        if (nextMask !== staleMaskRef.current) {
+          staleMaskRef.current = nextMask
+          setEvalNow(nowMs)
+        }
+      }
+
       if (++elapsed % 60 === 0 && document.visibilityState === "visible") void reload()
     }, 1000)
     const syncAccountRoom = () => {
@@ -93,6 +139,7 @@ export function usePortfolio(base: PortfolioSnapshot | null | undefined, reload:
 
   return useMemo(() => {
     if (!base) return null
+    const refNow = evalNow || Date.parse(base.summary.valuedAt) || 0
     const positions = base.positions.map(position => {
       const tick = live?.accountId === accountId ? live.ticks[position.symbol] : undefined
       const newer = tick && tick.receivedAt > Date.parse(position.priceAsOf ?? "")
@@ -105,7 +152,9 @@ export function usePortfolio(base: PortfolioSnapshot | null | undefined, reload:
         pnlPercent: pnl !== null && position.costBasis ? pnl / position.costBasis * 100 : null,
         priceAsOf: useTick ? new Date(tick.receivedAt).toISOString() : position.priceAsOf,
         priceSource: useTick ? "dnse-ws" : position.priceSource,
-        stale: useTick ? now - receivedAt > 30_000 : position.stale || now - receivedAt > 30_000 }
+        stale: useTick
+          ? refNow > 0 && refNow - receivedAt > 30_000
+          : position.stale || (refNow > 0 && refNow - receivedAt > 30_000) }
     })
     const marketValue = positions.some(p => p.marketValue === null) ? null : positions.reduce((sum, p) => sum + p.marketValue!, 0)
     const nav = marketValue === null ? null : base.summary.cash + marketValue
@@ -117,5 +166,5 @@ export function usePortfolio(base: PortfolioSnapshot | null | undefined, reload:
       totalReturnPct: totalPnl !== null && base.summary.openingCash ? totalPnl / base.summary.openingCash * 100 : null,
       stalePrices: positions.filter(p => p.stale).map(p => p.symbol) }
     return { ...base, summary, positions: positions.map(p => ({ ...p, weight: nav && p.marketValue !== null ? p.marketValue / nav * 100 : null })) }
-  }, [base, live, now, accountId])
+  }, [base, live, evalNow, accountId])
 }

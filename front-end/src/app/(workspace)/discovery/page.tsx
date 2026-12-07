@@ -1,18 +1,40 @@
 "use client"
 
-import { useState, type FormEvent } from "react"
-import { Page } from "@/components/Shell"
+import { Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
+import { useSearchParams } from "next/navigation"
 import { Link } from "@/lib/router"
-import { Button, CustomSelect, EmptyState, Panel, PanelHead, PercentChange, SegmentedTabs, fmt, type SelectOption } from "@/components/ui"
+import {
+  Button,
+  CustomSelect,
+  EmptyState,
+  fmt,
+  type SelectOption,
+} from "@/components/ui"
 import { marketApi, screenerApi } from "@/lib/api"
 import { SuperStocksTable, type SuperStocksPayload } from "@/components/SuperStocksTable"
 import { useResource } from "@/lib/api/use-resource"
+import {
+  classifyVnTheme,
+  formatSectorName,
+  formatShortSectorName,
+  getSectorColor,
+} from "@/lib/sector-weights"
 import type { ApiMarketStock } from "@/types"
 
 type NumericFilterKey =
-  | "peMin" | "peMax" | "pbMin" | "pbMax" | "roeMin" | "roeMax"
-  | "rsiMin" | "rsiMax" | "deMin" | "deMax"
-  | "marketCapMin" | "marketCapMax" | "volumeMin"
+  | "peMin"
+  | "peMax"
+  | "pbMin"
+  | "pbMax"
+  | "roeMin"
+  | "roeMax"
+  | "rsiMin"
+  | "rsiMax"
+  | "deMin"
+  | "deMax"
+  | "marketCapMin"
+  | "marketCapMax"
+  | "volumeMin"
 
 type FilterDraft = Record<NumericFilterKey, string> & {
   sort: string
@@ -64,13 +86,67 @@ const EMPTY_DRAFT: FilterDraft = {
   sortDir: "desc",
 }
 
+const DEFAULT_SCREENER_FILTERS: Record<string, unknown> = {
+  volumeMin: 100_000,
+  sort: "changePercent",
+  sortDir: "desc",
+}
+
 const RANGE_FIELDS: { label: string; min: NumericFilterKey; max: NumericFilterKey; unit?: string }[] = [
   { label: "P/E", min: "peMin", max: "peMax" },
   { label: "P/B", min: "pbMin", max: "pbMax" },
   { label: "ROE", min: "roeMin", max: "roeMax", unit: "%" },
-  { label: "RSI", min: "rsiMin", max: "rsiMax" },
-  { label: "Nợ / vốn chủ", min: "deMin", max: "deMax" },
-  { label: "Vốn hóa", min: "marketCapMin", max: "marketCapMax", unit: "nghìn tỷ ₫" },
+  { label: "RSI (14)", min: "rsiMin", max: "rsiMax" },
+  { label: "Nợ / Vốn", min: "deMin", max: "deMax" },
+  { label: "Vốn hóa", min: "marketCapMin", max: "marketCapMax", unit: "nghìn tỷ" },
+]
+
+const QUICK_SCREENER_STRATEGIES: Array<{
+  id: string
+  label: string
+  hint: string
+  filters: Record<string, unknown>
+}> = [
+  {
+    id: "all_liquid",
+    label: "Thanh khoản HOSE",
+    hint: "KL khớp ≥ 100.000 CP · Sắp xếp theo % biến động",
+    filters: DEFAULT_SCREENER_FILTERS,
+  },
+  {
+    id: "quality_value",
+    label: "Giá trị Chất lượng",
+    hint: "ROE ≥ 15% · P/E 1–14 · KL ≥ 100.000 CP",
+    filters: { roeMin: 15, peMin: 1, peMax: 14, volumeMin: 100_000, sort: "roe", sortDir: "desc" },
+  },
+  {
+    id: "liquid_leaders",
+    label: "Dẫn dắt Thanh khoản",
+    hint: "ROE ≥ 12% · KL ≥ 500.000 CP · Sắp xếp theo % tăng",
+    filters: { roeMin: 12, volumeMin: 500_000, sort: "changePercent", sortDir: "desc" },
+  },
+  {
+    id: "oversold_rsi",
+    label: "Chiết khấu RSI thấp",
+    hint: "RSI ≤ 35 · P/B ≤ 2.0 · KL ≥ 100.000 CP",
+    filters: { rsiMax: 35, pbMax: 2, volumeMin: 100_000, sort: "pe", sortDir: "asc" },
+  },
+]
+
+const BUILTIN_PRESET_LABELS_VI: Record<string, string> = {
+  valuation: "Định giá hấp dẫn (P/E ≤ 15)",
+  growth: "Tăng trưởng ROE cao (≥ 15%)",
+  technical: "RSI vùng cân bằng (30–70)",
+  dividend: "Cổ tức & Phòng thủ (P/E ≤ 12)",
+  momentum: "Động lượng xu hướng (RSI ≥ 55)",
+}
+
+const SORT_OPTIONS: SelectOption[] = [
+  { value: "changePercent", label: "Sắp theo: Biến động (%)" },
+  { value: "roe", label: "Sắp theo: ROE (%)" },
+  { value: "pe", label: "Sắp theo: P/E" },
+  { value: "pb", label: "Sắp theo: P/B" },
+  { value: "volume", label: "Sắp theo: Khối lượng" },
 ]
 
 function finiteNumber(value: unknown): number | null {
@@ -79,11 +155,42 @@ function finiteNumber(value: unknown): number | null {
   return Number.isFinite(number) ? number : null
 }
 
+const VI_METRIC_FORMATTERS = new Map<number, Intl.NumberFormat>()
+const VI_DELTA_FORMATTER = new Intl.NumberFormat("vi-VN", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+})
+const VI_INT_FORMATTER = new Intl.NumberFormat("vi-VN")
+const SCREENER_THEME_CACHE = new Map<string, string>()
+
+function getViMetricFormatter(digits: number): Intl.NumberFormat {
+  let formatter = VI_METRIC_FORMATTERS.get(digits)
+  if (!formatter) {
+    formatter = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: digits })
+    VI_METRIC_FORMATTERS.set(digits, formatter)
+  }
+  return formatter
+}
+
+function getCachedScreenerTheme(symbol: string, rawSector: string): string {
+  const key = `${symbol}:${rawSector}`
+  const hit = SCREENER_THEME_CACHE.get(key)
+  if (hit !== undefined) return hit
+  const resolved = classifyVnTheme(symbol, rawSector)
+  SCREENER_THEME_CACHE.set(key, resolved)
+  return resolved
+}
+
 function formatMetric(value: unknown, digits = 2, suffix = ""): string {
   const number = finiteNumber(value)
-  return number === null
-    ? "—"
-    : new Intl.NumberFormat("vi-VN", { maximumFractionDigits: digits }).format(number) + suffix
+  return number === null ? "—" : getViMetricFormatter(digits).format(number) + suffix
+}
+
+function computeMedian(values: number[]): number | null {
+  if (values.length === 0) return null
+  const sorted = values.toSorted((a, b) => a - b)
+  const mid = Math.floor(sorted.length / 2)
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
 }
 
 function errorText(error: unknown, fallback: string): string {
@@ -126,7 +233,10 @@ function buildFilters(draft: FilterDraft): { filters: Record<string, unknown>; e
     const min = finiteNumber(draft[field.min])
     const max = finiteNumber(draft[field.max])
     if (min !== null && max !== null && min > max) {
-      return { filters, error: "Ngưỡng thấp nhất của " + field.label + " không thể lớn hơn ngưỡng cao nhất." }
+      return {
+        filters,
+        error: "Ngưỡng thấp nhất của " + field.label + " không thể lớn hơn ngưỡng cao nhất.",
+      }
     }
   }
 
@@ -137,64 +247,169 @@ function hasCriteria(filters: Record<string, unknown>): boolean {
   return Object.keys(filters).some((key) => key !== "sort" && key !== "sortDir")
 }
 
+function describeActiveCriteria(filters: Record<string, unknown>): string[] {
+  const tokens: string[] = []
+  for (const field of RANGE_FIELDS) {
+    const rawMin = finiteNumber(filters[field.min])
+    const rawMax = finiteNumber(filters[field.max])
+    const min =
+      rawMin !== null && field.min.startsWith("marketCap") ? rawMin / 1_000_000_000_000 : rawMin
+    const max =
+      rawMax !== null && field.max.startsWith("marketCap") ? rawMax / 1_000_000_000_000 : rawMax
+    const u = field.unit ? (field.unit === "%" ? "%" : ` ${field.unit}`) : ""
+    if (min !== null && max !== null) {
+      tokens.push(`${field.label} ${min}–${max}${u}`)
+    } else if (min !== null) {
+      tokens.push(`${field.label} ≥ ${min}${u}`)
+    } else if (max !== null) {
+      tokens.push(`${field.label} ≤ ${max}${u}`)
+    }
+  }
+  const volMin = finiteNumber(filters.volumeMin)
+  if (volMin !== null) {
+    tokens.push(`KL ≥ ${VI_INT_FORMATTER.format(volMin)}`)
+  }
+  return tokens
+}
+
+function resolveCompanyName(stock: ScreenerStock, symbol: string): string {
+  const rawName = String(stock.name || "").trim()
+  if (rawName && rawName.toUpperCase() !== symbol.toUpperCase()) {
+    return rawName
+  }
+  return ""
+}
+
+function ScreenerDeltaChip({ value }: { value: number }) {
+  const pos = value > 0
+  const neg = value < 0
+  return (
+    <span
+      className={`inline-flex items-center justify-center rounded-[4px] px-1.5 py-0.5 font-mono text-[11px] font-medium tnum leading-none ${
+        pos
+          ? "bg-gain/10 text-gain"
+          : neg
+            ? "bg-loss/10 text-loss"
+            : "bg-soft text-secondary"
+      }`}
+    >
+      {pos ? "+" : ""}
+      {VI_DELTA_FORMATTER.format(value)}%
+    </span>
+  )
+}
+
 type DiscoveryMode = "sieu_pham" | "trading" | "screener"
 
-export default function Discovery() {
-  const [mode, setMode] = useState<DiscoveryMode>(() => {
-    if (typeof window !== "undefined") {
-      const tab = new URLSearchParams(window.location.search).get("tab")
-      if (tab === "screener") return "screener"
-      if (tab === "trading") return "trading"
-    }
-    return "sieu_pham"
-  })
-  const [initialSector] = useState<string>(() => {
-    if (typeof window !== "undefined") {
-      return new URLSearchParams(window.location.search).get("sector") || ""
-    }
-    return ""
-  })
-  const [draft, setDraft] = useState<FilterDraft>(EMPTY_DRAFT)
+const DISCOVERY_MODES: Array<{ value: DiscoveryMode; label: string }> = [
+  { value: "sieu_pham", label: "Siêu phẩm VSA" },
+  { value: "trading", label: "Trading R2" },
+  { value: "screener", label: "Đa tiêu chí" },
+]
+
+function DiscoveryWorkspace({
+  initialMode,
+  initialSector,
+}: {
+  initialMode: DiscoveryMode
+  initialSector: string
+}) {
+  const [mode, setMode] = useState<DiscoveryMode>(initialMode)
+  const [hasOpenedScreener, setHasOpenedScreener] = useState<boolean>(initialMode === "screener")
+  const [activeStrategyId, setActiveStrategyId] = useState<string>("all_liquid")
+  const [showFilterMatrix, setShowFilterMatrix] = useState<boolean>(false)
+  const [showSaveDrawer, setShowSaveDrawer] = useState<boolean>(false)
+
+  const [draft, setDraft] = useState<FilterDraft>(() => draftFromFilters(DEFAULT_SCREENER_FILTERS))
+  const [results, setResults] = useState<ScreenerResults | null>(null)
+  const [activeFilters, setActiveFilters] = useState<Record<string, unknown>>(() =>
+    initialMode === "screener" ? DEFAULT_SCREENER_FILTERS : {},
+  )
+  const [loading, setLoading] = useState<boolean>(() => initialMode === "screener")
+  const [loadingMore, setLoadingMore] = useState<boolean>(false)
+  const [savingPreset, setSavingPreset] = useState<boolean>(false)
+  const [presetName, setPresetName] = useState<string>("")
+  const [message, setMessage] = useState<string>("")
+  const hasFetchedScreenerRef = useRef<boolean>(false)
+  const reqSeqRef = useRef<number>(0)
 
   const superStocksResource = useResource<SuperStocksPayload | null>(
     async () => (await marketApi.superStocks()) as SuperStocksPayload | null,
     [],
   )
-  const [results, setResults] = useState<ScreenerResults | null>(null)
-  const [activeFilters, setActiveFilters] = useState<Record<string, unknown>>({})
-  const [loading, setLoading] = useState(false)
-  const [loadingMore, setLoadingMore] = useState(false)
-  const [savingPreset, setSavingPreset] = useState(false)
-  const [presetName, setPresetName] = useState("")
-  const [message, setMessage] = useState("")
 
   const builtinPresets = useResource<ScreenerPreset[]>(
-    async () => (await screenerApi.presets().catch(() => [])) as ScreenerPreset[],
-    [],
+    async () =>
+      hasOpenedScreener
+        ? ((await screenerApi.presets().catch(() => [])) as ScreenerPreset[])
+        : [],
+    [hasOpenedScreener],
   )
   const savedPresets = useResource<ScreenerPreset[]>(
-    async () => (await screenerApi.myPresets().catch(() => [])) as ScreenerPreset[],
-    [],
+    async () =>
+      hasOpenedScreener
+        ? ((await screenerApi.myPresets().catch(() => [])) as ScreenerPreset[])
+        : [],
+    [hasOpenedScreener],
   )
 
   const runScreener = async (filters: Record<string, unknown>) => {
+    const seq = ++reqSeqRef.current
     setLoading(true)
     setMessage("")
     setActiveFilters(filters)
     try {
-      const response = await screenerApi.filter({
+      const response = (await screenerApi.filter({
         ...filters,
         limit: 50,
         offset: 0,
-      }) as ScreenerResponse
+      })) as ScreenerResponse
+      if (seq !== reqSeqRef.current) return
       if (response?.error) throw new Error(response.error)
       const stocks = Array.isArray(response?.stocks) ? response.stocks : []
       const total = finiteNumber(response?.total) ?? stocks.length
       setResults({ stocks, total })
     } catch (error) {
+      if (seq !== reqSeqRef.current) return
       setMessage(errorText(error, "Không thể tải kết quả sàng lọc."))
     } finally {
-      setLoading(false)
+      if (seq === reqSeqRef.current) setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    if (initialMode !== "screener" || hasFetchedScreenerRef.current) return
+    hasFetchedScreenerRef.current = true
+    const seq = ++reqSeqRef.current
+    screenerApi
+      .filter({ ...DEFAULT_SCREENER_FILTERS, limit: 50, offset: 0 })
+      .then((raw) => {
+        if (seq !== reqSeqRef.current) return
+        const response = raw as ScreenerResponse
+        if (response?.error) throw new Error(response.error)
+        const stocks = Array.isArray(response?.stocks) ? response.stocks : []
+        const total = finiteNumber(response?.total) ?? stocks.length
+        setResults({ stocks, total })
+      })
+      .catch((error) => {
+        if (seq !== reqSeqRef.current) return
+        setMessage(errorText(error, "Không thể tải kết quả sàng lọc."))
+      })
+      .finally(() => {
+        if (seq === reqSeqRef.current) setLoading(false)
+      })
+  }, [initialMode])
+
+  const handleModeChange = (next: DiscoveryMode) => {
+    setMode(next)
+    if (next === "screener") {
+      setHasOpenedScreener(true)
+      if (!hasFetchedScreenerRef.current) {
+        hasFetchedScreenerRef.current = true
+        setActiveStrategyId("all_liquid")
+        setDraft(draftFromFilters(DEFAULT_SCREENER_FILTERS))
+        void runScreener(DEFAULT_SCREENER_FILTERS)
+      }
     }
   }
 
@@ -205,7 +420,41 @@ export default function Discovery() {
       setMessage(built.error)
       return
     }
+    setActiveStrategyId("custom")
     void runScreener(built.filters)
+  }
+
+  const resetToDefaultLiquid = () => {
+    setActiveStrategyId("all_liquid")
+    setDraft(draftFromFilters(DEFAULT_SCREENER_FILTERS))
+    setMessage("")
+    void runScreener(DEFAULT_SCREENER_FILTERS)
+  }
+
+  const clearFieldGroup = (keys: NumericFilterKey[]) => {
+    const nextDraft = { ...draft }
+    for (const k of keys) nextDraft[k] = ""
+    setDraft(nextDraft)
+    const built = buildFilters(nextDraft)
+    if (!built.error) {
+      setActiveStrategyId("custom")
+      void runScreener(built.filters)
+    }
+  }
+
+  const applyStrategy = (strategyId: string, filters: Record<string, unknown>) => {
+    setActiveStrategyId(strategyId)
+    setDraft(draftFromFilters(filters))
+    void runScreener(filters)
+  }
+
+  const updateSortLive = (nextSort: string, nextDir: "asc" | "desc") => {
+    const nextDraft = { ...draft, sort: nextSort, sortDir: nextDir }
+    setDraft(nextDraft)
+    const built = buildFilters(nextDraft)
+    if (!built.error) {
+      void runScreener(built.filters)
+    }
   }
 
   const loadMore = async () => {
@@ -213,16 +462,16 @@ export default function Discovery() {
     setLoadingMore(true)
     setMessage("")
     try {
-      const response = await screenerApi.filter({
+      const response = (await screenerApi.filter({
         ...activeFilters,
         limit: 50,
         offset: results.stocks.length,
-      }) as ScreenerResponse
+      })) as ScreenerResponse
       if (response?.error) throw new Error(response.error)
       const nextStocks = Array.isArray(response?.stocks) ? response.stocks : []
-      setResults((current) => current
-        ? { ...current, stocks: [...current.stocks, ...nextStocks] }
-        : current)
+      setResults((current) =>
+        current ? { ...current, stocks: [...current.stocks, ...nextStocks] } : current,
+      )
     } catch (error) {
       setMessage(errorText(error, "Không thể tải thêm kết quả."))
     } finally {
@@ -235,7 +484,10 @@ export default function Discovery() {
     const list = kind === "saved" ? savedPresets.data : builtinPresets.data
     const preset = list?.find((item) => item.id === id)
     if (!preset) return
-    const filters = Object.fromEntries(Object.entries(preset.filters || {}).filter(([key]) => key !== "exchange"))
+    const filters = Object.fromEntries(
+      Object.entries(preset.filters || {}).filter(([key]) => key !== "exchange"),
+    )
+    setActiveStrategyId("custom")
     setDraft(draftFromFilters(filters))
     void runScreener(filters)
   }
@@ -261,8 +513,9 @@ export default function Discovery() {
     try {
       await screenerApi.savePreset(name, built.filters)
       setPresetName("")
+      setShowSaveDrawer(false)
       await savedPresets.reload()
-      setMessage("Đã lưu bộ lọc.")
+      setMessage("Đã lưu bộ lọc cá nhân.")
     } catch (error) {
       setMessage(errorText(error, "Không thể lưu bộ lọc."))
     } finally {
@@ -271,261 +524,713 @@ export default function Discovery() {
   }
 
   const presetValue = (kind: "builtin" | "saved", id: string) => kind + ":" + id
+  const presetOptions: SelectOption[] = [
+    ...(builtinPresets.data?.map(
+      (preset): SelectOption => ({
+        value: presetValue("builtin", preset.id),
+        label: BUILTIN_PRESET_LABELS_VI[preset.id] || preset.name,
+        group: "Mẫu định lượng",
+      }),
+    ) ?? []),
+    ...(savedPresets.data?.map(
+      (preset): SelectOption => ({
+        value: presetValue("saved", preset.id),
+        label: preset.name,
+        group: "Bộ lọc đã lưu",
+      }),
+    ) ?? []),
+  ]
+
+  const activeTokens = describeActiveCriteria(activeFilters)
+
+  const headerMetrics = useMemo(() => {
+    const items = superStocksResource.data?.items ?? []
+    const vsaHits = items.filter((i) => i.ru_nen || i.test_cung || i.dong_tien).length
+    const stage2Items = items
+      .filter((i) => i.trading_score != null && Number.isFinite(i.trading_score))
+      .sort((a, b) => (b.trading_score ?? -1) - (a.trading_score ?? -1))
+    const topR2 = stage2Items[0] ?? null
+    const stocks = results?.stocks ?? []
+    const peVals = stocks
+      .map((s) => finiteNumber(s.pe))
+      .filter((v): v is number => v !== null && v > 0 && v < 150)
+    const roeVals = stocks
+      .map((s) => finiteNumber(s.roe))
+      .filter((v): v is number => v !== null)
+    return {
+      totalVsa: items.length,
+      vsaHits,
+      stage2Count: stage2Items.length,
+      topR2,
+      marketRegimeUp: Boolean(superStocksResource.data?.marketRegimeUp),
+      medianPe: computeMedian(peVals),
+      medianRoe: computeMedian(roeVals),
+    }
+  }, [superStocksResource.data, results])
+
+  const fetching = mode === "screener" ? loading : superStocksResource.fetching
 
   return (
-    <Page
-      title="Bộ lọc Cổ phiếu HOSE"
-      meta="Tín hiệu dòng tiền VSA & Sàng lọc đa tiêu chí"
-      fetching={mode === "screener" ? loading : superStocksResource.fetching}
-      actions={
-        <SegmentedTabs<DiscoveryMode>
-          ariaLabel="Chế độ bộ lọc"
-          value={mode}
-          onChange={setMode}
-          options={[
-            { value: "sieu_pham", label: "Siêu phẩm VSA" },
-            { value: "trading", label: "Trading" },
-            { value: "screener", label: "Đa tiêu chí" },
-          ]}
-        />
-      }
-    >
+    <div className="relative w-full min-h-[calc(100dvh-48px)] bg-surface flex flex-col">
+      {fetching && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute top-0 inset-x-0 h-[1.5px] z-20 overflow-hidden bg-mineral/15"
+        >
+          <span className="skeleton-shimmer" />
+        </div>
+      )}
+
+      {/* Unified Edge-to-Edge Workspace Bar (48px — Zero Boxes, Zero Serif, Zero Decorative Sticks) */}
+      <header className="px-5 min-h-[48px] border-b border-line bg-surface flex flex-wrap items-center justify-between gap-x-4 gap-y-1 shrink-0">
+        <div className="flex items-center gap-4 min-w-0">
+          <h1 className="text-[14.5px] font-semibold tracking-[-0.015em] text-ink whitespace-nowrap">
+            Bộ lọc HOSE
+          </h1>
+          <span className="h-4 w-px bg-line shrink-0" aria-hidden="true" />
+          <div className="flex items-center gap-4" role="tablist" aria-label="Chế độ bộ lọc">
+            {DISCOVERY_MODES.map((opt) => {
+              const active = mode === opt.value
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => handleModeChange(opt.value)}
+                  className={`relative h-12 inline-flex items-center border-b-2 -mb-px text-[12.5px] transition-colors whitespace-nowrap ${
+                    active
+                      ? "border-ink text-ink font-semibold"
+                      : "border-transparent text-secondary hover:text-ink font-medium"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        {/* Quiet Inline Mode Telemetry (No Floating KPI Boxes!) */}
+        <div className="hidden md:flex items-center gap-4 text-[12px] text-secondary py-1.5">
+          {mode === "sieu_pham" && headerMetrics.totalVsa > 0 && (
+            <>
+              <span>
+                Vũ trụ <strong className="font-mono text-ink tnum">{headerMetrics.totalVsa}</strong> mã
+              </span>
+              <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+              <span>
+                Tín hiệu VSA <strong className="font-mono text-ink tnum">{headerMetrics.vsaHits}</strong>
+              </span>
+              <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+              <span>
+                Stage 2 <strong className="font-mono text-ink tnum">{headerMetrics.stage2Count}</strong>
+              </span>
+            </>
+          )}
+
+          {mode === "trading" && headerMetrics.stage2Count > 0 && (
+            <>
+              <span className="inline-flex items-center gap-1.5">
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    headerMetrics.marketRegimeUp ? "bg-gain" : "bg-muted"
+                  }`}
+                />
+                <strong className="text-ink font-medium">
+                  {headerMetrics.marketRegimeUp ? "Tích cực" : "Phòng thủ"}
+                </strong>
+              </span>
+              {headerMetrics.topR2 && (
+                <>
+                  <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+                  <Link
+                    to={`/stock/${encodeURIComponent(headerMetrics.topR2.code)}`}
+                    className="inline-flex items-center gap-1.5 hover:underline"
+                  >
+                    <span className="text-muted">Dẫn đầu R2</span>
+                    <strong className="font-mono text-ink">{headerMetrics.topR2.code}</strong>
+                    <span className="font-mono text-teal font-semibold tnum">
+                      {headerMetrics.topR2.trading_score?.toFixed(1)}
+                    </span>
+                  </Link>
+                </>
+              )}
+            </>
+          )}
+
+          {mode === "screener" && results && (
+            <>
+              <span>
+                Khớp <strong className="font-mono text-ink tnum">{results.total.toLocaleString("vi-VN")}</strong> mã
+              </span>
+              {headerMetrics.medianPe !== null && (
+                <>
+                  <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+                  <span>
+                    P/E trung vị{" "}
+                    <strong className="font-mono text-ink tnum">
+                      {formatMetric(headerMetrics.medianPe, 2, "x")}
+                    </strong>
+                  </span>
+                </>
+              )}
+              {headerMetrics.medianRoe !== null && (
+                <>
+                  <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+                  <span>
+                    ROE trung vị{" "}
+                    <strong className="font-mono text-teal tnum">
+                      {formatMetric(headerMetrics.medianRoe, 1, "%")}
+                    </strong>
+                  </span>
+                </>
+              )}
+            </>
+          )}
+        </div>
+      </header>
+
+      {/* Main Edge-to-Edge Body */}
       {mode !== "screener" ? (
         superStocksResource.error && !superStocksResource.data ? (
-          <Panel className="text-center py-10 space-y-3">
-            <div className="text-[13px] text-loss">
+          <div className="flex-1 flex flex-col items-center justify-center text-center px-6 py-16 space-y-3">
+            <div className="text-[13.5px] text-loss">
               {superStocksResource.error.message || "Không tải được dữ liệu bộ lọc VSA."}
             </div>
             <Button size="sm" onClick={() => void superStocksResource.reload()}>
               Thử lại
             </Button>
-          </Panel>
+          </div>
         ) : (
           <SuperStocksTable
+            key={`${mode}:${initialSector}`}
             data={superStocksResource.data}
             loading={superStocksResource.loading}
             initialSector={initialSector}
             controlledStrategy={mode}
-            onSwitchStrategy={(next) => setMode(next)}
+            onSwitchStrategy={(next) => handleModeChange(next)}
           />
         )
       ) : (
-      <div className="grid grid-cols-1 lg:grid-cols-[280px_1fr] gap-4 items-start">
-        <div className="space-y-4">
-          <Panel>
-            <PanelHead title="Bộ lọc cổ phiếu" sub="Các ngưỡng đều có thể để trống." />
-            <form onSubmit={applyDraft} className="space-y-3 text-[12px]">
-              <p className="rounded-[6px] bg-soft px-2.5 py-2 text-[11px] text-secondary">
-                Phạm vi dữ liệu hiện có: HOSE.
-              </p>
-
-              {RANGE_FIELDS.map((field) => (
-                <fieldset key={field.min}>
-                  <legend className="mb-1 text-secondary">
-                    {field.label}{field.unit ? " (" + field.unit + ")" : ""}
-                  </legend>
-                  <div className="grid grid-cols-2 gap-2">
-                    <label>
-                      <span className="sr-only">{field.label} thấp nhất</span>
-                      <input
-                        type="number"
-                        step="any"
-                        inputMode="decimal"
-                        aria-label={field.label + " thấp nhất"}
-                        placeholder="Từ"
-                        value={draft[field.min]}
-                        onChange={(event) => setDraft((current) => ({ ...current, [field.min]: event.target.value }))}
-                        className="h-9 w-full rounded-[6px] border border-line bg-surface px-2.5 text-ink outline-none focus:border-mineral"
-                      />
-                    </label>
-                    <label>
-                      <span className="sr-only">{field.label} cao nhất</span>
-                      <input
-                        type="number"
-                        step="any"
-                        inputMode="decimal"
-                        aria-label={field.label + " cao nhất"}
-                        placeholder="Đến"
-                        value={draft[field.max]}
-                        onChange={(event) => setDraft((current) => ({ ...current, [field.max]: event.target.value }))}
-                        className="h-9 w-full rounded-[6px] border border-line bg-surface px-2.5 text-ink outline-none focus:border-mineral"
-                      />
-                    </label>
-                  </div>
-                </fieldset>
-              ))}
-
-              <label className="block">
-                <span className="text-secondary">Khối lượng tối thiểu (cổ phiếu)</span>
-                <input
-                  type="number"
-                  min="0"
-                  step="1"
-                  inputMode="numeric"
-                  value={draft.volumeMin}
-                  onChange={(event) => setDraft((current) => ({ ...current, volumeMin: event.target.value }))}
-                  className="mt-1 h-9 w-full rounded-[6px] border border-line bg-surface px-2.5 text-ink outline-none focus:border-mineral"
-                />
-              </label>
-
-              <div className="block">
-                <span className="text-secondary">Sắp xếp theo</span>
-                <CustomSelect
-                  value={draft.sort}
-                  onChange={(val) => setDraft((current) => ({ ...current, sort: val }))}
-                  options={[
-                    { value: "changePercent", label: "Biến động (%)" },
-                    { value: "roe", label: "ROE (%)" },
-                    { value: "pe", label: "P/E" },
-                    { value: "pb", label: "P/B" },
-                    { value: "volume", label: "Khối lượng" },
-                  ]}
-                  ariaLabel="Sắp xếp theo"
-                  className="mt-1 w-full"
-                />
-              </div>
-              <div className="block">
-                <span className="text-secondary">Thứ tự</span>
-                <CustomSelect
-                  value={draft.sortDir}
-                  onChange={(val) => setDraft((current) => ({ ...current, sortDir: val as "asc" | "desc" }))}
-                  options={[
-                    { value: "desc", label: "Giảm dần" },
-                    { value: "asc", label: "Tăng dần" },
-                  ]}
-                  ariaLabel="Thứ tự sắp xếp"
-                  className="mt-1 w-full"
-                />
-              </div>
-              <Button type="submit" variant="primary" className="w-full" disabled={loading}>
-                {loading ? "Đang sàng lọc…" : "Áp dụng bộ lọc"}
-              </Button>
-              <p className="text-[11px] leading-relaxed text-muted">
-                Mã thiếu dữ liệu chỉ bị loại khi bạn đặt ngưỡng cho chỉ số đó.
-              </p>
-            </form>
-          </Panel>
-
-          <Panel>
-            <PanelHead title="Bộ lọc đã lưu" />
-            <CustomSelect
-              value=""
-              placeholder="Chọn bộ lọc…"
-              ariaLabel="Chọn bộ lọc mẫu hoặc đã lưu"
-              onChange={(val) => {
-                if (val) loadPreset(val)
-              }}
-              options={[
-                ...(builtinPresets.data?.map((preset): SelectOption => ({
-                  value: presetValue("builtin", preset.id),
-                  label: preset.name,
-                  group: "Bộ lọc mẫu",
-                })) ?? []),
-                ...(savedPresets.data?.map((preset): SelectOption => ({
-                  value: presetValue("saved", preset.id),
-                  label: preset.name,
-                  group: "Bộ lọc của tôi",
-                })) ?? []),
-              ]}
-              className="w-full"
-            />
-            <div className="mt-3 space-y-2">
-              <label className="block">
-                <span className="text-secondary text-[12px]">Tên bộ lọc</span>
-                <input
-                  value={presetName}
-                  onChange={(event) => setPresetName(event.target.value)}
-                  maxLength={80}
-                  placeholder="Ví dụ: ROE cao, P/E thấp"
-                  className="mt-1 h-9 w-full rounded-[6px] border border-line bg-surface px-2.5 text-[12px] text-ink outline-none focus:border-mineral"
-                />
-              </label>
-              <Button variant="secondary" className="w-full" onClick={() => void savePreset()} disabled={savingPreset}>
-                {savingPreset ? "Đang lưu…" : "Lưu bộ lọc hiện tại"}
-              </Button>
+        <div key="screener" className="flex-1 min-h-0 flex flex-col bg-surface">
+          {/* Flat Frameless Screener Sub-Toolbar (44px) */}
+          <div className="px-5 min-h-[44px] border-b border-line/80 bg-surface flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 shrink-0">
+            <div
+              className="flex flex-wrap items-center gap-1 py-1.5"
+              role="tablist"
+              aria-label="Chiến lược sàng lọc nhanh"
+            >
+              {QUICK_SCREENER_STRATEGIES.map((strategy) => {
+                const isActive = activeStrategyId === strategy.id
+                return (
+                  <button
+                    key={strategy.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    title={strategy.hint}
+                    onClick={() => applyStrategy(strategy.id, strategy.filters)}
+                    className={`h-7 px-2.5 rounded-[6px] inline-flex items-center text-[12px] transition-colors whitespace-nowrap ${
+                      isActive
+                        ? "bg-ink text-paper font-medium"
+                        : "text-secondary hover:bg-soft hover:text-ink"
+                    }`}
+                  >
+                    {strategy.label}
+                  </button>
+                )
+              })}
+              {activeStrategyId === "custom" && (
+                <span className="h-7 px-2.5 rounded-[6px] inline-flex items-center bg-teal/10 text-[12px] font-medium text-teal whitespace-nowrap">
+                  Tùy chỉnh ({activeTokens.length})
+                </span>
+              )}
             </div>
-          </Panel>
-        </div>
 
-        <Panel flush>
-          <div className="px-5 pt-4 pb-2">
-            <PanelHead
-              title="Kết quả sàng lọc"
-              sub={results ? results.stocks.length.toLocaleString("vi-VN") + " / " + results.total.toLocaleString("vi-VN") + " mã" : "Chưa chạy bộ lọc"}
-            />
+            <div className="flex flex-wrap items-center gap-2 py-1.5">
+              {presetOptions.length > 0 && (
+                <CustomSelect
+                  value=""
+                  placeholder="Mẫu lưu sẵn…"
+                  ariaLabel="Chọn mẫu bộ lọc lưu sẵn"
+                  align="right"
+                  onChange={(val) => {
+                    if (val) loadPreset(val)
+                  }}
+                  options={presetOptions}
+                  className="w-44"
+                />
+              )}
+
+              <CustomSelect
+                value={draft.sort}
+                onChange={(val) => updateSortLive(val, draft.sortDir)}
+                options={SORT_OPTIONS}
+                ariaLabel="Sắp xếp theo"
+                align="right"
+                className="w-48"
+              />
+
+              <button
+                type="button"
+                aria-label={
+                  draft.sortDir === "desc"
+                    ? "Đang sắp giảm dần — bấm để tăng dần"
+                    : "Đang sắp tăng dần — bấm để giảm dần"
+                }
+                title={draft.sortDir === "desc" ? "Thứ tự: Giảm dần" : "Thứ tự: Tăng dần"}
+                onClick={() =>
+                  updateSortLive(draft.sort, draft.sortDir === "desc" ? "asc" : "desc")
+                }
+                className="inline-flex h-8 w-8 items-center justify-center rounded-[6px] border border-line bg-surface font-mono text-[12px] text-ink hover:border-line-strong hover:bg-soft transition-colors"
+              >
+                {draft.sortDir === "desc" ? "↓" : "↑"}
+              </button>
+
+              <button
+                type="button"
+                aria-expanded={showFilterMatrix}
+                onClick={() => setShowFilterMatrix((v) => !v)}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-[6px] border px-2.5 text-[12px] font-medium transition-colors whitespace-nowrap ${
+                  showFilterMatrix
+                    ? "border-ink bg-ink text-paper"
+                    : "border-line bg-surface text-ink hover:border-line-strong hover:bg-soft"
+                }`}
+              >
+                <span>Ngưỡng chi tiết</span>
+                {activeTokens.length > 0 && (
+                  <span
+                    className={`font-mono text-[11px] tnum ${
+                      showFilterMatrix ? "text-paper/80" : "text-teal font-semibold"
+                    }`}
+                  >
+                    · {activeTokens.length}
+                  </span>
+                )}
+              </button>
+            </div>
           </div>
 
+          {/* Full-Bleed Smoothly Expanding 7-Column Inline Parameter Bar (0.00px Alignment Drift) */}
+          <div className="admin-inline-expand shrink-0" data-open={showFilterMatrix ? "true" : "false"}>
+            <div>
+              <form onSubmit={applyDraft} className="border-b border-line bg-paper/50">
+                <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 divide-x divide-y xl:divide-y-0 divide-line items-stretch">
+                  {RANGE_FIELDS.map((field) => {
+                    const isFilled = Boolean(draft[field.min].trim() || draft[field.max].trim())
+                    return (
+                      <div
+                        key={field.min}
+                        role="group"
+                        aria-label={field.label}
+                        className={`px-3.5 py-2.5 min-w-0 flex flex-col justify-between transition-colors ${
+                          isFilled ? "bg-teal/[0.04]" : ""
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1 h-4">
+                          <span
+                            className={`text-[10.5px] font-semibold uppercase tracking-[0.06em] truncate ${
+                              isFilled ? "text-teal" : "text-muted"
+                            }`}
+                          >
+                            {field.label}
+                            {field.unit ? (
+                              <span className="normal-case tracking-normal font-normal">
+                                {" "}
+                                ({field.unit})
+                              </span>
+                            ) : (
+                              ""
+                            )}
+                          </span>
+                          {isFilled && (
+                            <button
+                              type="button"
+                              aria-label={`Xóa ngưỡng ${field.label}`}
+                              onClick={() => clearFieldGroup([field.min, field.max])}
+                              className="text-[11px] text-muted hover:text-ink leading-none px-0.5"
+                            >
+                              ×
+                            </button>
+                          )}
+                        </div>
+                        <div className="mt-1.5 flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            step="any"
+                            inputMode="decimal"
+                            aria-label={field.label + " thấp nhất"}
+                            placeholder="Từ"
+                            value={draft[field.min]}
+                            onChange={(event) =>
+                              setDraft((current) => ({
+                                ...current,
+                                [field.min]: event.target.value,
+                              }))
+                            }
+                            className={`h-7 w-full min-w-0 rounded-[4px] border bg-surface px-2 font-mono text-[12px] text-ink outline-none focus:border-ink placeholder:font-sans placeholder:text-muted/65 tnum ${
+                              draft[field.min].trim() ? "border-teal/55" : "border-line"
+                            }`}
+                          />
+                          <span className="text-muted text-[11px] select-none">–</span>
+                          <input
+                            type="number"
+                            step="any"
+                            inputMode="decimal"
+                            aria-label={field.label + " cao nhất"}
+                            placeholder="Đến"
+                            value={draft[field.max]}
+                            onChange={(event) =>
+                              setDraft((current) => ({
+                                ...current,
+                                [field.max]: event.target.value,
+                              }))
+                            }
+                            className={`h-7 w-full min-w-0 rounded-[4px] border bg-surface px-2 font-mono text-[12px] text-ink outline-none focus:border-ink placeholder:font-sans placeholder:text-muted/65 tnum ${
+                              draft[field.max].trim() ? "border-teal/55" : "border-line"
+                            }`}
+                          />
+                        </div>
+                      </div>
+                    )
+                  })}
+
+                  <div
+                    role="group"
+                    aria-label="KL tối thiểu (CP)"
+                    className={`px-3.5 py-2.5 min-w-0 col-span-2 sm:col-span-2 xl:col-span-1 flex flex-col justify-between transition-colors ${
+                      draft.volumeMin.trim() ? "bg-teal/[0.04]" : ""
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1 h-4">
+                      <label
+                        htmlFor="screener-vol-min"
+                        className={`text-[10.5px] font-semibold uppercase tracking-[0.06em] truncate ${
+                          draft.volumeMin.trim() ? "text-teal" : "text-muted"
+                        }`}
+                      >
+                        KL tối thiểu (CP)
+                      </label>
+                      {draft.volumeMin.trim() && (
+                        <button
+                          type="button"
+                          aria-label="Xóa ngưỡng khối lượng"
+                          onClick={() => clearFieldGroup(["volumeMin"])}
+                          className="text-[11px] text-muted hover:text-ink leading-none px-0.5"
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                    <div className="mt-1.5">
+                      <input
+                        id="screener-vol-min"
+                        type="number"
+                        min="0"
+                        step="1"
+                        inputMode="numeric"
+                        aria-label="Khối lượng khớp tối thiểu"
+                        placeholder="VD: 100000"
+                        value={draft.volumeMin}
+                        onChange={(event) =>
+                          setDraft((current) => ({
+                            ...current,
+                            volumeMin: event.target.value,
+                          }))
+                        }
+                        className={`h-7 w-full rounded-[4px] border bg-surface px-2 font-mono text-[12px] text-ink outline-none focus:border-ink placeholder:font-sans placeholder:text-muted/65 tnum ${
+                          draft.volumeMin.trim() ? "border-teal/55" : "border-line"
+                        }`}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="px-5 py-2 border-t border-line bg-surface flex flex-wrap items-center justify-between gap-3 text-[11.5px]">
+                  <span className="text-muted">
+                    Để trống tiêu chí không dùng — mã thiếu chỉ số chỉ bị loại khi bạn đặt ngưỡng trực tiếp trên chỉ số đó.
+                  </span>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {showSaveDrawer ? (
+                      <div className="inline-flex items-center gap-1.5">
+                        <input
+                          value={presetName}
+                          onChange={(event) => setPresetName(event.target.value)}
+                          maxLength={80}
+                          aria-label="Tên bộ lọc cá nhân"
+                          placeholder="Tên mẫu cần lưu…"
+                          className="h-8 w-44 rounded-[6px] border border-line bg-surface px-2.5 text-[12px] text-ink outline-none focus:border-ink"
+                        />
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => void savePreset()}
+                          disabled={savingPreset}
+                        >
+                          {savingPreset ? "Đang lưu…" : "Xác nhận"}
+                        </Button>
+                        <button
+                          type="button"
+                          onClick={() => setShowSaveDrawer(false)}
+                          className="px-1.5 text-[11.5px] text-muted hover:text-ink"
+                        >
+                          Hủy
+                        </button>
+                      </div>
+                    ) : (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setShowSaveDrawer(true)}
+                      >
+                        Lưu mẫu
+                      </Button>
+                    )}
+
+                    <Button type="button" size="sm" variant="ghost" onClick={resetToDefaultLiquid}>
+                      Mặc định
+                    </Button>
+
+                    <Button type="submit" size="sm" variant="primary" disabled={loading}>
+                      {loading ? "Đang lọc…" : "Áp dụng bộ lọc"}
+                    </Button>
+                  </div>
+                </div>
+              </form>
+            </div>
+          </div>
+
+          {/* Quiet Active Criteria Strip when Matrix is Closed */}
+          {!showFilterMatrix && activeTokens.length > 0 && (
+            <div className="px-5 py-1.5 border-b border-line/70 bg-paper/45 flex flex-wrap items-center justify-between gap-2 text-[11.5px] shrink-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-muted">Điều kiện:</span>
+                <span className="font-mono text-ink">{activeTokens.join(" · ")}</span>
+              </div>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setShowFilterMatrix(true)}
+                  className="font-medium text-mineral hover:underline underline-offset-2"
+                >
+                  Chỉnh ngưỡng
+                </button>
+                {activeStrategyId !== "all_liquid" && (
+                  <button
+                    type="button"
+                    onClick={resetToDefaultLiquid}
+                    className="text-muted hover:text-ink"
+                  >
+                    Đặt lại
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {message && (
-            <p role="status" className="mx-5 mb-3 rounded-lg border border-line bg-soft px-3 py-2 text-[12px] text-secondary">
+            <p
+              role="status"
+              className="px-5 py-2 border-b border-line bg-soft/75 text-[12px] text-secondary shrink-0"
+            >
               {message}
             </p>
           )}
 
+          {/* Full-Bleed Pure-White Edge-to-Edge Table */}
           {loading && !results ? (
-            <div className="px-5 py-12 text-center text-[13px] text-muted" role="status">Đang tải dữ liệu sàng lọc…</div>
+            <div className="p-5 space-y-2.5" role="status" aria-label="Đang tải dữ liệu sàng lọc">
+              {Array.from({ length: 12 }).map((_, idx) => (
+                <div key={idx} className="h-10 rounded-[5px] bg-soft/65 animate-pulse" />
+              ))}
+            </div>
           ) : !results ? (
-            <EmptyState title="Chưa có kết quả" body="Chọn tiêu chí rồi áp dụng để nhận danh sách từ bộ sàng lọc." />
+            <EmptyState
+              title="Sẵn sàng sàng lọc cổ phiếu HOSE"
+              body="Chọn một chiến lược trên thanh lệnh hoặc mở Ngưỡng chi tiết để thiết lập bộ lọc."
+              action={
+                <Button size="sm" variant="primary" onClick={resetToDefaultLiquid}>
+                  Tải danh sách thanh khoản HOSE
+                </Button>
+              }
+            />
           ) : results.stocks.length === 0 ? (
-            <EmptyState title="Không tìm thấy mã phù hợp" body="Thử nới lỏng một hoặc nhiều ngưỡng lọc." />
+            <EmptyState
+              title="Không có cổ phiếu nào khớp điều kiện"
+              body="Thử nới lỏng một số ngưỡng định lượng hoặc quay lại danh sách thanh khoản mặc định."
+              action={
+                <Button size="sm" variant="secondary" onClick={resetToDefaultLiquid}>
+                  Về mặc định thanh khoản
+                </Button>
+              }
+            />
           ) : (
             <>
               <div
-                className={`max-h-[calc(100vh-220px)] overflow-auto bg-surface overscroll-contain transition-opacity duration-[150ms] ${
+                className={`flex-1 overflow-x-auto bg-surface overscroll-x-contain transition-opacity duration-[150ms] ${
                   loading ? "opacity-60" : "opacity-100"
                 }`}
               >
-                <table className="w-full min-w-[780px] text-[12px] border-separate border-spacing-0">
-                  <thead className="sticky top-0 z-10 bg-soft">
-                    <tr className="border-y border-line text-[10px] uppercase tracking-wide text-secondary">
-                      <th className="px-5 py-2.5 text-left font-semibold border-y border-line">Mã / doanh nghiệp</th>
-                      <th className="px-3 py-2.5 text-right font-semibold border-y border-line">Giá</th>
-                      <th className="px-3 py-2.5 text-right font-semibold border-y border-line">Biến động</th>
-                      <th className="px-3 py-2.5 text-right font-semibold border-y border-line">P/E</th>
-                      <th className="px-3 py-2.5 text-right font-semibold border-y border-line">P/B</th>
-                      <th className="px-3 py-2.5 text-right font-semibold border-y border-line">ROE</th>
-                      <th className="px-3 py-2.5 text-right font-semibold border-y border-line">RSI</th>
-                      <th className="px-5 py-2.5 text-right font-semibold border-y border-line">Khối lượng</th>
+                <table className="w-full min-w-[900px] text-[12px] border-separate border-spacing-0">
+                  <thead className="sticky top-0 z-10 bg-surface">
+                    <tr className="text-[11px] font-medium text-muted whitespace-nowrap">
+                      <th className="pl-5 pr-3 py-2.5 text-left font-medium border-b border-line w-[14%]">
+                        Mã CP
+                      </th>
+                      <th className="px-3 py-2.5 text-left font-medium border-b border-line w-[22%]">
+                        Chủ đề ngành
+                      </th>
+                      <th className="px-3 py-2.5 text-right font-medium border-b border-line">
+                        Giá
+                      </th>
+                      <th className="px-3 py-2.5 text-right font-medium border-b border-line">
+                        Biến động
+                      </th>
+                      <th className="px-3 py-2.5 text-right font-medium border-b border-line">
+                        P/E
+                      </th>
+                      <th className="px-3 py-2.5 text-right font-medium border-b border-line">
+                        P/B
+                      </th>
+                      <th className="px-3 py-2.5 text-right font-medium border-b border-line">
+                        ROE
+                      </th>
+                      <th className="px-3 py-2.5 text-right font-medium border-b border-line">
+                        RSI (14)
+                      </th>
+                      <th className="pl-3 pr-5 py-2.5 text-right font-medium border-b border-line">
+                        Khối lượng
+                      </th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-line">
+                  <tbody className="divide-y divide-line/65">
                     {results.stocks.map((stock, index) => {
                       const symbol = String(stock.symbol || "")
-                      const change = finiteNumber(stock.changePercent ?? stock.change_pct ?? stock.changePct)
+                      const companyName = resolveCompanyName(stock, symbol)
+                      const rawSector = typeof stock.sector === "string" ? stock.sector : ""
+                      const themeCode = getCachedScreenerTheme(symbol, rawSector)
+                      const themeFull = formatSectorName(themeCode)
+                      const themeShort = formatShortSectorName(themeCode)
+                      const themeColor = getSectorColor(themeCode)
+                      const change = finiteNumber(
+                        stock.changePercent ?? stock.change_pct ?? stock.changePct,
+                      )
                       const price = finiteNumber(stock.price ?? stock.matchPrice)
                       const volume = finiteNumber(stock.volume)
+                      const roeNum = finiteNumber(stock.roe)
                       return (
-                        <tr key={symbol || index} className="hover:bg-soft/50">
-                          <td className="px-5 py-3">
-                            <Link to={"/stock/" + encodeURIComponent(symbol)} className="font-mono font-semibold text-ink hover:underline">
+                        <tr
+                          key={symbol || index}
+                          className={`${index >= 18 ? "cv-row " : ""}group hover:bg-paper/75 transition-colors`}
+                        >
+                          <td className="pl-5 pr-3 py-2.5">
+                            <Link
+                              to={"/stock/" + encodeURIComponent(symbol)}
+                              className="font-mono text-[13px] font-semibold text-ink group-hover:underline"
+                            >
                               {symbol || "—"}
                             </Link>
-                            <div className="mt-0.5 max-w-[210px] truncate text-[11px] text-muted">{String(stock.name || "—")}</div>
+                            {companyName && (
+                              <div className="mt-0.5 max-w-[200px] truncate text-[11px] text-muted">
+                                {companyName}
+                              </div>
+                            )}
                           </td>
-                          <td className="px-3 py-3 text-right font-mono text-ink tnum">{price === null ? "—" : fmt(price)}</td>
-                          <td className="px-3 py-3 text-right">{change === null ? "—" : <PercentChange value={change} arrow={false} />}</td>
-                          <td className="px-3 py-3 text-right font-mono text-secondary tnum">{formatMetric(stock.pe)}</td>
-                          <td className="px-3 py-3 text-right font-mono text-secondary tnum">{formatMetric(stock.pb)}</td>
-                          <td className="px-3 py-3 text-right font-mono text-secondary tnum">{formatMetric(stock.roe, 2, "%")}</td>
-                          <td className="px-3 py-3 text-right font-mono text-secondary tnum">{formatMetric(stock.rsi)}</td>
-                          <td className="px-5 py-3 text-right font-mono text-secondary tnum">{volume === null ? "—" : fmt(volume)}</td>
+                          <td className="px-3 py-2.5 whitespace-nowrap">
+                            <Link
+                              to={`/discovery?sector=${encodeURIComponent(themeCode)}`}
+                              title={`Xem tín hiệu VSA của nhóm ${themeFull}`}
+                              className="inline-flex items-center gap-2 text-[12px] text-secondary hover:text-ink hover:underline underline-offset-2"
+                            >
+                              <span
+                                className="w-[7px] h-[7px] rounded-full shrink-0"
+                                style={{ backgroundColor: themeColor }}
+                                aria-hidden
+                              />
+                              <span>{themeShort}</span>
+                            </Link>
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono text-[13px] font-semibold text-ink tnum whitespace-nowrap">
+                            {price === null ? "—" : fmt(price)}
+                          </td>
+                          <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                            {change === null ? "—" : <ScreenerDeltaChip value={change} />}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono text-secondary tnum whitespace-nowrap">
+                            {formatMetric(stock.pe)}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono text-secondary tnum whitespace-nowrap">
+                            {formatMetric(stock.pb)}
+                          </td>
+                          <td
+                            className={`px-3 py-2.5 text-right font-mono tnum whitespace-nowrap ${
+                              roeNum !== null && roeNum >= 15
+                                ? "text-teal font-semibold"
+                                : "text-secondary"
+                            }`}
+                          >
+                            {formatMetric(stock.roe, 2, "%")}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono text-secondary tnum whitespace-nowrap">
+                            {formatMetric(stock.rsi, 1)}
+                          </td>
+                          <td className="pl-3 pr-5 py-2.5 text-right font-mono text-ink font-medium tnum whitespace-nowrap">
+                            {volume === null ? "—" : fmt(volume)}
+                          </td>
                         </tr>
                       )
                     })}
                   </tbody>
                 </table>
               </div>
-              {results.stocks.length < results.total && (
-                <div className="border-t border-line p-4 text-center">
-                  <Button variant="secondary" onClick={() => void loadMore()} disabled={loadingMore}>
-                    {loadingMore ? "Đang tải…" : "Tải thêm mã"}
+
+              <div className="mt-auto px-5 py-2.5 border-t border-line bg-surface flex flex-wrap items-center justify-between gap-3 text-[12px] shrink-0">
+                <span className="font-mono text-[11.5px] text-secondary tnum">
+                  Hiển thị {VI_INT_FORMATTER.format(results.stocks.length)} /{" "}
+                  {VI_INT_FORMATTER.format(results.total)} mã phù hợp · Sàn HOSE
+                </span>
+
+                {results.stocks.length < results.total && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => void loadMore()}
+                    disabled={loadingMore}
+                  >
+                    {loadingMore ? "Đang tải…" : "Tải thêm 50 mã →"}
                   </Button>
-                </div>
-              )}
+                )}
+              </div>
             </>
           )}
-        </Panel>
-      </div>
+        </div>
       )}
-    </Page>
+    </div>
+  )
+}
+
+function DiscoveryRouteBridge() {
+  const searchParams = useSearchParams()
+  const urlTab = searchParams.get("tab")
+  const urlSector = searchParams.get("sector") || ""
+  const initialMode: DiscoveryMode =
+    urlTab === "screener" ? "screener" : urlTab === "trading" ? "trading" : "sieu_pham"
+  return (
+    <DiscoveryWorkspace
+      key={`${initialMode}:${urlSector}`}
+      initialMode={initialMode}
+      initialSector={urlSector}
+    />
+  )
+}
+
+export default function Discovery() {
+  return (
+    <Suspense fallback={<div className="p-6 text-[13px] text-muted">Đang tải bộ lọc…</div>}>
+      <DiscoveryRouteBridge />
+    </Suspense>
   )
 }

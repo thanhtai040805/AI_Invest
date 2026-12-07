@@ -14,7 +14,6 @@ export interface StrategyTesterPanelProps {
 
 export const StrategyTesterPanel: React.FC<StrategyTesterPanelProps> = ({
   strategyIndicators,
-  isDark = false,
   isOpen,
   onToggleOpen,
   onOpenSettings,
@@ -49,36 +48,31 @@ export const StrategyTesterPanel: React.FC<StrategyTesterPanelProps> = ({
 
   if (strategyIndicators.length === 0 || !report) return null
 
+  const fmtPctVi = (n: number, digits = 2) =>
+    `${n >= 0 ? "+" : ""}${n.toLocaleString("vi-VN", { minimumFractionDigits: digits, maximumFractionDigits: digits })}%`
+
   return (
     <div
       data-name="strategy-tester-panel"
-      className={`border-t select-none shrink-0 transition-all ${
-        isDark
-          ? "bg-[#131722] border-[#2A2E39] text-[#D1D4DC]"
-          : "bg-white border-[#E0E3EB] text-[#131722]"
-      }`}
+      className="shrink-0 border-t border-[var(--color-line-strong)] bg-[var(--color-surface)] text-[var(--color-ink)] select-none"
     >
       {/* Slim Header Bar */}
-      <div className="h-8 px-3 flex items-center justify-between gap-2 border-b border-current/10">
+      <div className="h-8 px-3 flex items-center justify-between gap-2 border-b border-[var(--color-line)]/70">
         <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
             onClick={onToggleOpen}
-            className="flex items-center gap-1.5 text-[11.5px] font-bold text-[#2962FF] hover:opacity-85"
+            className="flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--color-mineral)] hover:text-[var(--color-ink)] shrink-0"
           >
             <span>{isOpen ? "▾" : "▸"}</span>
-            <span>Trình kiểm tra Chiến lược (Strategy Tester)</span>
+            <span>Kiểm thử Chiến lược</span>
           </button>
 
           {strategyIndicators.length > 1 ? (
             <select
               value={Math.min(selectedIdx, strategyIndicators.length - 1)}
               onChange={(e) => setSelectedIdx(Number(e.target.value))}
-              className={`h-6 px-2 rounded text-[11px] font-semibold border outline-none ${
-                isDark
-                  ? "bg-[#1E222D] border-[#2A2E39] text-[#D1D4DC]"
-                  : "bg-[#F8F9FD] border-[#E0E3EB] text-[#131722]"
-              }`}
+              className="h-6 px-2 rounded-[5px] text-[11px] font-semibold border border-[var(--color-line)] bg-[var(--color-soft)] text-[var(--color-ink)] outline-none"
             >
               {strategyIndicators.map((st, idx) => (
                 <option key={st.instance.instanceId} value={idx}>
@@ -87,20 +81,19 @@ export const StrategyTesterPanel: React.FC<StrategyTesterPanelProps> = ({
               ))}
             </select>
           ) : (
-            <span className="text-[11px] font-semibold truncate opacity-85">
+            <span className="text-[11.5px] font-medium text-[var(--color-ink-2)] max-w-[260px] truncate">
               · {currentStrategy.meta.name}
             </span>
           )}
 
           <span
-            className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold ${
+            className={`px-1.5 py-0.5 rounded font-mono tabular-nums text-[10.5px] font-semibold shrink-0 ${
               report.netProfitPct >= 0
-                ? "bg-[#089981]/15 text-[#089981]"
-                : "bg-[#F23645]/15 text-[#F23645]"
+                ? "bg-[var(--color-gain-soft)] text-[var(--color-gain)]"
+                : "bg-[var(--color-loss-soft)] text-[var(--color-loss)]"
             }`}
           >
-            {report.netProfitPct >= 0 ? "+" : ""}
-            {report.netProfitPct.toFixed(2)}%
+            {fmtPctVi(report.netProfitPct)}
           </span>
         </div>
 
@@ -110,28 +103,24 @@ export const StrategyTesterPanel: React.FC<StrategyTesterPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveTab("overview")}
-                className={`h-6 px-2.5 rounded-full text-[10.5px] font-semibold transition-colors ${
+                className={`h-6 px-2.5 rounded-[5px] text-[10.5px] font-semibold transition-colors ${
                   activeTab === "overview"
-                    ? isDark
-                      ? "bg-[#D1D4DC] text-[#131722]"
-                      : "bg-[#131722] text-white"
-                    : "hover:bg-current/10 opacity-75"
+                    ? "bg-[var(--color-ink)] text-[var(--color-paper)]"
+                    : "text-[var(--color-muted)] hover:bg-[var(--color-soft)] hover:text-[var(--color-ink)]"
                 }`}
               >
-                Tổng quan hiệu suất
+                Hiệu suất
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTab("trades")}
-                className={`h-6 px-2.5 rounded-full text-[10.5px] font-semibold transition-colors ${
+                className={`h-6 px-2.5 rounded-[5px] text-[10.5px] font-semibold transition-colors ${
                   activeTab === "trades"
-                    ? isDark
-                      ? "bg-[#D1D4DC] text-[#131722]"
-                      : "bg-[#131722] text-white"
-                    : "hover:bg-current/10 opacity-75"
+                    ? "bg-[var(--color-ink)] text-[var(--color-paper)]"
+                    : "text-[var(--color-muted)] hover:bg-[var(--color-soft)] hover:text-[var(--color-ink)]"
                 }`}
               >
-                Danh sách giao dịch ({report.totalTrades})
+                Giao dịch ({report.totalTrades})
               </button>
             </div>
           )}
@@ -141,7 +130,7 @@ export const StrategyTesterPanel: React.FC<StrategyTesterPanelProps> = ({
               type="button"
               onClick={() => onOpenSettings(currentStrategy.instance.instanceId)}
               title="Tham số chiến lược"
-              className="h-6 px-2 rounded text-[10.5px] font-medium hover:bg-current/10"
+              className="h-6 px-2 rounded-[5px] text-[10.5px] font-medium text-[var(--color-ink-2)] hover:bg-[var(--color-soft)]"
             >
               ⚙ Tham số
             </button>
@@ -151,7 +140,7 @@ export const StrategyTesterPanel: React.FC<StrategyTesterPanelProps> = ({
               type="button"
               onClick={() => onRemoveStrategy(currentStrategy.instance.instanceId)}
               title="Gỡ chiến lược khỏi biểu đồ"
-              className="h-6 px-2 rounded text-[10.5px] font-semibold text-[#F23645] hover:bg-[#F23645]/10"
+              className="h-6 px-2 rounded-[5px] text-[10.5px] font-semibold text-[var(--color-loss)] hover:bg-[var(--color-loss-soft)]"
             >
               ✕ Gỡ
             </button>
@@ -159,7 +148,7 @@ export const StrategyTesterPanel: React.FC<StrategyTesterPanelProps> = ({
           <button
             type="button"
             onClick={onToggleOpen}
-            className="h-6 px-1.5 rounded text-[10.5px] opacity-70 hover:opacity-100"
+            className="h-6 px-1.5 rounded-[5px] text-[10.5px] text-[var(--color-muted)] hover:text-[var(--color-ink)]"
           >
             {isOpen ? "Thu gọn" : "Mở rộng"}
           </button>
@@ -171,79 +160,74 @@ export const StrategyTesterPanel: React.FC<StrategyTesterPanelProps> = ({
         <div className="px-3.5 py-2.5">
           {activeTab === "overview" ? (
             <div className="flex flex-wrap lg:flex-nowrap items-center justify-between gap-4">
-              <div className="grid grid-cols-3 sm:grid-cols-6 gap-3 flex-1 min-w-0">
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-3 flex-1 min-w-0 font-mono tabular-nums">
                 <div>
-                  <div className="text-[10px] uppercase tracking-wider opacity-60">Lợi nhuận ròng</div>
+                  <div className="font-sans text-[10px] uppercase tracking-wider text-[var(--color-muted)]">Lợi nhuận ròng</div>
                   <div
-                    className={`text-[13.5px] font-mono font-bold mt-0.5 ${
-                      report.netProfitPct >= 0 ? "text-[#089981]" : "text-[#F23645]"
+                    className={`text-[13px] font-bold mt-0.5 ${
+                      report.netProfitPct >= 0 ? "text-[var(--color-gain)]" : "text-[var(--color-loss)]"
                     }`}
                   >
-                    {report.netProfitPct >= 0 ? "+" : ""}
-                    {report.netProfitPct.toFixed(2)}%
+                    {fmtPctVi(report.netProfitPct)}
                   </div>
                 </div>
                 <div>
-                  <div className="text-[10px] uppercase tracking-wider opacity-60">Tổng số lệnh</div>
-                  <div className="text-[13.5px] font-mono font-bold mt-0.5">
+                  <div className="font-sans text-[10px] uppercase tracking-wider text-[var(--color-muted)]">Tổng lệnh</div>
+                  <div className="text-[13px] font-bold mt-0.5">
                     {report.totalTrades}
                   </div>
                 </div>
                 <div>
-                  <div className="text-[10px] uppercase tracking-wider opacity-60">Tỷ lệ thắng</div>
-                  <div className="text-[13.5px] font-mono font-bold mt-0.5 text-[#2962FF]">
-                    {report.winRatePct.toFixed(1)}%
+                  <div className="font-sans text-[10px] uppercase tracking-wider text-[var(--color-muted)]">Tỷ lệ thắng</div>
+                  <div className="text-[13px] font-bold mt-0.5 text-[var(--color-mineral)]">
+                    {report.winRatePct.toLocaleString("vi-VN", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%
                   </div>
                 </div>
                 <div>
-                  <div className="text-[10px] uppercase tracking-wider opacity-60">Profit Factor</div>
-                  <div className="text-[13.5px] font-mono font-bold mt-0.5">
-                    {report.profitFactor.toFixed(2)}
+                  <div className="font-sans text-[10px] uppercase tracking-wider text-[var(--color-muted)]">Profit Factor</div>
+                  <div className="text-[13px] font-bold mt-0.5">
+                    {report.profitFactor.toLocaleString("vi-VN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </div>
                 </div>
                 <div>
-                  <div className="text-[10px] uppercase tracking-wider opacity-60">Sụt giảm tối đa</div>
-                  <div className="text-[13.5px] font-mono font-bold mt-0.5 text-[#F23645]">
-                    -{Math.abs(report.maxDrawdownPct).toFixed(2)}%
+                  <div className="font-sans text-[10px] uppercase tracking-wider text-[var(--color-muted)]">Sụt giảm tối đa</div>
+                  <div className="text-[13px] font-bold mt-0.5 text-[var(--color-loss)]">
+                    −{Math.abs(report.maxDrawdownPct).toLocaleString("vi-VN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%
                   </div>
                 </div>
                 <div>
-                  <div className="text-[10px] uppercase tracking-wider opacity-60">Sharpe Ratio</div>
-                  <div className="text-[13.5px] font-mono font-bold mt-0.5">
-                    {report.sharpeRatio.toFixed(2)}
+                  <div className="font-sans text-[10px] uppercase tracking-wider text-[var(--color-muted)]">Sharpe</div>
+                  <div className="text-[13px] font-bold mt-0.5">
+                    {report.sharpeRatio.toLocaleString("vi-VN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </div>
                 </div>
               </div>
 
               {/* Mini Equity Curve SVG */}
-              <div
-                className={`w-full lg:w-[330px] h-[58px] rounded-lg border px-2 py-1 shrink-0 flex items-center justify-center ${
-                  isDark ? "bg-[#1E222D] border-[#2A2E39]" : "bg-[#F8F9FD] border-[#E0E3EB]"
-                }`}
-              >
+              <div className="w-full lg:w-[290px] h-[52px] rounded-[6px] border border-[var(--color-line)] bg-[var(--color-paper)]/65 px-2 py-1 shrink-0 flex items-center justify-center">
                 {svgPath ? (
                   <svg viewBox="0 0 320 54" className="w-full h-full overflow-visible">
                     <path
                       d={svgPath}
                       fill="none"
-                      stroke={report.netProfitPct >= 0 ? "#089981" : "#F23645"}
-                      strokeWidth="2"
+                      stroke={report.netProfitPct >= 0 ? "#247350" : "#AD4846"}
+                      strokeWidth="1.8"
                       strokeLinecap="round"
                       strokeLinejoin="round"
                     />
                   </svg>
                 ) : (
-                  <span className="text-[10.5px] opacity-50">Chưa đủ giao dịch vẽ đường vốn</span>
+                  <span className="text-[10.5px] text-[var(--color-muted)]">Chưa đủ giao dịch vẽ đường vốn</span>
                 )}
               </div>
             </div>
           ) : (
-            <div className="max-h-[132px] overflow-y-auto">
-              <table className="w-full text-left text-[11px] font-mono">
-                <thead className="sticky top-0 bg-inherit border-b border-current/10 text-[10px] uppercase opacity-65">
+            <div className="max-h-[124px] overflow-y-auto">
+              <table className="w-full text-left text-[11px] font-mono tabular-nums">
+                <thead className="sticky top-0 bg-[var(--color-surface)] border-b border-[var(--color-line)] text-[10px] uppercase text-[var(--color-muted)]">
                   <tr>
                     <th className="py-1 pr-2">#</th>
-                    <th className="py-1 px-2">Loại tín hiệu</th>
+                    <th className="py-1 px-2">Tín hiệu</th>
                     <th className="py-1 px-2">Ngày vào</th>
                     <th className="py-1 px-2 text-right">Giá vào</th>
                     <th className="py-1 px-2">Ngày đóng</th>
@@ -252,37 +236,34 @@ export const StrategyTesterPanel: React.FC<StrategyTesterPanelProps> = ({
                     <th className="py-1 pl-2 text-right">Lũy kế</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-current/5">
+                <tbody className="divide-y divide-[var(--color-line)]/60">
                   {report.trades
-                    .slice()
-                    .reverse()
+                    .toReversed()
                     .map((tr) => (
-                      <tr key={tr.tradeNo} className="hover:bg-current/[0.03]">
-                        <td className="py-1 pr-2 opacity-70">#{tr.tradeNo}</td>
-                        <td className="py-1 px-2 font-semibold text-[#089981]">{tr.signalName}</td>
-                        <td className="py-1 px-2 opacity-80">{tr.entryDate.slice(0, 10)}</td>
+                      <tr key={tr.tradeNo} className="hover:bg-[var(--color-soft)]/60">
+                        <td className="py-1 pr-2 text-[var(--color-muted)]">#{tr.tradeNo}</td>
+                        <td className="py-1 px-2 font-semibold text-[var(--color-mineral)]">{tr.signalName}</td>
+                        <td className="py-1 px-2 text-[var(--color-ink-2)]">{tr.entryDate.slice(0, 10)}</td>
                         <td className="py-1 px-2 text-right">
                           {Math.round(tr.entryPrice).toLocaleString("vi-VN")}
                         </td>
-                        <td className="py-1 px-2 opacity-80">{tr.exitDate.slice(0, 10)}</td>
+                        <td className="py-1 px-2 text-[var(--color-ink-2)]">{tr.exitDate.slice(0, 10)}</td>
                         <td className="py-1 px-2 text-right">
                           {Math.round(tr.exitPrice).toLocaleString("vi-VN")}
                         </td>
                         <td
                           className={`py-1 px-2 text-right font-bold ${
-                            tr.pnlPct >= 0 ? "text-[#089981]" : "text-[#F23645]"
+                            tr.pnlPct >= 0 ? "text-[var(--color-gain)]" : "text-[var(--color-loss)]"
                           }`}
                         >
-                          {tr.pnlPct >= 0 ? "+" : ""}
-                          {tr.pnlPct.toFixed(2)}%
+                          {fmtPctVi(tr.pnlPct)}
                         </td>
                         <td
                           className={`py-1 pl-2 text-right font-semibold ${
-                            tr.cumPnlPct >= 0 ? "text-[#089981]" : "text-[#F23645]"
+                            tr.cumPnlPct >= 0 ? "text-[var(--color-gain)]" : "text-[var(--color-loss)]"
                           }`}
                         >
-                          {tr.cumPnlPct >= 0 ? "+" : ""}
-                          {tr.cumPnlPct.toFixed(2)}%
+                          {fmtPctVi(tr.cumPnlPct)}
                         </td>
                       </tr>
                     ))}
