@@ -20,7 +20,7 @@ export function Button({
   }
   const base = `inline-flex items-center justify-center gap-1.5 rounded-[7px] font-medium transition-[background-color,border-color,color,transform,opacity] duration-[120ms] ease-out active:scale-[0.98] disabled:opacity-45 disabled:pointer-events-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-mineral ${sizes[size]}`
   const styles: Record<BtnVariant, string> = {
-    primary: "bg-ink text-paper hover:bg-[#0d1310]",
+    primary: "btn-primary-tone",
     secondary: "bg-surface text-ink border border-line-strong hover:border-ink/40 hover:bg-soft",
     ghost: "text-secondary hover:text-ink hover:bg-soft",
     quiet: "text-mineral hover:bg-mineral/8",
@@ -402,7 +402,7 @@ export function SegmentedTabs<T extends string>({
       <span
         ref={pillRef}
         aria-hidden="true"
-        className="pointer-events-none absolute top-0.5 bottom-0.5 left-0 rounded-[5px] bg-surface shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_1px_2px_rgba(24,32,29,0.09)] opacity-0 transition-[transform,width,opacity] duration-[160ms] ease-[var(--ease-out-expo)]"
+        className="segmented-pill pointer-events-none absolute top-0.5 bottom-0.5 left-0 rounded-[5px] opacity-0 transition-[transform,width,opacity] duration-[160ms] ease-[var(--ease-out-expo)]"
       />
       {options.map((opt) => {
         const active = opt.value === value

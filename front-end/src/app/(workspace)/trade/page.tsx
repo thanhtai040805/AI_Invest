@@ -2700,7 +2700,7 @@ export default function TradePage() {
                 type="button"
                 disabled={actionOrderId === amendingOrder.id}
                 onClick={handleConfirmAmend}
-                className="h-9 rounded-[6px] bg-[var(--color-ink)] text-[12.5px] font-semibold text-[var(--color-paper)] disabled:opacity-45"
+                className="h-9 rounded-[6px] btn-primary-tone text-[12.5px] font-semibold disabled:opacity-45"
               >
                 {actionOrderId === amendingOrder.id ? "Đang lưu…" : "Xác nhận sửa"}
               </button>
@@ -2944,7 +2944,7 @@ export default function TradePage() {
                           )
                           setSelectedOrderReceipt(null)
                         }}
-                        className="h-9 rounded-[6px] bg-[var(--color-ink)] text-[12.5px] font-semibold text-[var(--color-paper)] hover:opacity-90 transition-opacity"
+                        className="h-9 rounded-[6px] btn-primary-tone text-[12.5px] font-semibold"
                       >
                         Đặt lại lệnh này
                       </button>

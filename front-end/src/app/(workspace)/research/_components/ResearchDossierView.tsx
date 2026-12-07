@@ -40,7 +40,7 @@ function toneBadgeClass(tone: WarRoomTone): string {
     return "bg-[var(--color-loss-soft)] text-[var(--color-loss)] border border-[var(--color-loss)]/20"
   }
   if (tone === "warning") {
-    return "bg-[#FEF6E7] text-[#854D0E] border border-[#854D0E]/20"
+    return "bg-[var(--color-warning)]/12 text-[var(--color-warning)] border border-[var(--color-warning)]/25"
   }
   if (tone === "mineral") {
     return "bg-[var(--color-soft)] text-[var(--color-mineral)] border border-[var(--color-line)]"
@@ -54,14 +54,14 @@ function outcomeCalloutClass(item: ResearchThesisView): string {
   }
   if (item.lifecycleStage === "holding") {
     return item.stopDistancePct !== null && item.stopDistancePct <= 1.5
-      ? "border-l-[var(--color-warning)] bg-[#FEF6E7]/65"
+      ? "border-l-[var(--color-warning)] bg-[var(--color-warning)]/10"
       : "border-l-[var(--color-mineral)] bg-[var(--color-soft)]/70"
   }
   if (item.lifecycleStage === "active_buyable") {
     return "border-l-[var(--color-gain)] bg-[var(--color-gain-soft)]/50"
   }
   if (item.lifecycleStage === "active_extended") {
-    return "border-l-[var(--color-warning)] bg-[#FEF6E7]/60"
+    return "border-l-[var(--color-warning)] bg-[var(--color-warning)]/10"
   }
   if (item.lifecycleStage === "closed_traded") {
     return (item.closedTrade?.pnlVnd ?? 0) >= 0
@@ -382,7 +382,7 @@ export function ResearchDossierView({
                     onClick={() => onSelectTicker(item.ticker)}
                     className={`relative w-full px-4 py-3 text-left transition-colors focus-visible:outline-none focus-visible:bg-[var(--color-soft)] ${
                       active
-                        ? "bg-[var(--color-soft)]/85 before:absolute before:inset-y-0 before:left-0 before:w-[2.5px] before:bg-[var(--color-ink)]"
+                        ? "bg-[var(--color-soft)]/85 before:absolute before:inset-y-0 before:left-0 before:w-[2.5px] before:bg-[var(--color-mineral)]"
                         : "hover:bg-[var(--color-paper)]/70"
                     }`}
                   >
@@ -602,10 +602,10 @@ export function ResearchDossierView({
                     </Link>
                     <Link
                       to={selected.tradeHref}
-                      className={`inline-flex h-8 items-center rounded-[6px] px-3.5 text-[12px] font-semibold transition-opacity whitespace-nowrap ${
+                      className={`inline-flex h-8 items-center rounded-[6px] px-3.5 text-[12px] font-semibold whitespace-nowrap ${
                         selected.canBuyNow
-                          ? "bg-[var(--color-ink)] text-[var(--color-paper)] hover:opacity-90"
-                          : "border border-[var(--color-line-strong)] bg-[var(--color-surface)] text-[var(--color-ink)] hover:bg-[var(--color-soft)]"
+                          ? "btn-primary-tone"
+                          : "border border-[var(--color-line-strong)] bg-[var(--color-surface)] text-[var(--color-ink)] hover:bg-[var(--color-soft)] transition-colors"
                       }`}
                     >
                       {selected.tradeActionLabel}
@@ -826,9 +826,9 @@ export function ResearchDossierView({
                         className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 z-10"
                         style={{ left: `${corridor.livePct}%` }}
                       >
-                        <span className="block h-3.5 w-3.5 rounded-full border-2 border-[var(--color-surface)] bg-[var(--color-ink)] ring-2 ring-[var(--color-ink)]/20" />
+                        <span className="block h-3.5 w-3.5 rounded-full border-2 border-[var(--color-surface)] bg-[var(--color-mineral)] ring-2 ring-[var(--color-mineral)]/25" />
                         <span
-                          className={`absolute top-3.5 rounded bg-[var(--color-ink)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--color-paper)] whitespace-nowrap tabular-nums ${
+                          className={`absolute top-3.5 rounded border pill-active-tone px-1.5 py-0.5 font-mono text-[10px] font-semibold whitespace-nowrap tabular-nums ${
                             corridor.livePct < 14
                               ? "left-0"
                               : corridor.livePct > 86
@@ -967,14 +967,14 @@ export function ResearchDossierView({
                 )}
 
                 {selected.ctsInconsistent && (
-                  <div className="flex items-start gap-2 rounded-[5px] bg-[#FEF6E7] px-3 py-2 text-[11.5px] text-[#854D0E]">
+                  <div className="flex items-start gap-2 rounded-[5px] bg-[var(--color-warning)]/12 px-3 py-2 text-[11.5px] text-[var(--color-warning)]">
                     <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                     <span>Các hệ số thành phần lưu trữ lệch nhẹ với điểm cuối — nên đối soát phiên gốc.</span>
                   </div>
                 )}
 
                 {selected.constraintNote && !selected.isRejected && (
-                  <p className="text-[12px] leading-relaxed text-[#854D0E] bg-[#FEF6E7]/70 rounded-[5px] px-3 py-2">
+                  <p className="text-[12px] leading-relaxed text-[var(--color-warning)] bg-[var(--color-warning)]/12 rounded-[5px] px-3 py-2">
                     {selected.constraintNote}
                   </p>
                 )}

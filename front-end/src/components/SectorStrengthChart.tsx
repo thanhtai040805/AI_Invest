@@ -636,10 +636,10 @@ export function SectorStrengthChart({
                   role="tab"
                   aria-selected={active}
                   onClick={() => setTimeframe(tf.value)}
-                  className={`h-7 px-2.5 rounded-[6px] font-mono text-[12px] transition-colors whitespace-nowrap ${
+                  className={`h-7 px-2.5 rounded-[6px] border font-mono text-[12px] transition-colors whitespace-nowrap ${
                     active
-                      ? "bg-ink text-paper font-semibold"
-                      : "text-secondary hover:bg-soft hover:text-ink font-medium"
+                      ? "pill-active-tone font-semibold"
+                      : "border-transparent text-secondary hover:bg-soft hover:text-ink font-medium"
                   }`}
                 >
                   {tf.short}
@@ -841,7 +841,7 @@ export function SectorStrengthChart({
                         y={PAD_T}
                         width={PLOT_W}
                         height={Math.max(0, clampedZeroY - PAD_T)}
-                        fill="#247350"
+                        fill="var(--color-gain)"
                         fillOpacity="0.018"
                       />
                     )}
@@ -851,7 +851,7 @@ export function SectorStrengthChart({
                         y={clampedZeroY}
                         width={PLOT_W}
                         height={Math.max(0, SVG_H - PAD_B - clampedZeroY)}
-                        fill="#ad4846"
+                        fill="var(--color-loss)"
                         fillOpacity="0.018"
                       />
                     )}
@@ -1006,7 +1006,7 @@ export function SectorStrengthChart({
                       style={{
                         left: `${(xAt(hoveredDateIdx, computed.dates.length) / SVG_W) * 100}%`,
                       }}
-                      className="pointer-events-none absolute bottom-0.5 -translate-x-1/2 rounded-[4px] bg-ink px-1.5 py-0.5 font-mono text-[10px] font-medium text-paper tnum z-10"
+                      className="pointer-events-none absolute bottom-0.5 -translate-x-1/2 rounded-[4px] border border-line-strong bg-raised px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink tnum z-10 shadow-md shadow-black/20"
                     >
                       {formatShortDateVi(computed.dates[hoveredDateIdx])}
                     </span>

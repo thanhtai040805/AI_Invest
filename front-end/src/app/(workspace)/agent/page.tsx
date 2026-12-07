@@ -583,7 +583,7 @@ function WarRoom({
         <button
           type="button"
           onClick={() => void resource.reload()}
-          className="mt-4 inline-flex h-8.5 items-center rounded-[6px] bg-[var(--color-ink)] px-4 text-[12px] font-semibold text-[var(--color-paper)] hover:opacity-90"
+          className="mt-4 inline-flex h-8.5 items-center rounded-[6px] btn-primary-tone px-4 text-[12px] font-semibold"
         >
           Thử lại
         </button>

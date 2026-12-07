@@ -197,7 +197,7 @@ export function FinancialCalendar({
             />
             <button
               type="submit"
-              className="rounded-[6px] bg-[var(--color-ink)] px-3 text-[12px] font-semibold text-[var(--color-paper)] hover:opacity-90"
+              className="rounded-[6px] btn-primary-tone px-3 text-[12px] font-semibold"
             >
               Chọn
             </button>
@@ -299,7 +299,7 @@ export function FinancialCalendar({
                 onClick={() => select(date)}
                 className={`relative h-8.5 rounded-[5px] font-mono text-[12px] disabled:opacity-25 focus-visible:outline-2 focus-visible:outline-[var(--color-mineral)] ${
                   date === value
-                    ? "bg-[var(--color-ink)] text-[var(--color-paper)] font-semibold"
+                    ? "pill-active-tone border font-semibold"
                     : weekend
                       ? "bg-[var(--color-paper)] text-[var(--color-muted)] hover:bg-[var(--color-soft)]"
                       : "hover:bg-[var(--color-soft)]"
@@ -309,7 +309,7 @@ export function FinancialCalendar({
                 {isHighlighted ? (
                   <span
                     className={`absolute bottom-1 left-1/2 h-1.5 w-1.5 -translate-x-1/2 rounded-full ${
-                      date === value ? "bg-[var(--color-paper)]" : "bg-[var(--color-gain)]"
+                      date === value ? "bg-current" : "bg-[var(--color-gain)]"
                     }`}
                   />
                 ) : hasData ? (

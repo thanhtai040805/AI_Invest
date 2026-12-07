@@ -44,7 +44,7 @@ export interface WarRoomFundViewProps {
 function toneTextClass(tone: WarRoomTone): string {
   if (tone === "gain") return "text-[var(--color-gain)]"
   if (tone === "loss") return "text-[var(--color-loss)]"
-  if (tone === "warning") return "text-[#854D0E]"
+  if (tone === "warning") return "text-[var(--color-warning)]"
   if (tone === "mineral") return "text-[var(--color-mineral)]"
   return "text-[var(--color-ink)]"
 }
@@ -57,7 +57,7 @@ function toneBadgeClass(tone: WarRoomTone): string {
     return "bg-[var(--color-loss-soft)] text-[var(--color-loss)] border border-[var(--color-loss)]/20"
   }
   if (tone === "warning") {
-    return "bg-[#FEF6E7] text-[#854D0E] border border-[#854D0E]/20"
+    return "bg-[var(--color-warning)]/12 text-[var(--color-warning)] border border-[var(--color-warning)]/25"
   }
   if (tone === "mineral") {
     return "bg-[var(--color-soft)] text-[var(--color-mineral)] border border-[var(--color-line)]"

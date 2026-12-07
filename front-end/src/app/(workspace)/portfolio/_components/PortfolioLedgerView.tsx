@@ -616,7 +616,7 @@ export function StockTradeAuditDrawer({
             )}
             <Link
               to={`/trade?symbol=${encodeURIComponent(trade.sym)}`}
-              className="inline-flex h-8.5 items-center rounded-[6px] bg-[var(--color-ink)] px-4 text-[12px] font-semibold text-[var(--color-paper)] hover:opacity-90 transition-opacity"
+              className="inline-flex h-8.5 items-center rounded-[6px] btn-primary-tone px-4 text-[12px] font-semibold"
             >
               Giao dịch {trade.sym} trên Khớp lệnh →
             </Link>

@@ -42,6 +42,7 @@
 }
 
 :root {
+  color-scheme: light dark;
   --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-out-snappy: cubic-bezier(0.22, 1, 0.36, 1);
   --dur-micro: 120ms;
@@ -53,8 +54,58 @@
   --dur-tick: 520ms;
 }
 
+:root[data-theme='light'] {
+  color-scheme: light;
+  accent-color: #3d5d6e;
+}
+
+/* ── AIInvest Obsidian Slate Dark Theme (Default Workspace) ── */
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  accent-color: #38bdf8;
+
+  /* 3-Tier Obsidian Slate Surfaces */
+  --color-paper: #0b0e14;
+  --color-canvas: #0b0e14;
+  --color-surface: #11161f;
+  --color-soft: #171d28;
+  --color-surface-2: #171d28;
+  --color-raised: #1e2634;
+
+  /* Crisp Hairline Borders */
+  --color-line: #202938;
+  --color-line-strong: #2d394c;
+
+  /* Legible Cool-Ivory Typography (WCAG AA+, zero pure-white halation) */
+  --color-ink: #edf2f7;
+  --color-ink-2: #c2cedb;
+  --color-secondary: #9aa8b8;
+  --color-muted: #768699;
+  --color-disabled: #4e5d6f;
+  --color-neutral: #8c9bae;
+
+  /* Brand Accents aligned with BrandIcon & Landing Spectrum */
+  --color-mineral: #38bdf8;
+  --color-teal: #2dd4bf;
+  --color-gold: #f5b942;
+
+  /* HOSE / VN Market Semantics optimized for Dark #11161f */
+  --color-gain: #34d399;
+  --color-loss: #f87171;
+  --color-ceiling: #c084fc;
+  --color-floor: #38bdf8;
+  --color-ref: #facc15;
+  --color-gain-soft: rgba(52, 211, 153, 0.14);
+  --color-loss-soft: rgba(248, 113, 113, 0.14);
+
+  --color-warning: #fbbf24;
+  --color-critical: #f87171;
+  --color-ink-surface: #0b0e1400;
+}
+
 html {
   min-height: 100%;
+  background: var(--color-paper);
   scrollbar-gutter: stable;
 }
 
@@ -115,10 +166,29 @@ body {
   background-clip: padding-box;
 }
 
+:root[data-theme='dark'] ::-webkit-scrollbar-thumb,
+:root[data-theme='dark'] *::-webkit-scrollbar-thumb {
+  background-color: rgba(203, 213, 225, 0.22);
+}
+
+:root[data-theme='dark'] ::-webkit-scrollbar-thumb:hover,
+:root[data-theme='dark'] *::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(56, 189, 248, 0.55);
+}
+
+:root[data-theme='dark'] ::-webkit-scrollbar-thumb:active,
+:root[data-theme='dark'] *::-webkit-scrollbar-thumb:active {
+  background-color: #38bdf8;
+}
+
 @supports not selector(::-webkit-scrollbar) {
   * {
     scrollbar-width: thin;
     scrollbar-color: rgba(24, 32, 29, 0.28) transparent;
+  }
+
+  :root[data-theme='dark'] * {
+    scrollbar-color: rgba(203, 213, 225, 0.24) transparent;
   }
 }
 
@@ -288,6 +358,15 @@ body {
   animation: skeleton-shimmer 1.35s ease-in-out infinite;
 }
 
+:root[data-theme='dark'] .skeleton-shimmer {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.08) 50%,
+    transparent 100%
+  );
+}
+
 [popover] {
   opacity: 0;
   transform: translateY(-4px) scale(0.98);
@@ -362,7 +441,360 @@ dialog::backdrop {
     0 18px 40px -16px rgba(24, 32, 29, 0.1);
 }
 
+:root[data-theme='dark'] .double-bezel {
+  background: var(--color-surface);
+  border: 1px solid rgba(226, 236, 248, 0.09);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.045),
+    0 1px 2px rgba(0, 0, 0, 0.36),
+    0 12px 30px -16px rgba(0, 0, 0, 0.65);
+}
+
+:root[data-theme='dark'] .double-bezel-hero {
+  background: var(--color-surface);
+  border: 1px solid rgba(226, 236, 248, 0.14);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.065),
+    0 2px 6px rgba(0, 0, 0, 0.44),
+    0 20px 44px -18px rgba(0, 0, 0, 0.78);
+}
+
+.segmented-pill {
+  background: var(--color-surface);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 1px 2px rgba(24, 32, 29, 0.09);
+}
+
+:root[data-theme='dark'] .segmented-pill {
+  background: var(--color-raised);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 1px 3px rgba(0, 0, 0, 0.42);
+}
+
+/* ── Glare-Free Primary Action & Active Filter Pills ── */
+.btn-primary-tone {
+  background: var(--color-ink);
+  color: var(--color-paper);
+  border: 1px solid transparent;
+  transition: background-color 140ms ease-out, border-color 140ms ease-out, box-shadow 140ms ease-out, opacity 140ms ease-out, transform 120ms ease-out;
+}
+
+.btn-primary-tone:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+:root[data-theme='dark'] .btn-primary-tone {
+  background: linear-gradient(180deg, rgba(28, 60, 82, 0.94) 0%, rgba(18, 40, 58, 0.96) 100%);
+  color: #eef6ff;
+  border: 1px solid rgba(56, 189, 248, 0.36);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 4px 14px -5px rgba(14, 165, 233, 0.34);
+}
+
+:root[data-theme='dark'] .btn-primary-tone:hover:not(:disabled) {
+  opacity: 1;
+  background: linear-gradient(180deg, rgba(35, 74, 100, 0.98) 0%, rgba(23, 50, 72, 0.98) 100%);
+  border-color: rgba(125, 211, 252, 0.54);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 6px 18px -5px rgba(56, 189, 248, 0.4);
+}
+
+.pill-active-tone {
+  background: var(--color-ink);
+  color: var(--color-paper);
+  border-color: var(--color-ink);
+}
+
+:root[data-theme='dark'] .pill-active-tone {
+  background: linear-gradient(180deg, rgba(35, 50, 72, 0.94) 0%, rgba(25, 36, 54, 0.96) 100%);
+  color: #eef6ff;
+  border-color: rgba(56, 189, 248, 0.36);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 2px 8px -3px rgba(0, 0, 0, 0.55);
+}
+
+/* ── Tactile Day/Night Sky & Cratered Moon Theme Toggle ── */
+.sky-theme-toggle {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 72px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  overflow: hidden;
+  cursor: pointer;
+  background-color: #2e5c91;
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.85),
+    0 -1px 1px rgba(15, 23, 42, 0.14);
+  transition: background-color 460ms cubic-bezier(0.4, 0, 0.2, 1), transform 140ms ease-out, box-shadow 220ms ease-out;
+}
+
+.sky-theme-toggle[data-dark='true'] {
+  background-color: #090b0f;
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.16),
+    0 -1px 1px rgba(0, 0, 0, 0.65);
+}
+
+.sky-theme-toggle:hover {
+  filter: brightness(1.04);
+}
+
+.sky-theme-toggle:active {
+  transform: scale(0.97);
+}
+
+.sky-theme-toggle:focus-visible {
+  outline: 2px solid var(--color-mineral);
+  outline-offset: 2px;
+}
+
+.sky-theme-well {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  border-radius: 9999px;
+  pointer-events: none;
+  box-shadow:
+    inset 0 2.5px 5px rgba(0, 0, 0, 0.44),
+    inset 0 -1px 2px rgba(0, 0, 0, 0.2);
+}
+
+/* Concentric halo rings centered on the moving orb */
+.sky-theme-halos {
+  position: absolute;
+  top: 15px;
+  left: 15px;
+  z-index: 1;
+  pointer-events: none;
+  transform: translate3d(0, 0, 0);
+  transition: transform 480ms cubic-bezier(0.34, 1.22, 0.64, 1);
+}
+
+.sky-theme-toggle[data-dark='true'] .sky-theme-halos {
+  transform: translate3d(42px, 0, 0);
+}
+
+.sky-theme-halo {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: 9999px;
+  transform: translate(-50%, -50%);
+  background: rgba(255, 255, 255, 0.105);
+}
+
+.sky-theme-halo-1 {
+  width: 40px;
+  height: 40px;
+}
+
+.sky-theme-halo-2 {
+  width: 58px;
+  height: 58px;
+  background: rgba(255, 255, 255, 0.085);
+}
+
+.sky-theme-halo-3 {
+  width: 76px;
+  height: 76px;
+  background: rgba(255, 255, 255, 0.065);
+}
+
+.sky-theme-toggle[data-dark='true'] .sky-theme-halo-1 {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.sky-theme-toggle[data-dark='true'] .sky-theme-halo-2 {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.sky-theme-toggle[data-dark='true'] .sky-theme-halo-3 {
+  background: rgba(255, 255, 255, 0.075);
+}
+
+/* Day Clouds */
+.sky-theme-clouds {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  transform: translate3d(0, 0, 0);
+  opacity: 1;
+  transition: transform 460ms cubic-bezier(0.4, 0, 0.2, 1), opacity 340ms ease-out;
+}
+
+.sky-theme-toggle[data-dark='true'] .sky-theme-clouds {
+  transform: translate3d(0, 26px, 0);
+  opacity: 0;
+}
+
+/* Night 4-Point Stars */
+.sky-theme-stars {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  transform: translate3d(0, -24px, 0);
+  opacity: 0;
+  transition: transform 460ms cubic-bezier(0.22, 1, 0.36, 1), opacity 340ms ease-out;
+}
+
+.sky-theme-toggle[data-dark='true'] .sky-theme-stars {
+  transform: translate3d(0, 0, 0);
+  opacity: 1;
+}
+
+/* Sliding 3D Sun Orb (warm yellow-gold dome) */
+.sky-theme-orb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  z-index: 3;
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  overflow: hidden;
+  pointer-events: none;
+  background: radial-gradient(circle at 32% 28%, #e2ee68 0%, #c8da3f 56%, #a9b82a 100%);
+  box-shadow:
+    inset 1px 1.5px 2px rgba(255, 255, 255, 0.65),
+    inset -1px -1.5px 2px rgba(120, 130, 18, 0.42),
+    0 2px 5px rgba(0, 0, 0, 0.42);
+  transform: translate3d(0, 0, 0);
+  transition: transform 480ms cubic-bezier(0.34, 1.22, 0.64, 1), box-shadow 360ms ease-out;
+}
+
+.sky-theme-toggle[data-dark='true'] .sky-theme-orb {
+  transform: translate3d(42px, 0, 0);
+  box-shadow:
+    inset 1px 1.5px 2px rgba(255, 255, 255, 0.45),
+    inset -1px -1.5px 2px rgba(0, 0, 0, 0.3),
+    0 2px 6px rgba(0, 0, 0, 0.62);
+}
+
+/* Moon face sliding smoothly across the Sun dome */
+.sky-theme-moon {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: radial-gradient(circle at 30% 28%, #e2e4df 0%, #c9ccc6 58%, #a6aaa4 100%);
+  box-shadow:
+    inset 1px 1.5px 2px rgba(255, 255, 255, 0.55),
+    inset -1px -1.5px 2px rgba(0, 0, 0, 0.24);
+  transform: translate3d(105%, 0, 0);
+  transition: transform 460ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.sky-theme-toggle[data-dark='true'] .sky-theme-moon {
+  transform: translate3d(0, 0, 0);
+}
+
+/* Iconic 3 Recessed Moon Craters */
+.sky-theme-crater {
+  position: absolute;
+  border-radius: 9999px;
+  background: #92979e;
+  box-shadow:
+    inset 0.5px 1.2px 1.8px rgba(0, 0, 0, 0.46),
+    inset -0.5px -0.5px 0.8px rgba(255, 255, 255, 0.35);
+}
+
+.sky-theme-crater-lg {
+  width: 8.5px;
+  height: 8.5px;
+  left: 4.5px;
+  top: 10.5px;
+}
+
+.sky-theme-crater-sm {
+  width: 4.2px;
+  height: 4.2px;
+  left: 11.2px;
+  top: 4.5px;
+}
+
+.sky-theme-crater-md {
+  width: 5.5px;
+  height: 5.5px;
+  left: 15.2px;
+  top: 11.5px;
+}
+
+/* ── Zero-Glare Opaque-Underneath View Transition for Dark ↔ Light Switch ── */
+html.theme-switching,
+html.theme-switching *:not(.sky-theme-toggle):not(.sky-theme-toggle *),
+html.theme-switching *:not(.sky-theme-toggle):not(.sky-theme-toggle *)::before,
+html.theme-switching *:not(.sky-theme-toggle):not(.sky-theme-toggle *)::after {
+  transition: none !important;
+}
+
+@keyframes theme-soft-reveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+::view-transition-group(root) {
+  animation: none;
+}
+
+::view-transition-image-pair(root) {
+  isolation: auto;
+}
+
+/* Keep the old snapshot 100% solid underneath so zero white viewport canvas can ever bleed through */
+::view-transition-old(root) {
+  animation: none;
+  opacity: 1;
+  mix-blend-mode: normal;
+  z-index: 1;
+}
+
+/* Strictly monotonic opacity dissolve on top of the solid old frame (zero flash, zero brightness snap) */
+::view-transition-new(root) {
+  animation: theme-soft-reveal 220ms cubic-bezier(0.4, 0, 0.2, 1) both;
+  mix-blend-mode: normal;
+  z-index: 2;
+}
+
+html[data-theme-transition='to-light']::view-transition-new(root) {
+  animation: theme-soft-reveal 260ms cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
+html[data-theme-transition='to-dark']::view-transition-new(root) {
+  animation: theme-soft-reveal 200ms cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+  .sky-theme-toggle,
+  .sky-theme-halos,
+  .sky-theme-clouds,
+  .sky-theme-stars,
+  .sky-theme-orb,
+  .sky-theme-moon {
+    transition: none !important;
+  }
   .dossier-enter,
   .chart-dot-pop,
   .modal-enter,

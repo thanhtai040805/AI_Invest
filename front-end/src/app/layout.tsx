@@ -1,6 +1,7 @@
 import type { Metadata } from "next"
 import { Be_Vietnam_Pro, JetBrains_Mono, Source_Serif_4 } from "next/font/google"
 import { Providers } from "@/components/providers"
+import { DEFAULT_THEME, THEME_INIT_SCRIPT } from "@/lib/theme-constants"
 import "./globals.css"
 
 const sans = Be_Vietnam_Pro({
@@ -30,7 +31,16 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="vi" className={`${sans.variable} ${mono.variable} ${serif.variable}`}>
+    <html
+      lang="vi"
+      data-theme={DEFAULT_THEME}
+      suppressHydrationWarning
+      className={`${sans.variable} ${mono.variable} ${serif.variable}`}
+    >
+      <head>
+        <meta name="color-scheme" content="dark light" />
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+      </head>
       <body>
         <Providers>{children}</Providers>
       </body>

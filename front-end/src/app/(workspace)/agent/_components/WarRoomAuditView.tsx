@@ -97,7 +97,7 @@ function badgeClass(tone: WarRoomTone): string {
     return "bg-[var(--color-loss-soft)] text-[var(--color-loss)] border border-[var(--color-loss)]/20"
   }
   if (tone === "warning") {
-    return "bg-[#FEF6E7] text-[#854D0E] border border-[#854D0E]/20"
+    return "bg-[var(--color-warning)]/12 text-[var(--color-warning)] border border-[var(--color-warning)]/25"
   }
   if (tone === "mineral") {
     return "bg-[var(--color-soft)] text-[var(--color-mineral)] border border-[var(--color-line)]"

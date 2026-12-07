@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState } from "react"
 import { ChevronLeft, ChevronRight } from "lucide-react"
+import { useTheme } from "@/lib/theme"
 import {
   buildDailyPnlSessions,
   buildMonthlyCalendarGrid,
@@ -32,12 +33,10 @@ export interface PortfolioPnlCalendarHeatmapProps {
 const WEEKDAY_LABELS = ["T2", "T3", "T4", "T5", "T6"] as const
 const WEEKDAY_FULL = ["Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6"] as const
 
-// APCA & WCAG AA/AAA verified 7-step diverging ramp on light surface (#FFFFFF)
-// All 7 foreground/background pairs pass WCAG >= 5.89:1 and APCA >= 73.9 Lc
-const TIER_STYLES: Record<
-  PnlHeatTier,
-  { bg: string; fg: string; sub: string; swatch: string; label: string }
-> = {
+// APCA & WCAG AA/AAA verified 7-step diverging ramps (Light Daylight + Dark Obsidian Slate)
+type HeatTierStyle = { bg: string; fg: string; sub: string; swatch: string; label: string }
+
+const LIGHT_TIER_STYLES: Record<PnlHeatTier, HeatTierStyle> = {
   [-3]: {
     bg: "#B8342C",
     fg: "#FFFFFF",
@@ -89,6 +88,58 @@ const TIER_STYLES: Record<
   },
 }
 
+const DARK_TIER_STYLES: Record<PnlHeatTier, HeatTierStyle> = {
+  [-3]: {
+    bg: "#991B1B",
+    fg: "#FEF2F2",
+    sub: "rgba(254,242,242,0.82)",
+    swatch: "#DC2626",
+    label: "Lỗ mạnh (≤ −0,75%)",
+  },
+  [-2]: {
+    bg: "#4C171C",
+    fg: "#FCA5A5",
+    sub: "rgba(252,165,165,0.78)",
+    swatch: "#7F1D1D",
+    label: "Lỗ vừa (−0,25% → −0,75%)",
+  },
+  [-1]: {
+    bg: "#2B161B",
+    fg: "#FDA4AF",
+    sub: "rgba(253,164,175,0.75)",
+    swatch: "#4C1D24",
+    label: "Lỗ nhẹ (< −0,25%)",
+  },
+  [0]: {
+    bg: "#171D28",
+    fg: "#9AA8B8",
+    sub: "#768699",
+    swatch: "#1E2634",
+    label: "Đi ngang (0%)",
+  },
+  [1]: {
+    bg: "#122922",
+    fg: "#6EE7B7",
+    sub: "rgba(110,231,183,0.76)",
+    swatch: "#1D4537",
+    label: "Lãi nhẹ (< +0,25%)",
+  },
+  [2]: {
+    bg: "#143D30",
+    fg: "#A7F3D0",
+    sub: "rgba(167,243,208,0.82)",
+    swatch: "#1E604B",
+    label: "Lãi vừa (+0,25% → +0,75%)",
+  },
+  [3]: {
+    bg: "#0F5132",
+    fg: "#ECFDF5",
+    sub: "rgba(236,253,245,0.86)",
+    swatch: "#198754",
+    label: "Lãi mạnh (≥ +0,75%)",
+  },
+}
+
 const LEGEND_TIERS: PnlHeatTier[] = [-3, -2, -1, 0, 1, 2, 3]
 
 function compactCellVnd(pnlVnd: number): string {
@@ -120,6 +171,8 @@ export function PortfolioPnlCalendarHeatmap({
   onActiveMonthChange,
   onSelectTradeForAudit,
 }: PortfolioPnlCalendarHeatmapProps) {
+  const { isDark } = useTheme()
+  const tierStyles = isDark ? DARK_TIER_STYLES : LIGHT_TIER_STYLES
   const [selectedDate, setSelectedDate] = useState<string | null>(null)
   const [showTable, setShowTable] = useState(false)
 
@@ -409,7 +462,7 @@ export function PortfolioPnlCalendarHeatmap({
                       )
                     }
 
-                    const style = TIER_STYLES[s.tier]
+                    const style = tierStyles[s.tier]
                     const isSelected = activeSession?.date === s.date
                     const isFlat = s.tier === 0
 
@@ -421,9 +474,9 @@ export function PortfolioPnlCalendarHeatmap({
                         aria-pressed={isSelected}
                         aria-label={`${WEEKDAY_FULL[s.weekday]} ${fmtFullDate(s.date)}: ${signedVnd(s.pnlVnd)} (${signedPctVi(s.retPct)})${s.orders.length > 0 ? `, ${s.orders.length} lệnh khớp` : ""}`}
                         style={{ backgroundColor: style.bg, color: style.fg }}
-                        className={`h-[52px] rounded-[5px] px-2 py-1.5 text-left flex flex-col justify-between transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ink)] ${
+                        className={`h-[52px] rounded-[5px] px-2 py-1.5 text-left flex flex-col justify-between transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-mineral)] ${
                           isSelected
-                            ? "ring-[1.5px] ring-[var(--color-ink)] ring-offset-1 ring-offset-[var(--color-surface)]"
+                            ? "ring-[1.5px] ring-[var(--color-mineral)] ring-offset-1 ring-offset-[var(--color-surface)]"
                             : "hover:brightness-[0.97]"
                         }`}
                       >
@@ -546,7 +599,7 @@ export function PortfolioPnlCalendarHeatmap({
                         />
                       )
                     }
-                    const style = TIER_STYLES[s.tier]
+                    const style = tierStyles[s.tier]
                     const isSelected = activeSession?.date === s.date
                     const inActiveMonth = s.yearMonth === currentMonth
 
@@ -584,8 +637,8 @@ export function PortfolioPnlCalendarHeatmap({
               {LEGEND_TIERS.map((tier) => (
                 <span
                   key={tier}
-                  title={TIER_STYLES[tier].label}
-                  style={{ backgroundColor: TIER_STYLES[tier].swatch }}
+                  title={tierStyles[tier].label}
+                  style={{ backgroundColor: tierStyles[tier].swatch }}
                   className="h-3 w-3 rounded-[2px] border border-black/5"
                 />
               ))}

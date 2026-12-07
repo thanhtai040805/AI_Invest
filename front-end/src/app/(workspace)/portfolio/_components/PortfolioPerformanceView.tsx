@@ -3,6 +3,7 @@
 import React, { useMemo, useState } from "react"
 import { ArrowUpDown, X } from "lucide-react"
 import { Link } from "@/lib/router"
+import { useTheme } from "@/lib/theme"
 import { formatShortSectorName } from "@/lib/sector-weights"
 import {
   buildSectorAttribution,
@@ -100,13 +101,37 @@ function perfBoxHitsCircle(
   return dx * dx + dy * dy < r * r
 }
 
-// APCA/WCAG-verified diverging sector heat palette (harmonized with P&L Calendar Heatmap)
-function sectorHeatTone(retPct: number): {
+// APCA/WCAG-verified diverging sector heat palette (Light Daylight + Dark Obsidian Slate)
+function sectorHeatTone(
+  retPct: number,
+  isDark: boolean,
+): {
   bg: string
   fg: string
   sub: string
   border: string
 } {
+  if (isDark) {
+    if (retPct >= 8) {
+      return { bg: "#0F5132", fg: "#ECFDF5", sub: "rgba(236,253,245,0.84)", border: "#198754" }
+    }
+    if (retPct >= 2.5) {
+      return { bg: "#143D30", fg: "#A7F3D0", sub: "rgba(167,243,208,0.8)", border: "#1E604B" }
+    }
+    if (retPct > 0.05) {
+      return { bg: "#122922", fg: "#6EE7B7", sub: "rgba(110,231,183,0.76)", border: "#1D4537" }
+    }
+    if (retPct <= -8) {
+      return { bg: "#991B1B", fg: "#FEF2F2", sub: "rgba(254,242,242,0.84)", border: "#DC2626" }
+    }
+    if (retPct <= -2.5) {
+      return { bg: "#4C171C", fg: "#FCA5A5", sub: "rgba(252,165,165,0.78)", border: "#7F1D1D" }
+    }
+    if (retPct < -0.05) {
+      return { bg: "#2B161B", fg: "#FDA4AF", sub: "rgba(253,164,175,0.75)", border: "#4C1D24" }
+    }
+    return { bg: "#171D28", fg: "#9AA8B8", sub: "#768699", border: "#253042" }
+  }
   if (retPct >= 8) {
     return {
       bg: "#1F6A4A",
@@ -196,6 +221,7 @@ export function PortfolioPerformanceView({
   onSelectTradeForAudit,
   onOpenCharter,
 }: PortfolioPerformanceViewProps) {
+  const { isDark } = useTheme()
   const [sectorScope, setSectorScope] = useState<"all" | "open">("all")
   const [showSectorTable, setShowSectorTable] = useState(false)
   const [hoveredSectorCode, setHoveredSectorCode] = useState<string | null>(null)
@@ -821,7 +847,7 @@ export function PortfolioPerformanceView({
                     const isHovered = hoveredSectorCode === sec.sectorCode
                     const isDimmed = Boolean(selectedSector) && !isSelected
                     const isFav = charter.favoriteSectors.includes(sec.sectorCode)
-                    const tone = sectorHeatTone(sec.retPct)
+                    const tone = sectorHeatTone(sec.retPct, isDark)
                     const isWide = tw >= 145
                     const isTallEnough = th >= 82
                     const isCompact = tw >= 76 && th >= 64

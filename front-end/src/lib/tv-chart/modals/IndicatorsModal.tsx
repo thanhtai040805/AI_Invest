@@ -330,7 +330,7 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
 
   if (!isOpen || typeof document === "undefined") return null
 
-  const activePillClass = "bg-[var(--color-ink)] text-[var(--color-paper)] font-semibold"
+  const activePillClass = "pill-active-tone border font-semibold"
   const inactivePillClass =
     "bg-[var(--color-soft)] text-[var(--color-ink-2)] hover:text-[var(--color-ink)] font-medium"
 

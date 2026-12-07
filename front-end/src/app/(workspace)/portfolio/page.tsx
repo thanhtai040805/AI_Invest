@@ -322,7 +322,7 @@ export default function Portfolio() {
         <button
           type="button"
           onClick={() => void snapshotResource.reload()}
-          className="mt-4 inline-flex h-8.5 items-center rounded-[6px] bg-[var(--color-ink)] px-4 text-[12px] font-semibold text-[var(--color-paper)] hover:opacity-90 transition-opacity"
+          className="mt-4 inline-flex h-8.5 items-center rounded-[6px] btn-primary-tone px-4 text-[12px] font-semibold"
         >
           Tải lại
         </button>
@@ -486,7 +486,7 @@ export default function Portfolio() {
 
           <Link
             to={defaultTradeHref}
-            className="inline-flex h-7.5 items-center rounded-[6px] bg-[var(--color-ink)] px-3 text-[12px] font-semibold text-[var(--color-paper)] hover:opacity-90 transition-opacity"
+            className="inline-flex h-7.5 items-center rounded-[6px] btn-primary-tone px-3 text-[12px] font-semibold"
           >
             Đặt lệnh
           </Link>
@@ -1129,7 +1129,7 @@ export default function Portfolio() {
                 <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
                   <Link
                     to="/trade"
-                    className="inline-flex h-8.5 items-center rounded-[6px] bg-[var(--color-ink)] px-4 text-[12px] font-semibold text-[var(--color-paper)] hover:opacity-90 transition-opacity"
+                    className="inline-flex h-8.5 items-center rounded-[6px] btn-primary-tone px-4 text-[12px] font-semibold"
                   >
                     Đặt lệnh trên Khớp lệnh →
                   </Link>
@@ -1223,7 +1223,7 @@ export default function Portfolio() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-4 right-5 z-50 rounded-[8px] border border-[var(--color-line-strong)] bg-[var(--color-ink)] px-3.5 py-2 text-[12px] font-medium text-[var(--color-paper)] shadow-lg"
+          className="fixed bottom-4 right-5 z-50 rounded-[8px] border border-[var(--color-mineral)]/35 bg-[var(--color-raised)] px-3.5 py-2 text-[12px] font-medium text-[var(--color-ink)] shadow-xl shadow-black/35"
         >
           {toastMsg}
         </div>
