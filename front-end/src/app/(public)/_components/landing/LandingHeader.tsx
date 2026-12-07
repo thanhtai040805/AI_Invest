@@ -2,6 +2,9 @@
 
 import { useEffect, useRef, useState } from "react"
 import { ArrowUpRight, Menu, X } from "lucide-react"
+import { BrandMark } from "@/components/BrandMark"
+
+export { BrandMark }
 
 interface LandingHeaderProps {
   onNavigate: (to: string) => void
@@ -13,44 +16,6 @@ const NAV_ITEMS = [
   { label: "Cách hoạt động", href: "#agents" },
   { label: "Giải đáp", href: "#faq" },
 ] as const
-
-export function BrandMark({ onClick }: { onClick?: () => void }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="group inline-flex items-center gap-2.5 text-left focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#38bdf8]"
-      aria-label="AIInvest — Trang chủ"
-    >
-      <svg
-        width="22"
-        height="22"
-        viewBox="0 0 24 24"
-        fill="none"
-        aria-hidden="true"
-        className="transition-transform duration-300 group-hover:scale-[1.06]"
-      >
-        <path
-          d="M3.5 19.5L10.8 4.2L15.4 13.8"
-          stroke="#FFFFFF"
-          strokeWidth="2.1"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M9.4 14.8H20"
-          stroke="#38BDF8"
-          strokeWidth="2.1"
-          strokeLinecap="round"
-        />
-        <circle cx="20" cy="19.2" r="2.1" fill="#FF6B2C" />
-      </svg>
-      <span className="text-[16px] font-semibold tracking-[-0.03em] text-white">
-        AI<span className="font-normal text-[#94a3b8]">Invest</span>
-      </span>
-    </button>
-  )
-}
 
 export function LandingHeader({ onNavigate }: LandingHeaderProps) {
   const [menuOpen, setMenuOpen] = useState(false)

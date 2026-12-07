@@ -8,6 +8,7 @@ import {
   type AdminSessionInfo,
   type LoginChallengeResponse,
 } from "@/lib/api/admin"
+import { BrandTile } from "../BrandMark"
 import { CobaltButton, CobaltPanel, StatusBadge } from "./AdminPrimitives"
 
 export function AdminAuthGate({
@@ -87,9 +88,7 @@ export function AdminAuthGate({
       <div className="w-full max-w-[420px] space-y-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <span className="w-8 h-8 rounded-[6px] bg-[#1E56D9] text-white font-bold text-[13px] grid place-items-center shadow-sm">
-              AI
-            </span>
+            <BrandTile size="md" />
             <div>
               <div className="text-[15px] font-semibold text-[#0F172A] tracking-tight">
                 AIInvest Sovereign Admin

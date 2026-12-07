@@ -29,6 +29,7 @@ import { useResource } from "../lib/api/use-resource"
 import { useRealtimeMarket } from "../lib/use-realtime"
 import { trackUserActivity } from "../lib/analytics-beacon"
 import { acquireBodyScrollLock } from "../lib/scroll-lock"
+import { BrandTile, BrandWordmark } from "./BrandMark"
 import { PercentChange } from "./ui"
 
 const StockDetailModal = dynamic(
@@ -133,19 +134,6 @@ function getHoseSessionPhase(now: Date): string {
   if (mins >= 13 * 60 && mins < 14 * 60 + 30) return "Phiên chiều"
   if (mins >= 14 * 60 + 30 && mins < 14 * 60 + 45) return "ATC"
   return "Đóng cửa"
-}
-
-function BrandMark() {
-  return (
-    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-[8px] bg-ink text-paper shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]">
-      <svg viewBox="0 0 24 24" className="h-[17px] w-[17px]" fill="none" aria-hidden="true">
-        <path
-          d="M12 4.5L5.75 19.5H8.65L10.05 15.85H13.95L15.35 19.5H18.25L12 4.5ZM10.9 13.55L12 10.45L13.1 13.55H10.9Z"
-          fill="currentColor"
-        />
-      </svg>
-    </span>
-  )
 }
 
 function UserMenu() {
@@ -309,6 +297,13 @@ function TopBar({ onSearch }: { onSearch: () => void }) {
 
   return (
     <header className="sticky top-0 z-40 h-12 bg-surface border-b border-line flex items-center gap-2 px-3.5 md:px-5 shrink-0">
+      <Link
+        to="/agent"
+        aria-label="AIInvest — Về AI War Room"
+        className="shrink-0 md:hidden"
+      >
+        <BrandTile size="sm" />
+      </Link>
       <select
         aria-label="Điều hướng"
         value={activeRoute}
@@ -501,14 +496,13 @@ function Sidebar({ suppressTips = false }: { suppressTips?: boolean }) {
           title="AIInvest — Về AI War Room"
           className="flex items-center gap-2.5 w-full min-w-0 overflow-hidden"
         >
-          <BrandMark />
-          <span
-            className={`font-semibold text-[15px] tracking-tight text-ink whitespace-nowrap transition-[opacity,transform] duration-[140ms] ease-[var(--ease-out-expo)] ${
+          <BrandTile size="md" />
+          <BrandWordmark
+            tone="light"
+            className={`text-[15.5px] whitespace-nowrap transition-[opacity,transform] duration-[140ms] ease-[var(--ease-out-expo)] ${
               collapsed ? "opacity-0 -translate-x-1 pointer-events-none" : "opacity-100 translate-x-0"
             }`}
-          >
-            AIInvest
-          </span>
+          />
         </Link>
       </div>
 

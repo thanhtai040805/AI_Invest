@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react"
 import { Link, useRouter } from "@/lib/router"
-import { BrandMark } from "./landing/LandingHeader"
+import { BrandMark, BrandTile } from "@/components/BrandMark"
 import "./auth.css"
 
 // ============================================================================
@@ -1532,24 +1532,7 @@ export function GoogleAuthButton({
                 <div>
                   {/* Dual-Brand Handshake Emblem */}
                   <div className="flex items-center gap-2.5">
-                    <span className="grid h-11 w-11 place-items-center rounded-[12px] border border-white/[0.12] bg-[#0c121e]">
-                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                        <path
-                          d="M3.5 19.5L10.8 4.2L15.4 13.8"
-                          stroke="#FFFFFF"
-                          strokeWidth="2.1"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                        <path
-                          d="M9.4 14.8H20"
-                          stroke="#38BDF8"
-                          strokeWidth="2.1"
-                          strokeLinecap="round"
-                        />
-                        <circle cx="20" cy="19.2" r="2.1" fill="#FF6B2C" />
-                      </svg>
-                    </span>
+                    <BrandTile size="lg" />
                     <span className="flex items-center gap-1 text-[#7c8ea0]" aria-hidden="true">
                       <span className="h-[1px] w-2.5 bg-white/[0.18]" />
                       <svg className="h-3.5 w-3.5 text-[#38bdf8]" viewBox="0 0 16 16" fill="none">

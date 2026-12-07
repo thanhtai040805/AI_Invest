@@ -31,6 +31,7 @@ import {
   type SecurityLedgerResponse,
   type UserActivityAnalytics,
 } from "@/lib/api/admin"
+import { BrandTile } from "../BrandMark"
 import { AdminAuthGate } from "./AdminAuthGate"
 import { BarcodeSlotMeter } from "./AdminCharts"
 import {
@@ -405,9 +406,7 @@ export function AdminCommandCenter() {
         }`}
       >
         <div className="h-13 border-b border-[#E2E8F0] px-3 flex items-center gap-2.5 shrink-0 overflow-hidden">
-          <span className="w-8 h-8 rounded-[6px] bg-[#1E56D9] text-white font-bold text-[12.5px] grid place-items-center shrink-0">
-            AI
-          </span>
+          <BrandTile size="md" />
           {!sidebarCollapsed && (
             <div className="min-w-0">
               <div className="text-[13.5px] font-semibold text-[#0F172A] truncate">Sovereign Admin</div>
