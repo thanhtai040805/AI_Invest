@@ -1,6 +1,6 @@
 # Rule 02: Graphify-First Discovery & Ponytail Simplicity Workflow
 
-Use **Graphify** to locate exact modules, callers, and reusable helpers quickly with minimal token cost, then apply **Ponytail** (`D:\AIInvest\.agents\skills\ponytail\SKILL.md`) to implement the simplest correct change.
+Use **Graphify** to locate exact modules, callers, and reusable helpers quickly with minimal token cost, then apply the inline **Ponytail** simplicity preference below (optional intensity tuning via explicit `/ponytail` at `D:\AIInvest\.agents\skills\ponytail\SKILL.md`) to implement the simplest correct change.
 
 ## 1. Phase 1 — Graphify-First Codebase Discovery (Before Broad Reading)
 
