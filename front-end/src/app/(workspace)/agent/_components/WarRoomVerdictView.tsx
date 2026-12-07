@@ -92,7 +92,7 @@ function toneBadgeClass(tone: WarRoomTone): string {
     return "bg-[var(--color-loss-soft)] text-[var(--color-loss)] border border-[var(--color-loss)]/20"
   }
   if (tone === "warning") {
-    return "bg-[#FEF6E7] text-[#854D0E] border border-[#854D0E]/20"
+    return "bg-[var(--color-warning)]/12 text-[var(--color-warning)] border border-[var(--color-warning)]/25"
   }
   if (tone === "mineral") {
     return "bg-[var(--color-soft)] text-[var(--color-mineral)] border border-[var(--color-line)]"
@@ -1122,7 +1122,7 @@ export function WarRoomVerdictView({
       : dossier.isSlotCappedReserve
         ? "border-l-[var(--color-mineral)] bg-[var(--color-soft)]/70"
         : dossier.orderDecision.code === "SELL" || dossier.orderDecision.code === "REDUCE"
-          ? "border-l-[var(--color-warning)] bg-[#FEF6E7]/65"
+          ? "border-l-[var(--color-warning)] bg-[var(--color-warning)]/10"
           : "border-l-[var(--color-gain)] bg-[var(--color-gain-soft)]/55"
     : ""
 
@@ -1211,7 +1211,7 @@ export function WarRoomVerdictView({
                     onClick={() => onSelectTicker(item.ticker)}
                     className={`relative w-full px-4 py-3 text-left transition-colors focus-visible:outline-none focus-visible:bg-[var(--color-soft)] ${
                       active
-                        ? "bg-[var(--color-soft)]/85 before:absolute before:inset-y-0 before:left-0 before:w-[2.5px] before:bg-[var(--color-ink)]"
+                        ? "bg-[var(--color-soft)]/85 before:absolute before:inset-y-0 before:left-0 before:w-[2.5px] before:bg-[var(--color-mineral)]"
                         : "hover:bg-[var(--color-paper)]/70"
                     }`}
                   >
@@ -1383,8 +1383,8 @@ export function WarRoomVerdictView({
                       to={dossier.tradeHref}
                       className={`inline-flex h-8 items-center rounded-[6px] px-3.5 text-[12px] font-semibold transition-opacity whitespace-nowrap ${
                         isSecondaryCta
-                          ? "border border-[var(--color-line-strong)] bg-[var(--color-surface)] text-[var(--color-ink)] hover:bg-[var(--color-soft)]"
-                          : "bg-[var(--color-ink)] text-[var(--color-paper)] hover:opacity-90"
+                          ? "border border-[var(--color-line-strong)] bg-[var(--color-surface)] text-[var(--color-ink)] hover:bg-[var(--color-soft)] transition-colors"
+                          : "btn-primary-tone"
                       }`}
                     >
                       {dossier.tradeActionLabel}

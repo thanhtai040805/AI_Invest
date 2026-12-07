@@ -68,10 +68,10 @@ export const ObjectTreeModal: React.FC<ObjectTreeModalProps> = ({
             <button
               type="button"
               onClick={() => setTab("tree")}
-              className={`px-3 py-1.5 rounded-[6px] text-xs font-semibold transition-colors ${
+              className={`px-3 py-1.5 rounded-[6px] border text-xs font-semibold transition-colors ${
                 tab === "tree"
-                  ? "bg-[var(--color-ink)] text-[var(--color-paper)]"
-                  : "text-[var(--color-muted)] hover:bg-[var(--color-soft)] hover:text-[var(--color-ink)]"
+                  ? "pill-active-tone"
+                  : "border-transparent text-[var(--color-muted)] hover:bg-[var(--color-soft)] hover:text-[var(--color-ink)]"
               }`}
             >
               Cây đối tượng ({indicators.length + drawings.length})
@@ -79,10 +79,10 @@ export const ObjectTreeModal: React.FC<ObjectTreeModalProps> = ({
             <button
               type="button"
               onClick={() => setTab("data")}
-              className={`px-3 py-1.5 rounded-[6px] text-xs font-semibold transition-colors ${
+              className={`px-3 py-1.5 rounded-[6px] border text-xs font-semibold transition-colors ${
                 tab === "data"
-                  ? "bg-[var(--color-ink)] text-[var(--color-paper)]"
-                  : "text-[var(--color-muted)] hover:bg-[var(--color-soft)] hover:text-[var(--color-ink)]"
+                  ? "pill-active-tone"
+                  : "border-transparent text-[var(--color-muted)] hover:bg-[var(--color-soft)] hover:text-[var(--color-ink)]"
               }`}
             >
               Cửa sổ dữ liệu

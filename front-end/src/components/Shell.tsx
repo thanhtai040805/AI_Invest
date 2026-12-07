@@ -30,6 +30,7 @@ import { useRealtimeMarket } from "../lib/use-realtime"
 import { trackUserActivity } from "../lib/analytics-beacon"
 import { acquireBodyScrollLock } from "../lib/scroll-lock"
 import { BrandTile, BrandWordmark } from "./BrandMark"
+import { SkyThemeToggle } from "./SkyThemeToggle"
 import { PercentChange } from "./ui"
 
 const StockDetailModal = dynamic(
@@ -169,7 +170,7 @@ function UserMenu() {
         {initials}
       </button>
       {open && (
-        <div className="popover-enter origin-top-right absolute right-0 mt-2 w-52 rounded-[10px] border border-line-strong bg-surface py-1.5 shadow-xl shadow-ink/10 z-40">
+        <div className="popover-enter origin-top-right absolute right-0 mt-2 w-52 rounded-[10px] border border-line-strong bg-surface py-1.5 shadow-xl shadow-black/20 z-40">
           <div className="px-3 py-2 border-b border-line">
             <div className="text-[13px] font-medium text-ink truncate">{name}</div>
             <div className="text-[11px] text-secondary">Không gian làm việc HOSE</div>
@@ -179,7 +180,7 @@ function UserMenu() {
               <Link
                 to="/admin"
                 onClick={() => setOpen(false)}
-                className="flex items-center justify-between w-full px-3 h-8 text-[13px] font-medium text-[#1E56D9] hover:bg-[#EFF4FF] transition-colors duration-[120ms]"
+                className="flex items-center justify-between w-full px-3 h-8 text-[13px] font-medium text-mineral hover:bg-mineral/10 transition-colors duration-[120ms]"
               >
                 <span>Sovereign Admin</span>
                 <span className="font-mono text-[10.5px]">{user.role}</span>
@@ -415,6 +416,7 @@ function TopBar({ onSearch }: { onSearch: () => void }) {
             {isApple ? "⌘K" : "Ctrl K"}
           </kbd>
         </button>
+        <SkyThemeToggle />
         <div className="h-4 w-px bg-line shrink-0" aria-hidden="true" />
         <UserMenu />
       </div>
@@ -619,7 +621,7 @@ function Sidebar({ suppressTips = false }: { suppressTips?: boolean }) {
           <div
             role="tooltip"
             style={{ top: activeTip.top, left: activeTip.left }}
-            className="popover-enter origin-left fixed z-[90] -translate-y-1/2 pointer-events-none rounded-[7px] bg-ink px-2.5 py-1.5 text-[12px] font-medium text-paper shadow-lg shadow-ink/15 whitespace-nowrap"
+            className="popover-enter origin-left fixed z-[90] -translate-y-1/2 pointer-events-none rounded-[7px] border border-line-strong bg-raised px-2.5 py-1.5 text-[12px] font-medium text-ink shadow-lg shadow-black/35 whitespace-nowrap"
           >
             {activeTip.label}
           </div>,
@@ -758,8 +760,8 @@ function CommandPalette({ onClose }: { onClose: () => void }) {
       aria-modal="true"
       aria-label="Tìm kiếm nhanh và điều hướng"
     >
-      <div className="backdrop-enter absolute inset-0 bg-ink/25 backdrop-blur-[2px]" onClick={onClose} />
-      <div className="cmd-enter relative w-full max-w-xl bg-surface border border-line-strong rounded-[12px] shadow-2xl shadow-ink/10 overflow-hidden">
+      <div className="backdrop-enter absolute inset-0 bg-black/45 backdrop-blur-[2px]" onClick={onClose} />
+      <div className="cmd-enter relative w-full max-w-xl bg-surface border border-line-strong rounded-[12px] shadow-2xl shadow-black/30 overflow-hidden">
         <div className="flex items-center gap-3 px-4 min-h-[50px] border-b border-line py-3">
           <Search className="h-4 w-4 text-muted shrink-0" strokeWidth={1.85} aria-hidden="true" />
           <input

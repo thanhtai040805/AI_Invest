@@ -1,7 +1,8 @@
 "use client"
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { getSocket, retainOhlc } from "@/lib/socket"
+import { useTheme } from "@/lib/theme"
 import {
   fetchTimeframeCandles,
   isIndexSymbol,
@@ -226,6 +227,8 @@ function sameVnDay(tsA: number, tsB: number): boolean {
   return Math.floor((tsA + VN_OFFSET_MS) / 86_400_000) === Math.floor((tsB + VN_OFFSET_MS) / 86_400_000)
 }
 
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect
+
 export const TradingViewChart: React.FC<TradingViewChartProps> = ({
   symbol,
   seedCandles,
@@ -367,7 +370,9 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
     activeSymbol,
   ])
 
-  // Settings & Indicators State (Always enforce Light workspace theme & migrate legacy neon defaults)
+  const { theme: workspaceTheme, isDark } = useTheme()
+
+  // Settings & Indicators State (migrate legacy neon defaults & follow workspace Dual-Theme)
   const [settings, setSettings] = useState<TvChartSettings>(() => {
     if (typeof window !== "undefined") {
       try {
@@ -379,7 +384,6 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
           return {
             ...DEFAULT_TV_CHART_SETTINGS,
             ...parsed,
-            theme: "light",
             ...(legacyUp
               ? { upColor: "#247350", borderUpColor: "#247350", wickUpColor: "#247350" }
               : {}),
@@ -394,6 +398,21 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
     }
     return DEFAULT_TV_CHART_SETTINGS
   })
+
+  const effectiveSettings = useMemo<TvChartSettings>(() => {
+    const upNorm = settings.upColor.toUpperCase()
+    const downNorm = settings.downColor.toUpperCase()
+    const usesDefaultUp = upNorm === "#247350" || upNorm === "#34D399"
+    const usesDefaultDown = downNorm === "#AD4846" || downNorm === "#F87171"
+    const up = isDark ? "#34D399" : "#247350"
+    const down = isDark ? "#F87171" : "#AD4846"
+    return {
+      ...settings,
+      theme: workspaceTheme,
+      ...(usesDefaultUp ? { upColor: up, borderUpColor: up, wickUpColor: up } : {}),
+      ...(usesDefaultDown ? { downColor: down, borderDownColor: down, wickDownColor: down } : {}),
+    }
+  }, [settings, workspaceTheme, isDark])
 
   const [customScripts, setCustomScripts] = useState<TvCustomScriptDef[]>(() => {
     if (typeof window !== "undefined") {
@@ -1118,7 +1137,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
       displayCandles,
       displayCandles,
       viewport,
-      settings,
+      effectiveSettings,
       overlayIndicators,
       subPaneIndicators,
       stableTrading,
@@ -1129,7 +1148,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
     canvasSize.height,
     displayCandles,
     viewport,
-    settings,
+    effectiveSettings,
     overlayIndicators,
     subPaneIndicators,
     stableTrading,
@@ -1186,8 +1205,8 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
     [metrics.coordConverter, displayCandles, magnetMode, isIndex]
   )
 
-  // Render High-DPI Canvas Frame
-  useEffect(() => {
+  // Render High-DPI Canvas Frame synchronously before paint so View Transitions capture the matching theme frame
+  useIsomorphicLayoutEffect(() => {
     const canvas = canvasRef.current
     if (!canvas) return
     const ctx = canvas.getContext("2d")
@@ -1213,7 +1232,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
       displayCandles,
       chartStyle,
       viewport,
-      settings,
+      settings: effectiveSettings,
       overlayIndicators,
       subPaneIndicators,
       comparisons,
@@ -1236,7 +1255,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
     displayCandles,
     chartStyle,
     viewport,
-    settings,
+    effectiveSettings,
     overlayIndicators,
     subPaneIndicators,
     comparisons,
@@ -2204,8 +2223,6 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
     activeTool,
   ])
 
-  const isDark = false
-
   return (
     <div
       ref={containerRef}
@@ -2824,7 +2841,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
 
       {settingsModalOpen && <ChartSettingsModal
         isOpen={settingsModalOpen}
-        settings={settings}
+        settings={effectiveSettings}
         onClose={() => setSettingsModalOpen(false)}
         onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
         onResetSettings={() => setSettings(DEFAULT_TV_CHART_SETTINGS)}

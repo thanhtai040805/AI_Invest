@@ -731,10 +731,10 @@ function DiscoveryWorkspace({
                     aria-selected={isActive}
                     title={strategy.hint}
                     onClick={() => applyStrategy(strategy.id, strategy.filters)}
-                    className={`h-7 px-2.5 rounded-[6px] inline-flex items-center text-[12px] transition-colors whitespace-nowrap ${
+                    className={`h-7 px-2.5 rounded-[6px] border inline-flex items-center text-[12px] transition-colors whitespace-nowrap ${
                       isActive
-                        ? "bg-ink text-paper font-medium"
-                        : "text-secondary hover:bg-soft hover:text-ink"
+                        ? "pill-active-tone font-medium"
+                        : "border-transparent text-secondary hover:bg-soft hover:text-ink"
                     }`}
                   >
                     {strategy.label}
@@ -794,7 +794,7 @@ function DiscoveryWorkspace({
                 onClick={() => setShowFilterMatrix((v) => !v)}
                 className={`inline-flex h-8 items-center gap-1.5 rounded-[6px] border px-2.5 text-[12px] font-medium transition-colors whitespace-nowrap ${
                   showFilterMatrix
-                    ? "border-ink bg-ink text-paper"
+                    ? "pill-active-tone"
                     : "border-line bg-surface text-ink hover:border-line-strong hover:bg-soft"
                 }`}
               >
@@ -802,7 +802,7 @@ function DiscoveryWorkspace({
                 {activeTokens.length > 0 && (
                   <span
                     className={`font-mono text-[11px] tnum ${
-                      showFilterMatrix ? "text-paper/80" : "text-teal font-semibold"
+                      showFilterMatrix ? "opacity-80" : "text-teal font-semibold"
                     }`}
                   >
                     · {activeTokens.length}

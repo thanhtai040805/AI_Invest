@@ -438,12 +438,12 @@ export function renderChartFrame(params: RenderFrameParams): RenderFrameMetrics 
   } = metrics
 
   const isDark = settings.theme === "dark"
-  const bgColor = isDark ? "#131722" : "#FFFFFF"
-  const axisBgColor = isDark ? "#131722" : "#FAFBF9"
-  const gridColor = isDark ? "rgba(42, 46, 57, 0.75)" : "rgba(215, 221, 217, 0.52)"
-  const borderColor = isDark ? "#2A2E39" : "#D7DDD9"
-  const textMuted = isDark ? "#787B86" : "#5D6964"
-  const textInk = isDark ? "#D1D4DC" : "#18201D"
+  const bgColor = isDark ? "#11161F" : "#FFFFFF"
+  const axisBgColor = isDark ? "#0D121A" : "#FAFBF9"
+  const gridColor = isDark ? "rgba(32, 41, 56, 0.72)" : "rgba(215, 221, 217, 0.52)"
+  const borderColor = isDark ? "#202938" : "#D7DDD9"
+  const textMuted = isDark ? "#768699" : "#5D6964"
+  const textInk = isDark ? "#EDF2F7" : "#18201D"
 
   // Clear entire canvas
   ctx.fillStyle = bgColor
@@ -1116,7 +1116,7 @@ export function renderChartFrame(params: RenderFrameParams): RenderFrameMetrics 
             if (!pt.label || pt.x < plotLeft || pt.x > plotRight) continue
             ctx.font = "700 9.5px 'JetBrains Mono', monospace"
             const tw = ctx.measureText(pt.label).width + 8
-            ctx.fillStyle = isDark ? "rgba(19, 23, 34, 0.88)" : "rgba(255, 255, 255, 0.9)"
+            ctx.fillStyle = isDark ? "rgba(17, 22, 31, 0.9)" : "rgba(255, 255, 255, 0.9)"
             ctx.beginPath()
             ctx.roundRect(pt.x - tw / 2, pt.y - 17, tw, 14, 3)
             ctx.fill()
@@ -2001,7 +2001,7 @@ export function renderChartFrame(params: RenderFrameParams): RenderFrameMetrics 
       Math.min(mainPane.bottom - 20, plotTop + 58),
       154,
       "Cắt lịch sử tại đây",
-      "#18201D"
+      isDark ? "#1E2634" : "#18201D"
     )
     ctx.restore()
   }

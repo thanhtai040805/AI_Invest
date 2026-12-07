@@ -273,7 +273,7 @@ export function PersonalCharterModal({
                 onSave(draft)
                 onClose()
               }}
-              className="h-8 rounded-[6px] bg-[var(--color-ink)] px-3.5 text-[12px] font-semibold text-[var(--color-paper)] hover:opacity-90 transition-opacity"
+              className="h-8 rounded-[6px] btn-primary-tone px-3.5 text-[12px] font-semibold"
             >
               Lưu kỷ luật
             </button>

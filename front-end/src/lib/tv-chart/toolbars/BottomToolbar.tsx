@@ -76,10 +76,10 @@ export const BottomToolbar: React.FC<BottomToolbarProps> = ({
               type="button"
               onClick={() => onSelectDateRange(r.id)}
               title={r.title}
-              className={`h-6 px-2 rounded-[5px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`h-6 px-2 rounded-[5px] border font-medium transition-colors whitespace-nowrap shrink-0 ${
                 isActive
-                  ? "bg-[var(--color-ink)] text-[var(--color-paper)] font-semibold"
-                  : "hover:bg-[var(--color-soft)] hover:text-[var(--color-ink)]"
+                  ? "pill-active-tone font-semibold"
+                  : "border-transparent hover:bg-[var(--color-soft)] hover:text-[var(--color-ink)]"
               }`}
             >
               {r.label}
@@ -114,10 +114,10 @@ export const BottomToolbar: React.FC<BottomToolbarProps> = ({
             onToggleScaleMode(scaleMode === "percentage" ? "normal" : "percentage")
           }
           title="Thang giá phần trăm (% thay đổi so với đầu khung nhìn)"
-          className={`h-6 px-1.5 rounded-[5px] font-mono text-[11px] font-semibold transition-colors ${
+          className={`h-6 px-1.5 rounded-[5px] border font-mono text-[11px] font-semibold transition-colors ${
             scaleMode === "percentage"
-              ? "bg-[var(--color-ink)] text-[var(--color-paper)]"
-              : "hover:bg-[var(--color-soft)] hover:text-[var(--color-ink)]"
+              ? "pill-active-tone"
+              : "border-transparent hover:bg-[var(--color-soft)] hover:text-[var(--color-ink)]"
           }`}
         >
           %
@@ -129,10 +129,10 @@ export const BottomToolbar: React.FC<BottomToolbarProps> = ({
             onToggleScaleMode(scaleMode === "logarithmic" ? "normal" : "logarithmic")
           }
           title="Thang giá Logarit"
-          className={`h-6 px-1.5 rounded-[5px] font-mono text-[11px] font-semibold transition-colors ${
+          className={`h-6 px-1.5 rounded-[5px] border font-mono text-[11px] font-semibold transition-colors ${
             scaleMode === "logarithmic"
-              ? "bg-[var(--color-ink)] text-[var(--color-paper)]"
-              : "hover:bg-[var(--color-soft)] hover:text-[var(--color-ink)]"
+              ? "pill-active-tone"
+              : "border-transparent hover:bg-[var(--color-soft)] hover:text-[var(--color-ink)]"
           }`}
         >
           log

@@ -99,10 +99,10 @@ export const ChartSettingsModal: React.FC<ChartSettingsModalProps> = ({
                 key={t.id}
                 type="button"
                 onClick={() => setTab(t.id)}
-                className={`px-3 py-2 rounded-[6px] text-[12.5px] text-left transition-colors ${
+                className={`px-3 py-2 rounded-[6px] border text-[12.5px] text-left transition-colors ${
                   tab === t.id
-                    ? "bg-[var(--color-ink)] text-[var(--color-paper)] font-semibold"
-                    : "text-[var(--color-ink-2)] hover:text-[var(--color-ink)] hover:bg-[var(--color-soft)] font-medium"
+                    ? "pill-active-tone font-semibold"
+                    : "border-transparent text-[var(--color-ink-2)] hover:text-[var(--color-ink)] hover:bg-[var(--color-soft)] font-medium"
                 }`}
               >
                 {t.label}
@@ -346,7 +346,7 @@ export const ChartSettingsModal: React.FC<ChartSettingsModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-1.5 rounded-[6px] bg-[var(--color-ink)] text-[var(--color-paper)] font-semibold hover:opacity-90 transition-opacity"
+            className="px-4 py-1.5 rounded-[6px] btn-primary-tone font-semibold"
           >
             Đóng
           </button>

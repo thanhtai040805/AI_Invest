@@ -1114,16 +1114,16 @@ export function SuperStocksTable({
                       setQuickFilter(isActive && chip.key !== "all" ? "all" : chip.key)
                       setPage(1)
                     }}
-                    className={`h-7 px-2.5 rounded-[6px] inline-flex items-center gap-1.5 text-[12px] transition-colors whitespace-nowrap ${
+                    className={`h-7 px-2.5 rounded-[6px] border inline-flex items-center gap-1.5 text-[12px] transition-colors whitespace-nowrap ${
                       isActive
-                        ? "bg-ink text-paper font-medium"
-                        : "text-secondary hover:bg-soft hover:text-ink"
+                        ? "pill-active-tone font-medium"
+                        : "border-transparent text-secondary hover:bg-soft hover:text-ink"
                     }`}
                   >
                     <span>{chip.label}</span>
                     <span
                       className={`font-mono text-[11px] tnum ${
-                        isActive ? "text-paper/75" : "text-muted"
+                        isActive ? "opacity-75" : "text-muted"
                       }`}
                     >
                       {chip.count}
@@ -1147,16 +1147,16 @@ export function SuperStocksTable({
                     setTradingFilter("all")
                     setPage(1)
                   }}
-                  className={`h-7 px-2.5 rounded-[6px] inline-flex items-center gap-1.5 text-[12px] transition-colors whitespace-nowrap ${
+                  className={`h-7 px-2.5 rounded-[6px] border inline-flex items-center gap-1.5 text-[12px] transition-colors whitespace-nowrap ${
                     effectiveTradingFilter === "all"
-                      ? "bg-ink text-paper font-medium"
-                      : "text-secondary hover:bg-soft hover:text-ink"
+                      ? "pill-active-tone font-medium"
+                      : "border-transparent text-secondary hover:bg-soft hover:text-ink"
                   }`}
                 >
                   <span>Vượt cổng Stage 2</span>
                   <span
                     className={`font-mono text-[11px] tnum ${
-                      effectiveTradingFilter === "all" ? "text-paper/75" : "text-muted"
+                      effectiveTradingFilter === "all" ? "opacity-75" : "text-muted"
                     }`}
                   >
                     {stats.tradingEligibleCount}

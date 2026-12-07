@@ -40,7 +40,7 @@ function toneBadgeClass(tone: WarRoomTone): string {
     return "bg-[var(--color-loss-soft)] text-[var(--color-loss)] border border-[var(--color-loss)]/20"
   }
   if (tone === "warning") {
-    return "bg-[#FEF6E7] text-[#854D0E] border border-[#854D0E]/20"
+    return "bg-[var(--color-warning)]/14 text-[var(--color-warning)] border border-[var(--color-warning)]/25"
   }
   if (tone === "mineral") {
     return "bg-[var(--color-soft)] text-[var(--color-mineral)] border border-[var(--color-line)]"
@@ -100,7 +100,7 @@ export function ResearchHistoryView({
               value={ticker}
               maxLength={16}
               onChange={(e) => onTickerChange(e.target.value.trim().toUpperCase())}
-              className="h-7.5 w-40 rounded-[6px] border border-[var(--color-line)] bg-[var(--color-surface)] pl-8 pr-6 text-[12px] text-[var(--color-ink)] placeholder:text-[var(--color-muted)] focus:border-[var(--color-ink)] focus:outline-none"
+              className="h-7.5 w-48 rounded-[6px] border border-[var(--color-line)] bg-[var(--color-surface)] pl-8 pr-6 text-[12px] text-[var(--color-ink)] placeholder:text-[var(--color-muted)] focus:border-[var(--color-mineral)] focus:outline-none"
             />
             {ticker && (
               <button
@@ -131,7 +131,7 @@ export function ResearchHistoryView({
             onClick={onToggleIncludeSkipped}
             className={`h-7.5 rounded-[6px] border px-2.5 text-[11.5px] font-medium transition-colors whitespace-nowrap ${
               !includeSkipped
-                ? "border-[var(--color-ink)] bg-[var(--color-soft)] text-[var(--color-ink)]"
+                ? "border-[var(--color-mineral)]/50 bg-[var(--color-mineral)]/12 text-[var(--color-ink)]"
                 : "border-[var(--color-line)] text-[var(--color-muted)] hover:text-[var(--color-ink)]"
             }`}
           >
@@ -168,8 +168,8 @@ export function ResearchHistoryView({
                 onClick={() => onDateChange(active ? "" : d)}
                 className={`rounded-[5px] border px-2 py-0.5 font-mono text-[11px] transition-colors tabular-nums ${
                   active
-                    ? "border-[var(--color-ink)] bg-[var(--color-ink)] text-[var(--color-paper)] font-semibold"
-                    : "border-[var(--color-line)] text-[var(--color-ink-2)] hover:border-[var(--color-ink)]"
+                    ? "pill-active-tone font-semibold"
+                    : "border-[var(--color-line)] text-[var(--color-ink-2)] hover:border-[var(--color-mineral)]/60"
                 }`}
               >
                 {displayDate(d)}
@@ -216,7 +216,7 @@ export function ResearchHistoryView({
                 <button
                   type="button"
                   onClick={() => onDateChange(quickThesisDates[0])}
-                  className="h-8 rounded-[6px] bg-[var(--color-ink)] px-3.5 text-[12px] font-semibold text-[var(--color-paper)] hover:opacity-90"
+                  className="h-8 rounded-[6px] btn-primary-tone px-3.5 text-[12px] font-semibold"
                 >
                   Xem phiên {displayDate(quickThesisDates[0])} →
                 </button>

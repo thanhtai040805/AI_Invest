@@ -128,7 +128,7 @@ export function WarRoomMethodologyModal({
           <button
             type="button"
             onClick={onClose}
-            className="h-8 rounded-[6px] bg-[var(--color-ink)] px-4 text-[12px] font-semibold text-[var(--color-paper)] hover:opacity-90"
+            className="h-8 rounded-[6px] btn-primary-tone px-4 text-[12px] font-semibold"
           >
             Đã hiểu (Esc)
           </button>

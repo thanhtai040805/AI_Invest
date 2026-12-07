@@ -167,7 +167,7 @@
   outline-offset: 2px;
 }
 
-/* Smooth Dark-to-Daylight Workspace Handoff Curtain */
+/* Smooth Workspace Handoff Curtain (adapts to user's chosen Dark or Light workspace theme) */
 @keyframes ai-auth-daylight-veil {
   0% {
     opacity: 0;
@@ -183,7 +183,22 @@
   }
 }
 
+@keyframes ai-auth-obsidian-veil {
+  0% {
+    opacity: 0;
+    background-color: #05070b;
+  }
+  100% {
+    opacity: 1;
+    background-color: #0b0e14;
+  }
+}
+
 .ai-auth-workspace-veil {
+  animation: ai-auth-obsidian-veil 240ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+:root[data-theme='light'] .ai-auth-workspace-veil {
   animation: ai-auth-daylight-veil 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
@@ -194,6 +209,9 @@
   .ai-auth-workspace-veil {
     animation: none;
     opacity: 1;
+    background-color: #0b0e14;
+  }
+  :root[data-theme='light'] .ai-auth-workspace-veil {
     background-color: #e6ebe8;
   }
 }
