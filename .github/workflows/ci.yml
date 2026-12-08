@@ -88,6 +88,10 @@ jobs:
           tests/unit/test_daily_pipeline_portfolio_refresh.py
           tests/test_daily_etl_daemon.py
           tests/unit/test_unified_llm_rotation.py
+          tests/test_buy_side_quality_gates_v54.py
+          tests/test_structural_sizing_alignment_v54.py
+          tests/test_live_position_monitoring_parity_v54.py
+          tests/test_vnindex_wiring_and_support_floor_v54.py
           tests/test_daily_pipeline_12_agents.py::test_historical_replay_researches_beyond_live_shortlist
           tests/test_governance_institutional_vnext.py::test_shadow_mode_does_not_infer_broker_failure_but_live_mode_fails_closed
           -k "not TestDualEngineBeneishMScore"

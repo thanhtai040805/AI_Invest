@@ -1,10 +1,7 @@
-/* ============================================================================
- * TradingView Left Drawing Toolbar Component
- * Reconstructed from TradingView DOM (id="drawing-toolbar") via REA MCP
- * ============================================================================ */
 "use client"
 
 import React, { useEffect, useRef, useState } from "react"
+import { createPortal } from "react-dom"
 import { TV_DRAWING_GROUPS, TV_DRAWING_TOOL_MAP } from "../drawings/tool-groups"
 import { TvIcon } from "../icons/tv-icons"
 import type { TvDrawingGroupId, TvDrawingToolId, TvMagnetMode } from "../types"
@@ -38,7 +35,6 @@ export function LeftDrawingToolbar({
   hideAllDrawings,
   drawingsCount,
   isZoomMode = false,
-  isDark,
   onSelectTool,
   onCycleMagnetMode,
   onToggleKeepDrawing,
@@ -52,6 +48,7 @@ export function LeftDrawingToolbar({
 }: LeftDrawingToolbarProps) {
   const [openGroupId, setOpenGroupId] = useState<TvDrawingGroupId | null>(null)
   const [removeMenuOpen, setRemoveMenuOpen] = useState(false)
+  const [flyoutAnchor, setFlyoutAnchor] = useState<{ top: number; left: number }>({ top: 120, left: 96 })
   const [lastSelectedPerGroup, setLastSelectedPerGroup] = useState<Record<TvDrawingGroupId, TvDrawingToolId>>({
     cursors: "cursor_cross",
     trend_lines: "LineToolTrendLine",
@@ -63,17 +60,35 @@ export function LeftDrawingToolbar({
   })
 
   const toolbarRef = useRef<HTMLDivElement>(null)
+  const flyoutPortalRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     function handleOutside(e: MouseEvent) {
-      if (toolbarRef.current && !toolbarRef.current.contains(e.target as Node)) {
-        setOpenGroupId(null)
-        setRemoveMenuOpen(false)
-      }
+      const target = e.target as Node
+      if (toolbarRef.current?.contains(target)) return
+      if (flyoutPortalRef.current?.contains(target)) return
+      setOpenGroupId(null)
+      setRemoveMenuOpen(false)
     }
     document.addEventListener("mousedown", handleOutside)
     return () => document.removeEventListener("mousedown", handleOutside)
   }, [])
+
+  const openFlyoutFromEl = (el: HTMLElement, groupId: TvDrawingGroupId | null, isRemove = false) => {
+    const rect = el.getBoundingClientRect()
+    const maxTop = typeof window !== "undefined" ? Math.max(56, window.innerHeight - (isRemove ? 150 : 380)) : rect.top
+    setFlyoutAnchor({
+      left: Math.round(rect.right + 6),
+      top: Math.round(Math.min(rect.top, maxTop)),
+    })
+    if (isRemove) {
+      setRemoveMenuOpen((prev) => !prev)
+      setOpenGroupId(null)
+    } else if (groupId) {
+      setOpenGroupId((prev) => (prev === groupId ? null : groupId))
+      setRemoveMenuOpen(false)
+    }
+  }
 
   const handleChooseTool = (group: TvDrawingGroupId, toolId: TvDrawingToolId) => {
     setLastSelectedPerGroup((prev) => ({ ...prev, [group]: toolId }))
@@ -81,17 +96,15 @@ export function LeftDrawingToolbar({
     setOpenGroupId(null)
   }
 
+  const activeFlyoutGroup = openGroupId ? TV_DRAWING_GROUPS.find((g) => g.id === openGroupId) ?? null : null
+
   return (
     <div
       ref={toolbarRef}
       id="drawing-toolbar"
-      className={`relative flex w-[42px] shrink-0 flex-col items-center gap-0.5 border-r py-1.5 select-none ${
-        isDark
-          ? "border-[#2A2E39] bg-[#131722] text-[#D1D4DC]"
-          : "border-[var(--color-line)] bg-[var(--color-surface)] text-[var(--color-ink)]"
-      }`}
+      className="relative flex h-full min-h-0 w-[38px] shrink-0 flex-col items-center gap-0.5 border-r border-[var(--color-line)] bg-[var(--color-surface)] py-1 text-[var(--color-ink)] select-none overflow-y-auto no-scrollbar"
     >
-      {/* 7 TradingView Tool Groups */}
+      {/* 7 Drawing Tool Groups */}
       {TV_DRAWING_GROUPS.map((group) => {
         const currentGroupToolId = lastSelectedPerGroup[group.id] || group.tools[0].id
         const currentToolDef = TV_DRAWING_TOOL_MAP[currentGroupToolId] || group.tools[0]
@@ -99,150 +112,104 @@ export function LeftDrawingToolbar({
         const isFlyoutOpen = openGroupId === group.id
 
         return (
-          <div key={group.id} className="relative flex w-full justify-center">
+          <div key={group.id} className="relative flex w-full shrink-0 justify-center">
             <div className="group relative flex items-center">
               <button
                 type="button"
                 data-name={group.dataName}
-                title={`${currentToolDef.viName} (Nhấp đúp hoặc bấm mũi tên để mở nhóm ${group.viLabel})`}
-                onClick={() => {
+                title={`${currentToolDef.viName} (Bấm mũi tên để mở nhóm ${group.viLabel})`}
+                onClick={(e) => {
                   if (activeTool === currentToolDef.id) {
-                    setOpenGroupId((prev) => (prev === group.id ? null : group.id))
+                    openFlyoutFromEl(e.currentTarget, group.id)
                   } else {
                     handleChooseTool(group.id, currentToolDef.id)
                   }
                 }}
-                className={`flex h-[32px] w-[32px] items-center justify-center rounded transition-colors ${
+                className={`flex h-[26px] w-[26px] items-center justify-center rounded-[5px] transition-colors ${
                   isGroupActive
-                    ? "bg-[#2962FF] text-white"
-                    : "hover:bg-[var(--color-surface-2)]"
+                    ? "bg-[var(--color-ink)] text-[var(--color-paper)]"
+                    : "text-[var(--color-ink-2)] hover:bg-[var(--color-soft)] hover:text-[var(--color-ink)]"
                 }`}
               >
-                <TvIcon name={currentToolDef.iconName} size={22} />
+                <TvIcon name={currentToolDef.iconName} size={19} />
               </button>
 
-              {/* Corner Flyout Trigger */}
               <button
                 type="button"
+                aria-label={`Mở nhóm ${group.viLabel}`}
                 title={`Mở danh sách: ${group.viLabel} (${group.tools.length} công cụ)`}
                 onClick={(e) => {
                   e.stopPropagation()
-                  setOpenGroupId((prev) => (prev === group.id ? null : group.id))
-                  setRemoveMenuOpen(false)
+                  openFlyoutFromEl(e.currentTarget.parentElement ?? e.currentTarget, group.id)
                 }}
-                className={`absolute -right-1 bottom-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full text-[8px] transition-opacity ${
+                className={`absolute -right-1 bottom-0 flex h-3 w-3 items-center justify-center rounded-full text-[7.5px] transition-opacity ${
                   isFlyoutOpen
-                    ? "bg-[#2962FF] text-white opacity-100"
-                    : "bg-[var(--color-surface-2)] opacity-70 hover:opacity-100"
+                    ? "bg-[var(--color-ink)] text-[var(--color-paper)] opacity-100"
+                    : "bg-[var(--color-soft)] text-[var(--color-muted)] opacity-70 hover:opacity-100"
                 }`}
               >
                 ▸
               </button>
             </div>
-
-            {/* Flyout Menu for Group */}
-            {isFlyoutOpen && (
-              <div
-                className={`absolute left-[44px] top-0 z-50 w-[265px] max-h-[380px] overflow-y-auto rounded-[6px] border p-1.5 shadow-2xl ${
-                  isDark
-                    ? "border-[#2A2E39] bg-[#1E222D] text-[#D1D4DC]"
-                    : "border-[var(--color-line-strong)] bg-[var(--color-surface)] text-[var(--color-ink)]"
-                }`}
-              >
-                <div className="mb-1 border-b border-[var(--color-line)]/60 px-2 pb-1 text-[10.5px] font-semibold uppercase tracking-wider opacity-65">
-                  {group.viLabel} ({group.tools.length})
-                </div>
-                <div className="space-y-0.5">
-                  {group.tools.map((tool) => {
-                    const isToolSelected = activeTool === tool.id
-                    return (
-                      <button
-                        key={tool.id}
-                        type="button"
-                        onClick={() => handleChooseTool(group.id, tool.id)}
-                        className={`flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-[12px] transition-colors ${
-                          isToolSelected
-                            ? "bg-[#2962FF]/15 text-[#2962FF] font-semibold"
-                            : "hover:bg-[var(--color-surface-2)]"
-                        }`}
-                      >
-                        <span className="flex items-center gap-2.5 min-w-0">
-                          <TvIcon name={tool.iconName} size={21} />
-                          <span className="truncate">{tool.viName}</span>
-                        </span>
-                        {tool.shortcut && (
-                          <span className="shrink-0 rounded bg-[var(--color-surface-2)] px-1.5 py-0.5 font-mono text-[10px] opacity-70">
-                            {tool.shortcut}
-                          </span>
-                        )}
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-            )}
           </div>
         )
       })}
 
-      <span className="my-1 h-[1px] w-6 bg-[var(--color-line)]" />
+      <span className="my-0.5 h-[1px] w-5 shrink-0 bg-[var(--color-line)]" />
 
-      {/* Quick Measure Tool (data-name="measure") */}
+      {/* Quick Measure Tool */}
       <button
         type="button"
         data-name="measure"
-        title="Thước đo nhanh Giá & Thời gian (Measure)"
+        title="Thước đo nhanh Giá & Thời gian"
         onClick={() =>
           onSelectTool(
             activeTool === "LineToolDateAndPriceRange" ? "cursor_cross" : "LineToolDateAndPriceRange"
           )
         }
-        className={`flex h-[31px] w-[31px] items-center justify-center rounded transition-colors ${
+        className={`flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[5px] transition-colors ${
           activeTool === "LineToolDateAndPriceRange"
-            ? "bg-[#2962FF] text-white"
-            : "hover:bg-[var(--color-surface-2)]"
+            ? "bg-[var(--color-ink)] text-[var(--color-paper)]"
+            : "text-[var(--color-ink-2)] hover:bg-[var(--color-soft)] hover:text-[var(--color-ink)]"
         }`}
       >
-        <TvIcon name="measure" size={21} />
+        <TvIcon name="measure" size={19} />
       </button>
 
-      {/* Zoom In Tool (Box-Zoom Drag Mode or Step Zoom In, data-name="zoom") */}
+      {/* Box Zoom */}
       <button
         type="button"
         data-name="zoom"
-        title="Phóng to vùng chọn (Bấm rồi kéo khung chữ nhật trên biểu đồ để phóng to, hoặc nhấn Esc để thoát)"
+        title="Phóng to vùng chọn (Kéo khung trên biểu đồ, Esc để thoát)"
         onClick={() => {
-          if (onToggleZoomMode) {
-            onToggleZoomMode()
-          } else {
-            onZoomIn()
-          }
+          if (onToggleZoomMode) onToggleZoomMode()
+          else onZoomIn()
         }}
-        className={`flex h-[31px] w-[31px] items-center justify-center rounded transition-colors ${
+        className={`flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[5px] transition-colors ${
           isZoomMode
-            ? "bg-[#2962FF] text-white"
-            : "hover:bg-[var(--color-surface-2)]"
+            ? "bg-[var(--color-ink)] text-[var(--color-paper)]"
+            : "text-[var(--color-ink-2)] hover:bg-[var(--color-soft)] hover:text-[var(--color-ink)]"
         }`}
       >
-        <TvIcon name="zoom" size={21} />
+        <TvIcon name="zoom" size={19} />
       </button>
 
-      {/* Zoom Out Tool (Step Zoom Out) */}
+      {/* Zoom Out */}
       {onZoomOut && (
         <button
           type="button"
           data-name="zoom-out"
-          title="Thu nhỏ biểu đồ (Zoom Out)"
+          title="Thu nhỏ biểu đồ"
           onClick={onZoomOut}
-          className="flex h-[31px] w-[31px] items-center justify-center rounded hover:bg-[var(--color-surface-2)] transition-colors"
+          className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[5px] text-[var(--color-ink-2)] hover:bg-[var(--color-soft)] hover:text-[var(--color-ink)] transition-colors"
         >
-          <TvIcon name="zoom-out" size={21} />
+          <TvIcon name="zoom-out" size={19} />
         </button>
       )}
 
-      <span className="my-1 h-[1px] w-6 bg-[var(--color-line)]" />
+      <span className="my-0.5 h-[1px] w-5 shrink-0 bg-[var(--color-line)]" />
 
-      {/* Magnet Mode (data-name="magnet-button") */}
+      {/* Magnet Mode */}
       <button
         type="button"
         data-name="magnet-button"
@@ -250,85 +217,131 @@ export function LeftDrawingToolbar({
           magnetMode === "off" ? "Đang tắt" : magnetMode === "weak" ? "Nam châm nhẹ" : "Nam châm mạnh"
         }`}
         onClick={onCycleMagnetMode}
-        className={`relative flex h-[31px] w-[31px] items-center justify-center rounded transition-colors ${
+        className={`relative flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[5px] transition-colors ${
           magnetMode !== "off"
-            ? "bg-[#2962FF]/18 text-[#2962FF]"
-            : "hover:bg-[var(--color-surface-2)]"
+            ? "bg-[var(--color-mineral)]/15 text-[var(--color-mineral)]"
+            : "text-[var(--color-ink-2)] hover:bg-[var(--color-soft)] hover:text-[var(--color-ink)]"
         }`}
       >
-        <TvIcon name="magnet-button" size={21} />
+        <TvIcon name="magnet-button" size={19} />
         {magnetMode === "strong" && (
-          <span className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-[#2962FF]" />
+          <span className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-[var(--color-mineral)]" />
         )}
       </button>
 
-      {/* Stay in Drawing Mode (data-name="drawginmode") */}
+      {/* Stay in Drawing Mode */}
       <button
         type="button"
         data-name="drawginmode"
         title={`Giữ chế độ vẽ liên tục: ${keepDrawing ? "Đang bật" : "Đang tắt"}`}
         onClick={onToggleKeepDrawing}
-        className={`flex h-[31px] w-[31px] items-center justify-center rounded transition-colors ${
+        className={`flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[5px] transition-colors ${
           keepDrawing
-            ? "bg-[#2962FF]/18 text-[#2962FF]"
-            : "hover:bg-[var(--color-surface-2)]"
+            ? "bg-[var(--color-mineral)]/15 text-[var(--color-mineral)]"
+            : "text-[var(--color-ink-2)] hover:bg-[var(--color-soft)] hover:text-[var(--color-ink)]"
         }`}
       >
-        <TvIcon name="drawginmode" size={21} />
+        <TvIcon name="drawginmode" size={19} />
       </button>
 
-      {/* Lock All Drawings (data-name="lock-all") */}
+      {/* Lock All Drawings */}
       <button
         type="button"
         data-name="lock-all"
         title={lockAllDrawings ? "Mở khóa tất cả công cụ vẽ" : "Khóa tất cả công cụ vẽ"}
         onClick={onToggleLockAll}
-        className={`flex h-[31px] w-[31px] items-center justify-center rounded transition-colors ${
+        className={`flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[5px] transition-colors ${
           lockAllDrawings
-            ? "bg-[#F57C00]/20 text-[#F57C00]"
-            : "hover:bg-[var(--color-surface-2)]"
+            ? "bg-[var(--color-ref)]/15 text-[var(--color-ref)]"
+            : "text-[var(--color-ink-2)] hover:bg-[var(--color-soft)] hover:text-[var(--color-ink)]"
         }`}
       >
-        <TvIcon name="lock-all" size={21} />
+        <TvIcon name="lock-all" size={19} />
       </button>
 
-      {/* Hide All Drawings (data-name="hide-all") */}
+      {/* Hide All Drawings */}
       <button
         type="button"
         data-name="hide-all"
         title={hideAllDrawings ? "Hiện lại các nét vẽ" : "Ẩn tất cả nét vẽ trên biểu đồ"}
         onClick={onToggleHideAll}
-        className={`flex h-[31px] w-[31px] items-center justify-center rounded transition-colors ${
+        className={`flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[5px] transition-colors ${
           hideAllDrawings
-            ? "bg-[#2962FF]/18 text-[#2962FF]"
-            : "hover:bg-[var(--color-surface-2)]"
+            ? "bg-[var(--color-mineral)]/15 text-[var(--color-mineral)]"
+            : "text-[var(--color-ink-2)] hover:bg-[var(--color-soft)] hover:text-[var(--color-ink)]"
         }`}
       >
-        <TvIcon name="legend-show-hide-action" size={18} />
+        <TvIcon name="legend-show-hide-action" size={17} />
       </button>
 
-      {/* Remove Objects Menu (data-name="removeAllDrawingTools") */}
-      <div className="relative flex w-full justify-center">
-        <button
-          type="button"
-          data-name="removeAllDrawingTools"
-          title={`Xóa đối tượng (${drawingsCount} nét vẽ)`}
-          onClick={() => {
-            setRemoveMenuOpen((v) => !v)
-            setOpenGroupId(null)
-          }}
-          className="flex h-[31px] w-[31px] items-center justify-center rounded hover:bg-[var(--color-loss-soft)] hover:text-[var(--color-loss)] transition-colors"
-        >
-          <TvIcon name="removeAllDrawingTools" size={21} />
-        </button>
+      {/* Remove Objects Menu */}
+      <button
+        type="button"
+        data-name="removeAllDrawingTools"
+        title={`Xóa đối tượng (${drawingsCount} nét vẽ)`}
+        onClick={(e) => openFlyoutFromEl(e.currentTarget, null, true)}
+        className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[5px] text-[var(--color-ink-2)] hover:bg-[var(--color-loss-soft)] hover:text-[var(--color-loss)] transition-colors"
+      >
+        <TvIcon name="removeAllDrawingTools" size={19} />
+      </button>
 
-        {removeMenuOpen && (
+      {/* Portal Flyout for Drawing Groups (Escapes overflow clipping) */}
+      {typeof document !== "undefined" &&
+        activeFlyoutGroup &&
+        createPortal(
           <div
-            className={`absolute bottom-0 left-[44px] z-50 w-[220px] rounded-[6px] border p-1.5 shadow-xl text-[12px] ${
-              isDark
-                ? "border-[#2A2E39] bg-[#1E222D] text-[#D1D4DC]"
-                : "border-[var(--color-line-strong)] bg-[var(--color-surface)] text-[var(--color-ink)]"
-            }`}
+            ref={flyoutPortalRef}
+            style={{ top: `${flyoutAnchor.top}px`, left: `${flyoutAnchor.left}px` }}
+            className="fixed z-[9990] w-[260px] max-h-[360px] overflow-y-auto rounded-[8px] border border-[var(--color-line-strong)] bg-[var(--color-surface)] p-1.5 text-[var(--color-ink)] shadow-xl"
+          >
+            <div className="mb-1 border-b border-[var(--color-line)]/70 px-2 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--color-muted)]">
+              {activeFlyoutGroup.viLabel} ({activeFlyoutGroup.tools.length})
+            </div>
+            <div className="space-y-0.5">
+              {activeFlyoutGroup.tools.map((tool) => {
+                const isToolSelected = activeTool === tool.id
+                return (
+                  <button
+                    key={tool.id}
+                    type="button"
+                    onClick={() => handleChooseTool(activeFlyoutGroup.id, tool.id)}
+                    className={`flex w-full items-center justify-between gap-2 rounded-[5px] px-2 py-1.5 text-left text-[12px] transition-colors ${
+                      isToolSelected
+                        ? "bg-[var(--color-ink)] text-[var(--color-paper)] font-semibold"
+                        : "hover:bg-[var(--color-soft)]"
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <TvIcon name={tool.iconName} size={19} />
+                      <span className="truncate">{tool.viName}</span>
+                    </span>
+                    {tool.shortcut && (
+                      <span
+                        className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                          isToolSelected
+                            ? "bg-white/15 text-[var(--color-paper)]"
+                            : "bg-[var(--color-soft)] text-[var(--color-muted)]"
+                        }`}
+                      >
+                        {tool.shortcut}
+                      </span>
+                    )}
+                  </button>
+                )
+              })}
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* Portal Flyout for Remove Menu */}
+      {typeof document !== "undefined" &&
+        removeMenuOpen &&
+        createPortal(
+          <div
+            ref={flyoutPortalRef}
+            style={{ top: `${flyoutAnchor.top}px`, left: `${flyoutAnchor.left}px` }}
+            className="fixed z-[9990] w-[220px] rounded-[8px] border border-[var(--color-line-strong)] bg-[var(--color-surface)] p-1.5 text-[12px] text-[var(--color-ink)] shadow-xl"
           >
             <button
               type="button"
@@ -336,10 +349,10 @@ export function LeftDrawingToolbar({
                 onClearDrawings()
                 setRemoveMenuOpen(false)
               }}
-              className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left hover:bg-[var(--color-surface-2)]"
+              className="flex w-full items-center justify-between rounded-[5px] px-2.5 py-1.5 text-left hover:bg-[var(--color-soft)]"
             >
               <span>Xóa tất cả công cụ vẽ</span>
-              <span className="font-mono text-[11px] opacity-65">{drawingsCount}</span>
+              <span className="font-mono text-[11px] text-[var(--color-muted)]">{drawingsCount}</span>
             </button>
             <button
               type="button"
@@ -347,7 +360,7 @@ export function LeftDrawingToolbar({
                 onClearIndicators()
                 setRemoveMenuOpen(false)
               }}
-              className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left hover:bg-[var(--color-surface-2)]"
+              className="flex w-full items-center justify-between rounded-[5px] px-2.5 py-1.5 text-left hover:bg-[var(--color-soft)]"
             >
               <span>Xóa tất cả chỉ báo</span>
             </button>
@@ -358,13 +371,13 @@ export function LeftDrawingToolbar({
                 onClearIndicators()
                 setRemoveMenuOpen(false)
               }}
-              className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left font-semibold text-[var(--color-loss)] hover:bg-[var(--color-loss-soft)]"
+              className="flex w-full items-center justify-between rounded-[5px] px-2.5 py-1.5 text-left font-semibold text-[var(--color-loss)] hover:bg-[var(--color-loss-soft)]"
             >
               <span>Xóa cả nét vẽ & chỉ báo</span>
             </button>
-          </div>
+          </div>,
+          document.body
         )}
-      </div>
     </div>
   )
 }

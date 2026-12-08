@@ -16,6 +16,8 @@ export interface ApiMarketStock {
   foreignFlow?: number | null
   source?: string
   stale?: boolean
+  receivedAt?: number | null
+  lastUpdate?: string | null
   momentum?: number | null
   rs?: number
   sparkline?: number[]

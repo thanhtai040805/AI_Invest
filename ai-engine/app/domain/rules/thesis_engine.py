@@ -12,11 +12,17 @@ Quy tắc nghiệp vụ cốt lõi:
 from __future__ import annotations
 
 import logging
+import re
 from datetime import date, datetime, timezone
 from uuid import uuid4
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.time_utils import today_vn
+from app.domain.rules.portfolio.allocation_policy import (
+    ARCHETYPE_PRIORITY,
+    SetupArchetype,
+    coerce_setup_archetype,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -202,15 +208,21 @@ class ThesisEngine:
         css_score: float,
         quality_score: float,
         regime_label: str,
+        playbook: Optional[str] = None,
+        leadership_metrics: Optional[Dict[str, Any]] = None,
+        session_context: str = "Normal",
     ) -> Tuple[bool, Dict[str, str], int]:
         """
         Thẩm định thực chất 3 Tín hiệu Độc lập (Hard Law Điều 3):
-        - Signal 1: Nhân tố cơ bản / Lợi nhuận (F4 Earnings >= 60 hoặc CSS >= 65 hoặc F1 Value >= 65)
-        - Signal 2: Business Quality & Flow (Quality Score >= 60 hoặc F5 Flow >= 60 hoặc F3 Momentum >= 60)
-        - Signal 3: Bối cảnh Vĩ mô / Chế độ thị trường HMM (Không phải BEAR/CRISIS hoặc có Idiosyncratic Veto)
-        
+        - Signal 1: Nhân tố cơ bản / Lợi nhuận (F4 Earnings >= 60 hoặc CSS >= 60 hoặc F1 Value >= 60)
+        - Signal 2: Dòng tiền / Động lượng / Hấp thụ VSA (F5 >= 60, F3 >= 60, hoặc VSA Swing >= 60 khi TACTICAL_SWING)
+        - Signal 3: Bối cảnh Vĩ mô / Chế độ thị trường HMM / Ngoại lệ Đánh sóng & Bắt đáy Khoa học
+
         Trả về: (passed_all, signals_dict, passed_count)
         """
+        pb = str(playbook or "").upper().strip()
+        lead = leadership_metrics or {}
+
         # Signal 1: Factor / Earnings / Value / CSS (Chuẩn Conviction >= B tức CSS >= 60.0)
         f4 = factors.get("f4_earnings", 50.0)
         f1 = factors.get("f1_value", 50.0)
@@ -221,32 +233,67 @@ class ThesisEngine:
             else f"FAIL (F4 score={f4:.1f}/100 < 60 và CSS={css_score:.1f} < 60)"
         )
 
-        # Signal 2: Business Quality / Flow
+        # Signal 2: Flow / Momentum / VSA Absorption (cho phép VSA hấp thụ trong TACTICAL_SWING)
         f5 = factors.get("f5_flow", 50.0)
         f3 = factors.get("f3_momentum", 50.0)
-        s2_passed = (f5 >= 60.0) or (f3 >= 60.0)
-        s2_text = (
-            f"PASS (F5 Flow={f5:.1f}, F3 Momentum={f3:.1f})"
-            if s2_passed
-            else f"FAIL (F5 Flow={f5:.1f}, F3 Momentum={f3:.1f} đều dưới 60)"
-        )
+        vsa_score = float(lead.get("vsa_swing_score", 0.0)) if lead else 0.0
+        s2_vsa_pass = (pb == "TACTICAL_SWING" and vsa_score >= 60.0 and not bool(lead.get("has_bearish_upthrust", False)))
+        s2_passed = (f5 >= 60.0) or (f3 >= 60.0) or s2_vsa_pass
+        if s2_passed:
+            if s2_vsa_pass and f5 < 60.0 and f3 < 60.0:
+                s2_text = f"PASS (VSA Swing Absorption={vsa_score:.1f}/100, F5={f5:.1f}, F3={f3:.1f})"
+            else:
+                s2_text = f"PASS (F5 Flow={f5:.1f}, F3 Momentum={f3:.1f})"
+        else:
+            s2_text = f"FAIL (F5 Flow={f5:.1f}, F3 Momentum={f3:.1f} đều dưới 60)"
 
-        # Signal 3: Macro / HMM Regime / Idiosyncratic Veto
+        # Signal 3: Macro / HMM Regime / Tactical Rebound & Idiosyncratic Veto
         clean_regime = regime_label.upper().strip()
-        is_stress_regime = ("BEAR" in clean_regime) or ("CRISIS" in clean_regime) or ("CONTRACTION" in clean_regime)
+        ctx_upper = str(session_context or "Normal").upper().strip()
+        is_crisis_regime = (
+            "CRISIS" in clean_regime
+            or "CONTRACTION" in clean_regime
+            or ctx_upper in {"CRISIS", "STRESS_SEVERE"}
+        )
+        is_bear_regime = "BEAR" in clean_regime
+        is_stress_regime = is_crisis_regime or is_bear_regime
+
         has_veto = (
             self.evaluate_idiosyncratic_veto(quality_score, f3)
             if is_stress_regime else False
         )
 
-        s3_passed = (not is_stress_regime) or has_veto
+        tactical_s3_reason = ""
+        if is_bear_regime and not is_crisis_regime and pb == "TACTICAL_SWING":
+            rs_20d = float(lead.get("rs_20d", 0.0))
+            has_vsa_absorption = (
+                bool(lead.get("has_spring", False))
+                or bool(lead.get("has_no_supply", False))
+                or bool(lead.get("has_pocket_pivot", False))
+                or bool(lead.get("has_absorption", False))
+                or float(lead.get("absorption_vol_ratio", 0.0)) >= 1.50
+                or vsa_score >= 65.0
+            )
+            no_upthrust = not bool(lead.get("has_bearish_upthrust", False))
+            if quality_score >= 70.0 and rs_20d > 0.05 and f5 >= 60.0 and no_upthrust:
+                tactical_s3_reason = (
+                    f"TACTICAL_RS_LEADER: Quality={quality_score:.1f}, RS20d={rs_20d*100:+.1f}%, F5={f5:.1f}"
+                )
+            elif quality_score >= 60.0 and f1 >= 60.0 and has_vsa_absorption and no_upthrust:
+                tactical_s3_reason = (
+                    f"TACTICAL_REBOUND_ABSORPTION: Quality={quality_score:.1f}, F1={f1:.1f}, VSA={vsa_score:.1f}"
+                )
+
+        s3_passed = (not is_stress_regime) or has_veto or bool(tactical_s3_reason)
         if s3_passed:
-            if has_veto and is_stress_regime:
+            if tactical_s3_reason:
+                s3_text = f"PASS ({tactical_s3_reason})"
+            elif has_veto and is_stress_regime:
                 s3_text = f"PASS (IDIOSYNCRATIC_VETO: Business Quality={quality_score:.1f}, F3 Momentum={f3:.1f} overrides Regime={clean_regime})"
             else:
                 s3_text = f"PASS (Regime={clean_regime})"
         else:
-            s3_text = f"FAIL (Regime={clean_regime} bất lợi, không có đặc quyền Veto)"
+            s3_text = f"FAIL (Regime={clean_regime} bất lợi, không có đặc quyền Veto/Bắt đáy)"
 
         signals = {
             "signal_1_factor": s1_text,
@@ -293,11 +340,18 @@ class ThesisEngine:
         }
         quality_score = float(research_report.get("business_quality_score", research_report.get("f2_quality", 50.0)))
 
+        playbook = market_context.get("playbook") or research_report.get("playbook")
+        leadership_metrics = research_report.get("leadership_metrics") or market_context.get("leadership_metrics")
+        session_context = str(market_context.get("session_context", "Normal"))
+
         passed_all_signals, independent_signals, passed_signal_count = self.evaluate_independent_signals(
             factors=factors,
             css_score=css_score,
             quality_score=quality_score,
             regime_label=regime_label,
+            playbook=playbook,
+            leadership_metrics=leadership_metrics,
+            session_context=session_context,
         )
 
         if not passed_all_signals:
@@ -377,6 +431,219 @@ class ThesisEngine:
         }
 
         return True, structured_payload, "SUCCESS"
+
+    @staticmethod
+    def _extract_stated_allocation_upper_nav_weight(rationale_text: str) -> Optional[float]:
+        """Extract explicit target allocation upper % NAV stated in sizing_rationale (if any).
+
+        Ignores stop-loss / drawdown / risk % NAV mentions (e.g. 'cắt lỗ tối đa 2.2% NAV').
+        """
+        if not rationale_text:
+            return None
+        risk_keywords = ("cắt lỗ", "mức lỗ", "chịu lỗ", "thua lỗ", "lỗ ", "rủi ro", "stop", "drawdown", "sụt giảm")
+        alloc_keywords = ("giải ngân", "phân bổ", "tỷ trọng", "quy mô", "vị thế", "vào vốn", "tham gia", "tầm", "khoảng")
+        text_lower = rationale_text.lower()
+        for m in re.finditer(r"(\d+(?:[.,]\d+)?)\s*(?:[-–~]\s*(\d+(?:[.,]\d+)?)\s*)?%\s*nav", text_lower):
+            prefix = text_lower[max(0, m.start() - 40) : m.start()]
+            if any(rk in prefix for rk in risk_keywords):
+                continue
+            if any(ak in prefix for ak in alloc_keywords):
+                raw_num = m.group(2) or m.group(1)
+                try:
+                    pct_val = float(raw_num.replace(",", "."))
+                    if 0.5 <= pct_val <= 50.0:
+                        return pct_val / 100.0
+                except ValueError:
+                    continue
+        return None
+
+    def classify_setup_archetype(
+        self,
+        research_report: Dict[str, Any],
+        price_target_info: Dict[str, Any],
+        current_price: float,
+        llm_proposed_archetype: Optional[str] = None,
+        llm_story_score: Optional[float] = None,
+        llm_sizing_rationale: Optional[str] = None,
+        leadership_metrics: Optional[Dict[str, Any]] = None,
+        archetype_bands: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Zero-Hallucination Quantitative Gate + Asymmetric LLM Story Sizing Classifier.
+
+        The LLM may DOWNGRADE a candidate when the qualitative business story or catalyst
+        is weak, cyclical, or speculative, but it CANNOT UPGRADE a candidate above the
+        deterministic quantitative ceiling derived from fundamentals, valuation, and
+        Big-Picture price/money-flow structure.
+        """
+        f2_quality = float(research_report.get("f2_quality", research_report.get("business_quality_score", 50.0)) or 50.0)
+        f4_earnings = float(research_report.get("f4_earnings", 50.0) or 50.0)
+        css = float(research_report.get("css", 60.0) or 60.0)
+        base_case = float(price_target_info.get("base_case", 0.0) or 0.0)
+        upside_pct = ((base_case / current_price) - 1.0) if (current_price > 0 and base_case > 0) else 0.0
+
+        lead = (
+            leadership_metrics
+            if isinstance(leadership_metrics, dict) and leadership_metrics
+            else (research_report.get("leadership_metrics") or {})
+        )
+        rs_20d = float(lead.get("rs_20d", research_report.get("rs_20d", 0.0)) or 0.0)
+        price_structure = str(lead.get("price_structure") or "NEUTRAL_RANGE").upper().strip()
+        money_flow_state = str(lead.get("money_flow_state") or "NEUTRAL").upper().strip()
+        has_bearish_upthrust = bool(lead.get("has_bearish_upthrust", False))
+        extension_vs_ma20_pct = float(lead.get("extension_vs_ma20_pct", 0.0) or 0.0)
+        close_above_ma50 = lead.get("close_above_ma50")
+        big_picture_score = float(
+            lead.get("big_picture_score", research_report.get("playbook_score", 55.0)) or 55.0
+        )
+
+        # 1. Deterministic Quantitative Ceiling (stocks below MA50 are strictly capped at TACTICAL_TEST)
+        core_fund_ok = (f2_quality >= 68.0 and f4_earnings >= 75.0) or (css >= 74.0 and f2_quality >= 65.0)
+        core_upside_ok = upside_pct >= 0.20
+        core_rs_ok = rs_20d > 0.0
+        core_structure_ok = (
+            close_above_ma50 is not False
+            and price_structure not in {"DOWNTREND_BREAKDOWN", "DISTRIBUTION_TOP", "EXTENDED_CLIMAX"}
+            and money_flow_state != "DISTRIBUTING"
+            and not has_bearish_upthrust
+            and extension_vs_ma20_pct < 10.0
+        )
+
+        std_fund_ok = f2_quality >= 55.0
+        std_upside_ok = upside_pct >= 0.15
+        std_structure_ok = (
+            close_above_ma50 is not False
+            and money_flow_state != "DISTRIBUTING"
+            and not has_bearish_upthrust
+        )
+
+        if close_above_ma50 is False:
+            quant_ceiling = SetupArchetype.TACTICAL_TEST
+        elif core_fund_ok and core_upside_ok and core_rs_ok and core_structure_ok:
+            quant_ceiling = SetupArchetype.HIGH_CONVICTION_CORE
+        elif std_fund_ok and std_upside_ok and std_structure_ok:
+            quant_ceiling = SetupArchetype.STANDARD_SWING
+        else:
+            quant_ceiling = SetupArchetype.TACTICAL_TEST
+
+        # 2. Quantitative Story Conviction Score (0-100)
+        upside_norm = max(0.0, min(100.0, 50.0 + ((upside_pct - 0.15) / 0.30) * 50.0))
+        rs_norm = max(0.0, min(100.0, 50.0 + rs_20d * 400.0))
+        tech_norm = 0.55 * max(0.0, min(100.0, big_picture_score)) + 0.45 * rs_norm
+        quant_story_score = round(
+            max(
+                0.0,
+                min(
+                    100.0,
+                    0.30 * f2_quality
+                    + 0.25 * f4_earnings
+                    + 0.20 * css
+                    + 0.15 * upside_norm
+                    + 0.10 * tech_norm,
+                ),
+            ),
+            2,
+        )
+
+        # 3. Asymmetric LLM Fusion (LLM can downgrade, never upgrade above quant ceiling)
+        llm_arch_val: Optional[str] = None
+        llm_downgraded = False
+        llm_upgrade_capped = False
+        final_arch = quant_ceiling
+        raw_llm_arch = str(llm_proposed_archetype or "").upper().strip()
+        if raw_llm_arch in {m.value for m in SetupArchetype}:
+            llm_arch = coerce_setup_archetype(raw_llm_arch)
+            llm_arch_val = llm_arch.value
+            if ARCHETYPE_PRIORITY[llm_arch] > ARCHETYPE_PRIORITY[quant_ceiling]:
+                final_arch = quant_ceiling
+                llm_upgrade_capped = True
+            elif ARCHETYPE_PRIORITY[llm_arch] < ARCHETYPE_PRIORITY[quant_ceiling]:
+                final_arch = llm_arch
+                llm_downgraded = True
+            else:
+                final_arch = quant_ceiling
+
+        # 4. Blended Story Conviction Score (cap LLM optimism at quant + 15 pts)
+        clean_llm_score: Optional[float] = None
+        if llm_story_score is not None:
+            try:
+                clean_llm_score = round(max(0.0, min(100.0, float(llm_story_score))), 2)
+                capped_llm_score = min(clean_llm_score, quant_story_score + 15.0)
+                story_conviction_score = round(0.55 * quant_story_score + 0.45 * capped_llm_score, 2)
+            except (TypeError, ValueError):
+                story_conviction_score = quant_story_score
+        else:
+            story_conviction_score = quant_story_score
+
+        base_rationale = (
+            f"{final_arch.value}: F2={f2_quality:.1f}, F4={f4_earnings:.1f}, CSS={css:.1f}, "
+            f"Upside={upside_pct*100:.1f}%, RS20d={rs_20d*100:+.1f}%, Struct={price_structure}/{money_flow_state}."
+        )
+        llm_rat = str(llm_sizing_rationale or "").strip()
+        rationale_pct_aligned = False
+        prev_arch_before_pct_align = final_arch
+        if llm_rat and isinstance(archetype_bands, dict) and archetype_bands:
+            stated_upper_w = self._extract_stated_allocation_upper_nav_weight(llm_rat)
+            cur_band = archetype_bands.get(final_arch.value)
+            cur_min_w = (
+                float(cur_band["min_weight"] if isinstance(cur_band, dict) else getattr(cur_band, "min_weight", 0.0))
+                if cur_band is not None
+                else 0.0
+            )
+            if stated_upper_w is not None and cur_min_w > 0.0 and stated_upper_w < cur_min_w - 1e-4:
+                # Step down to the highest archetype whose min_weight fits the stated allocation % NAV
+                matched_arch = SetupArchetype.TACTICAL_TEST
+                for cand_arch in (SetupArchetype.STANDARD_SWING, SetupArchetype.TACTICAL_TEST):
+                    if ARCHETYPE_PRIORITY[cand_arch] >= ARCHETYPE_PRIORITY[final_arch]:
+                        continue
+                    cand_band = archetype_bands.get(cand_arch.value)
+                    if cand_band is None:
+                        continue
+                    cand_min_w = float(
+                        cand_band["min_weight"] if isinstance(cand_band, dict) else getattr(cand_band, "min_weight", 0.0)
+                    )
+                    if stated_upper_w >= cand_min_w - 1e-4:
+                        matched_arch = cand_arch
+                        break
+                if ARCHETYPE_PRIORITY[matched_arch] < ARCHETYPE_PRIORITY[final_arch]:
+                    final_arch = matched_arch
+                    llm_downgraded = True
+                    rationale_pct_aligned = True
+
+        if llm_rat:
+            if rationale_pct_aligned:
+                sizing_rationale = f"{llm_rat} [Rationale-pct-aligned {prev_arch_before_pct_align.value}->{final_arch.value}]"
+            elif llm_upgrade_capped:
+                sizing_rationale = f"{llm_rat} [Quant-capped {llm_arch_val}->{quant_ceiling.value}]"
+            elif llm_downgraded:
+                sizing_rationale = f"{llm_rat} [LLM-downgraded {quant_ceiling.value}->{final_arch.value}]"
+            else:
+                sizing_rationale = llm_rat
+        else:
+            sizing_rationale = base_rationale
+
+        return {
+            "setup_archetype": final_arch.value,
+            "quant_ceiling": quant_ceiling.value,
+            "llm_proposed_archetype": llm_arch_val,
+            "llm_downgraded": llm_downgraded,
+            "llm_upgrade_capped": llm_upgrade_capped,
+            "story_conviction_score": story_conviction_score,
+            "quant_story_score": quant_story_score,
+            "llm_story_score": clean_llm_score,
+            "sizing_rationale": sizing_rationale,
+            "gate_checks": {
+                "core_fund_ok": core_fund_ok,
+                "core_upside_ok": core_upside_ok,
+                "core_rs_ok": core_rs_ok,
+                "core_structure_ok": core_structure_ok,
+                "std_fund_ok": std_fund_ok,
+                "std_upside_ok": std_upside_ok,
+                "std_structure_ok": std_structure_ok,
+                "upside_pct": round(upside_pct * 100.0, 2),
+                "rs_20d_pct": round(rs_20d * 100.0, 2),
+                "extension_vs_ma20_pct": round(extension_vs_ma20_pct, 2),
+            },
+        }
 
 
 thesis_engine = ThesisEngine()

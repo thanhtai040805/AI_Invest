@@ -18,7 +18,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import date, datetime, timedelta, timezone
+import math
+from datetime import date, datetime, time as dt_time, timedelta, timezone
 from typing import Any, Callable, Coroutine, Dict, List, Optional
 
 from app.infrastructure.monitoring.job_state_service import (
@@ -31,8 +32,14 @@ from app.infrastructure.monitoring.job_state_service import (
 logger = logging.getLogger("ai_engine.etl")
 
 TZ_VN = timezone(timedelta(hours=7))
+EOD_COMPLETENESS_CUTOFF = dt_time(18, 0)
 
 JOB_NAME = "daily_etl"
+
+
+def _now_vn() -> datetime:
+    """Current Vietnam wall-clock time (isolated helper for deterministic unit tests)."""
+    return datetime.now(TZ_VN)
 
 
 # ── Market calendar helpers ──────────────────────────────────────────────
@@ -63,6 +70,7 @@ class DailyETLPipeline:
 
     def __init__(self):
         self.trade_date: Optional[date] = None
+        self._adjusted_symbols: set[str] = set()
 
     async def run(
         self,
@@ -78,6 +86,7 @@ class DailyETLPipeline:
             include_financials: If True, run quarterly CafeF BCTC ETL (default: False).
         """
         self.trade_date = trade_date or datetime.now(TZ_VN).date()
+        self._adjusted_symbols = set()
         logger.info("=== DailyETL starting for %s ===", self.trade_date)
 
         if not is_trading_day(self.trade_date):
@@ -93,6 +102,9 @@ class DailyETLPipeline:
                 ("ohlcv_backfill", self.step_ohlcv_backfill),
                 ("corporate_actions", self.step_corporate_actions),
                 ("technical_indicators", self.step_technical_indicators),
+                ("market_cap_sync", self.step_market_cap_sync),
+                ("sector_strength", self.step_sector_strength),
+                ("vsa_signals", self.step_vsa_signals),
                 ("garch_volatility", self.step_garch_volatility),
                 ("beta_alpha", self.step_beta_alpha),
                 ("insider_trades", self.step_insider_trades),
@@ -114,16 +126,74 @@ class DailyETLPipeline:
                 try:
                     logger.info("ETL executing step: %s", name)
                     results[name] = await func()
-                    if name == "ohlcv_backfill" and int(results[name].get("target_rows", 0)) <= 0:
-                        reason = f"No OHLCV candles available for {self.trade_date}; retry after source data arrives"
-                        logger.warning("ETL waiting for EOD data: %s", reason)
-                        set_failed(JOB_NAME, reason)
-                        return {
-                            "status": "WAITING_FOR_EOD_DATA",
-                            "trade_date": str(self.trade_date),
-                            "steps": results,
-                            "reason": reason,
-                        }
+                    if name == "ohlcv_backfill":
+                        target_rows = int(results[name].get("target_rows", 0))
+                        prev_session_rows = int(results[name].get("prev_session_rows", 0))
+                        min_required = (
+                            max(1, math.ceil(0.95 * prev_session_rows))
+                            if prev_session_rows > 0
+                            else 1
+                        )
+                        if target_rows <= 0:
+                            reason = f"No OHLCV rows for {self.trade_date} yet; retry after source data arrives"
+                            logger.warning("ETL waiting for EOD data: %s", reason)
+                            set_failed(JOB_NAME, reason)
+                            return {
+                                "status": "WAITING_FOR_EOD_DATA",
+                                "trade_date": str(self.trade_date),
+                                "steps": results,
+                                "reason": reason,
+                            }
+                        if target_rows < min_required:
+                            deadline = datetime.combine(self.trade_date, EOD_COMPLETENESS_CUTOFF, TZ_VN)
+                            if _now_vn() < deadline:
+                                reason = (
+                                    f"Incomplete OHLCV for {self.trade_date}: "
+                                    f"{target_rows}/{prev_session_rows or min_required} symbols (<95% gate); "
+                                    "retry after source data arrives"
+                                )
+                                logger.warning("ETL waiting for EOD data: %s", reason)
+                                set_failed(JOB_NAME, reason)
+                                return {
+                                    "status": "WAITING_FOR_EOD_DATA",
+                                    "trade_date": str(self.trade_date),
+                                    "steps": results,
+                                    "reason": reason,
+                                }
+                            coverage = (
+                                round(target_rows / prev_session_rows, 4)
+                                if prev_session_rows > 0
+                                else 1.0
+                            )
+                            logger.warning(
+                                "ETL proceeding past %s ICT cutoff with degraded OHLCV coverage for %s: %d/%d (%.1f%%)",
+                                EOD_COMPLETENESS_CUTOFF.strftime("%H:%M"),
+                                self.trade_date,
+                                target_rows,
+                                prev_session_rows,
+                                coverage * 100.0,
+                            )
+                            results["eod_completeness"] = {
+                                "degraded": True,
+                                "target_rows": target_rows,
+                                "prev_session_rows": prev_session_rows,
+                                "min_required": min_required,
+                                "coverage": coverage,
+                                "cutoff_ict": EOD_COMPLETENESS_CUTOFF.strftime("%H:%M"),
+                            }
+                        self._adjusted_symbols.update(
+                            str(s).strip().upper()
+                            for s in (results[name].get("adjusted_symbols") or [])
+                            if s
+                        )
+                    elif name == "corporate_actions":
+                        adj_rec = results[name].get("adj_reconciliation")
+                        if isinstance(adj_rec, dict):
+                            self._adjusted_symbols.update(
+                                str(s).strip().upper()
+                                for s in (adj_rec.get("updated_symbols") or [])
+                                if s
+                            )
                 except (Exception, SystemExit) as e:
                     logger.error("ETL step %s failed: %s", name, e)
                     results[name] = {"status": "failed", "error": str(e)}
@@ -189,15 +259,58 @@ class DailyETLPipeline:
             return {"status": "failed", "error": str(e)}
 
     async def step_technical_indicators(self) -> Dict[str, Any]:
-        """Pre-compute 40+ technical indicators — incremental update."""
+        """Pre-compute 40+ adjusted technical indicators — incremental + corporate-action recompute."""
         logger.info("ETL: technical_indicators — incremental update...")
         try:
             from app.infrastructure.vendors.vn.technical_indicators import refresh_incremental
-            result = await asyncio.to_thread(refresh_incremental)
+            forced = sorted(self._adjusted_symbols) or None
+            result = await asyncio.to_thread(refresh_incremental, force_symbols=forced)
             logger.info("ETL: technical_indicators — %d rows", result.get("rows", 0))
             return {"status": "success", **result}
         except Exception as e:
             logger.error("ETL: technical_indicators failed: %s", e)
+            return {"status": "failed", "error": str(e)}
+
+    async def step_market_cap_sync(self) -> Dict[str, Any]:
+        """Sync Vietcap IQ daily shares_outstanding, market_cap, and VN themes."""
+        logger.info("ETL: market_cap_sync — syncing Vietcap IQ shares & market cap...")
+        try:
+            from app.infrastructure.data_pipelines.market_cap_etl import sync_daily_market_cap
+            result = await asyncio.to_thread(sync_daily_market_cap, trade_date=self.trade_date)
+            logger.info(
+                "ETL: market_cap_sync — status=%s vietcap=%d mdd=%d stocks=%d",
+                result.get("status"),
+                result.get("vietcap_symbols", 0),
+                result.get("market_data_daily_updated", 0),
+                result.get("stocks_updated", 0),
+            )
+            return result
+        except Exception as e:
+            logger.error("ETL: market_cap_sync failed: %s", e)
+            return {"status": "failed", "error": str(e)}
+
+    async def step_sector_strength(self) -> Dict[str, Any]:
+        """Precompute daily VN theme indices (`cap_25` + `equal`) into `theme_index_daily`."""
+        logger.info("ETL: sector_strength — computing theme_index_daily...")
+        try:
+            from app.infrastructure.data_pipelines.sector_strength_etl import sync_theme_indices
+            result = await asyncio.to_thread(sync_theme_indices, trade_date=self.trade_date)
+            logger.info("ETL: sector_strength — %d rows (%d themes)", result.get("rows", 0), result.get("themes", 0))
+            return result
+        except Exception as e:
+            logger.error("ETL: sector_strength failed: %s", e)
+            return {"status": "failed", "error": str(e)}
+
+    async def step_vsa_signals(self) -> Dict[str, Any]:
+        """Precompute context-aware VSA v2 signals into `vsa_signals_daily`."""
+        logger.info("ETL: vsa_signals — computing vsa_signals_daily...")
+        try:
+            from app.infrastructure.data_pipelines.vsa_signals_etl import sync_vsa_signals
+            result = await asyncio.to_thread(sync_vsa_signals, trade_date=self.trade_date)
+            logger.info("ETL: vsa_signals — %d rows (%d symbols)", result.get("rows", 0), result.get("symbols", 0))
+            return result
+        except Exception as e:
+            logger.error("ETL: vsa_signals failed: %s", e)
             return {"status": "failed", "error": str(e)}
 
     # ── Step: Insider Trades ──────────────────────────────────────────

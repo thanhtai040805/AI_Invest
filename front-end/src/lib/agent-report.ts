@@ -18,7 +18,7 @@ export function timestamp(row: RecordData): string {
 }
 
 export function newest(rows: RecordData[]): RecordData[] {
-  return [...rows].sort((a, b) => (Date.parse(timestamp(b)) || 0) - (Date.parse(timestamp(a)) || 0))
+  return rows.toSorted((a, b) => (Date.parse(timestamp(b)) || 0) - (Date.parse(timestamp(a)) || 0))
 }
 
 export function cleanText(text: unknown): string {
@@ -41,7 +41,6 @@ export function cleanText(text: unknown): string {
     .replace(/PhĂª duyá»‡t toĂ n diá»‡n luáº­n Ä‘iá»ƒm Ä‘áº§u tÆ°/g, "Phê duyệt toàn diện luận điểm đầu tư")
     .replace(/Tá»· lá»‡ Risk\/Reward vÆ°á»£t trá»™i, rá»§i ro thÆ°Æ¡ng máº¡i á»Ÿ má»©c tháº¥p/g, "Tỷ lệ Risk/Reward vượt trội, rủi ro thương mại ở mức thấp")
     .replace(/Luáº­n Ä‘iá»ƒm/g, "Luận điểm")
-    .replace(/phản biện/g, "phản biện")
     .replace(/quyáº¿t/g, "quyết")
     .replace(/phĂ¡n/g, "phán")
     .replace(/giáº£i ngĂ¢n/g, "giải ngân")
@@ -108,7 +107,7 @@ export function investmentText(value: unknown): string {
     .replace(/\bGPM\b/g, "biên lợi nhuận gộp")
     .replace(/\bMA(\d+)\b/g, "đường giá trung bình $1 phiên")
     .replace(/\bVolume\b/gi, "khối lượng giao dịch")
-    .replace(/(\d+(?:\.\d+)?)\s*bps\b/gi, (_, bps: string) => `${Number(bps) / 100} điểm phần trăm`)
+    .replace(/(\d+(?:\.\d+)?)\s*bps\b/gi, (_, bps: string) => `${(Number(bps) / 100).toFixed(2).replace(".", ",")} điểm phần trăm`)
     .replace(/\s*>\s*(?=\d)/g, " hơn ")
     .replace(/Thỏa mãn 100% tiêu chuẩn an toàn vốn thể chế\.?/gi, "Lệnh đáp ứng các bước kiểm soát rủi ro được ghi nhận.")
     .replace(/\s{2,}/g, " ")
@@ -258,19 +257,52 @@ export function executionRecord(row: RecordData) {
 
 export function logSummary(agent: string, row: RecordData): string {
   const out = logOutput(agent, row)
+  const fmtDec = (val: number, digits = 1) => val.toFixed(digits).replace(".", ",")
+  const regimeVi: Record<string, string> = {
+    BULL_MARKET: "Tăng trưởng",
+    BULL: "Tăng trưởng",
+    RANGE_BOUND: "Đi ngang",
+    SIDEWAYS: "Đi ngang",
+    BEAR_MARKET: "Phòng thủ",
+    BEAR: "Phòng thủ",
+    CRISIS: "Khủng hoảng",
+  }
+  const statusVi: Record<string, string> = {
+    COMPLIANT: "Đạt chuẩn",
+    APPROVED: "Đã duyệt",
+    APPROVE: "Phê duyệt",
+    APPROVE_CONDITIONAL: "Duyệt có điều kiện",
+    PROCEED_WITH_PENALTY: "Duyệt kèm giảm tỷ trọng",
+    REJECTED: "Từ chối",
+    REJECT: "Từ chối",
+    BLOCK: "Bị chặn",
+    CONFIRM_BLOCK: "Giữ lệnh chặn",
+    UPHOLD_BLOCK: "Giữ lệnh chặn",
+    PASS: "Đạt",
+    WARN: "Cảnh báo",
+    PENDING: "Chờ xử lý",
+    EXECUTED: "Đã khớp",
+    FILLED_REPLAY: "Đã khớp lịch sử",
+    WAIT_OR_SKIP: "Tạm bỏ qua",
+  }
+
   if (agent === "equity_research") {
     const gate = object(out.research_gate)
     const css = numeric(out.css) ?? numeric(gate.css)
     const conv = String(out.conviction || gate.conviction || "")
     const pct = numeric(out.percentile) ?? numeric(gate.percentile)
+    const f2 = numeric(out.f2_quality)
+    const f4 = numeric(out.f4_earnings)
+    const f5 = numeric(out.f5_flow)
+    const f3 = numeric(out.f3_momentum)
     const parts = [
-      css !== null ? `Điểm CSS ${css.toFixed(1)}/100` : "",
+      css !== null ? `Điểm tổng hợp ${fmtDec(css, 1)}/100` : "",
       conv ? `Hạng ${conv}` : "",
-      pct !== null ? `Top ${(100 - pct).toFixed(1)}%` : "",
-      numeric(out.f2_quality) !== null ? `F2 Chất lượng ${numeric(out.f2_quality)?.toFixed(1)}` : "",
-      numeric(out.f4_earnings) !== null ? `F4 Lợi nhuận ${numeric(out.f4_earnings)?.toFixed(1)}` : "",
-      numeric(out.f5_flow) !== null ? `F5 Dòng tiền ${numeric(out.f5_flow)?.toFixed(1)}` : "",
-      numeric(out.f3_momentum) !== null ? `F3 Động lượng ${numeric(out.f3_momentum)?.toFixed(1)}` : "",
+      pct !== null ? `Nhóm đầu ${fmtDec(100 - pct, 1)}%` : "",
+      f2 !== null ? `Chất lượng ${fmtDec(f2, 1)}` : "",
+      f4 !== null ? `Lợi nhuận ${fmtDec(f4, 1)}` : "",
+      f5 !== null ? `Dòng tiền ${fmtDec(f5, 1)}` : "",
+      f3 !== null ? `Động lượng ${fmtDec(f3, 1)}` : "",
     ].filter(Boolean)
     if (parts.length > 0) return parts.join(" · ")
   }
@@ -280,34 +312,52 @@ export function logSummary(agent: string, row: RecordData): string {
     const cash = numeric(out.garch_cash_target_pct)
     const breadth = numeric(out.breadth_above_ma20_pct)
     const parts = [
-      regime ? `Chế độ ${regime}` : "",
-      vix !== null ? `VIX-VN ${vix.toFixed(2)}` : "",
-      cash !== null ? `Dự trữ GARCH ${cash.toFixed(1)}% NAV` : "",
-      breadth !== null ? `Độ rộng > MA20: ${breadth.toFixed(1)}%` : "",
+      regime ? `Xu hướng ${regimeVi[regime.toUpperCase()] || regime}` : "",
+      vix !== null ? `Biến động VIX-VN ${fmtDec(vix, 2)}` : "",
+      cash !== null ? `Tiền mặt tối thiểu ${fmtDec(cash, 1)}%` : "",
+      breadth !== null ? `CP tăng ngắn hạn ${fmtDec(breadth, 1)}%` : "",
     ].filter(Boolean)
     if (parts.length > 0) return parts.join(" · ")
   }
   if (agent === "reinforcement_learning") {
     const ic = object(row.ic_rolling_scores)
-    const protocol = cleanText(object(row.reward_signals).learning_protocol)
+    const factorVi: Record<string, string> = {
+      f1_value: "Định giá",
+      f2_quality: "Tài chính",
+      f3_momentum: "Đà tăng",
+      f4_earnings: "Lợi nhuận",
+      f5_flow: "Dòng tiền",
+      f6_technical: "Kỹ thuật",
+    }
     const icParts = Object.entries(ic)
       .map(([k, v]) => {
         const n = numeric(v)
-        return n !== null ? `${k.replace("_", " ").toUpperCase()} ${n > 0 ? `+${n.toFixed(3)}` : n.toFixed(3)}` : ""
+        const label = factorVi[k.toLowerCase()] || k.replaceAll("_", " ")
+        return n !== null
+          ? `${label} ${n > 0 ? `+${fmtDec(n, 3)}` : fmtDec(n, 3)}`
+          : ""
       })
       .filter(Boolean)
       .slice(0, 4)
-    if (protocol || icParts.length > 0) {
-      return [protocol || "Hiệu chuẩn trọng số Bayes", icParts.length ? `IC: ${icParts.join(", ")}` : ""].filter(Boolean).join(" · ")
+    if (icParts.length > 0 || object(row.reward_signals).learning_protocol) {
+      return [
+        "Cập nhật trọng số mô hình theo độ chính xác thực tế",
+        icParts.length ? `Độ tương quan: ${icParts.join(", ")}` : "",
+      ].filter(Boolean).join(" · ")
     }
   }
   if (agent === "system_governance") {
     if (out.cr_id || out.reason) {
+      const rawStatus = String(out.status || "").toUpperCase()
+      const cleanReason = String(out.reason || "")
+        .replace(/^OOS_SHARPE_BELOW_GATE\s*:\s*/i, "")
+        .replace(/(\d+)\.(\d+)/g, "$1,$2")
+        .trim()
       return cleanText(
         [
-          out.cr_id ? `Kiểm định RL ${String(out.cr_id)}` : "",
-          out.status ? `Trạng thái: ${String(out.status)}` : "",
-          out.reason ? String(out.reason) : "",
+          "Kiểm định đề xuất hiệu chỉnh mô hình",
+          rawStatus ? `Kết quả: ${statusVi[rawStatus] || String(out.status)}` : "",
+          cleanReason,
         ]
           .filter(Boolean)
           .join(" · ")
@@ -317,17 +367,26 @@ export function logSummary(agent: string, row: RecordData): string {
     const verified = numeric(out.chain_records_verified)
     if (sysStatus || verified !== null) {
       return [
-        sysStatus ? `Trạng thái ${sysStatus}` : "Kiểm toán hệ thống",
-        verified !== null ? `Merkle Chain hợp lệ (${verified.toLocaleString("vi-VN")} bản ghi)` : "",
+        sysStatus ? `Trạng thái ${statusVi[sysStatus.toUpperCase()] || sysStatus}` : "Kiểm tra toàn vẹn dữ liệu",
+        verified !== null ? `Đối soát hợp lệ (${verified.toLocaleString("vi-VN")} bản ghi)` : "",
       ].filter(Boolean).join(" · ")
     }
   }
   if (agent === "universe_discovery") {
     const exclusions = Array.isArray(out.exclusion_log) ? out.exclusion_log.length : Array.isArray(row.exclusion_log) ? row.exclusion_log.length : null
-    if (exclusions !== null) return `Lọc cứng Lớp 0 (Beneish M-Score & ADTV20) · Ghi nhận ${exclusions} mã bị loại trừ rủi ro`
+    if (exclusions !== null) return `Bộ lọc an toàn (BCTC & thanh khoản ≥ 15 tỷ/phiên) · Đã loại ${exclusions} mã không đạt`
   }
-  for (const key of ["debate_summary", "executive_rationale", "rationale", "debate_challenge_text", "debate_synthesis", "thesis_statement", "reason", "message", "final_resolution", "verdict", "status", "action_type"])
-    if (typeof out[key] === "string" && out[key]) return cleanText(out[key])
-  if (agent === "position_monitoring" && numeric(out.pnl_pct) !== null) return `Lãi/lỗ của lượt giám sát: ${out.pnl_pct}% · có thể là trung bình nhiều vị thế`
+  for (const key of ["debate_summary", "executive_rationale", "rationale", "debate_challenge_text", "debate_synthesis", "thesis_statement", "reason", "message", "final_resolution", "verdict", "status", "action_type"]) {
+    if (typeof out[key] === "string" && out[key]) {
+      const raw = String(out[key])
+      if (/WAIT_OR_SKIP.*DATA_MISSING|Missing fundamental valuation inputs/i.test(raw)) {
+        return "Tạm bỏ qua: Thiếu dữ liệu định giá cơ bản (P/E và EV/EBITDA chưa đủ điều kiện)."
+      }
+      return statusVi[raw.toUpperCase()] || cleanText(raw).replace(/(\d+)\.(\d+)(%|[x×])/g, "$1,$2$3")
+    }
+  }
+  if (agent === "position_monitoring" && numeric(out.pnl_pct) !== null) {
+    return `Giám sát vị thế: ${fmtDec(numeric(out.pnl_pct)!, 2)}% (biến động tạm tính)`
+  }
   return "Bản ghi dữ liệu · mở để xem kết quả và các bước tính toán."
 }

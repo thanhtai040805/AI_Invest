@@ -1,9 +1,61 @@
 "use client"
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react"
-import { authApi } from "./api"
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useState,
+  type ReactNode,
+} from "react"
+import { authApi, clearAllClientCache } from "./api"
 import { tokenStore } from "./api/client"
 
 type User = { id: string; email: string; displayName?: string | null; role?: string }
+
+const AUTH_SNAPSHOT_KEY = "aiinvest:auth_user"
+const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? useLayoutEffect : useEffect
+
+function readCachedUser(): User | null {
+  if (typeof window === "undefined") return null
+  try {
+    const raw = window.sessionStorage.getItem(AUTH_SNAPSHOT_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<User>
+    if (parsed && typeof parsed.id === "string" && typeof parsed.email === "string") {
+      return {
+        id: parsed.id,
+        email: parsed.email,
+        displayName: parsed.displayName ?? null,
+        role: parsed.role,
+      }
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return null
+}
+
+function writeCachedUser(user: User | null): void {
+  if (typeof window === "undefined") return
+  try {
+    if (!user) {
+      window.sessionStorage.removeItem(AUTH_SNAPSHOT_KEY)
+    } else {
+      window.sessionStorage.setItem(
+        AUTH_SNAPSHOT_KEY,
+        JSON.stringify({
+          id: user.id,
+          email: user.email,
+          displayName: user.displayName ?? null,
+          role: user.role,
+        })
+      )
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
 
 export type OtpChallengeResponse = {
   message: string
@@ -50,20 +102,39 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
   const [loading, setLoading] = useState(true)
 
+  // Hydrate cached session snapshot before first paint so <Shell> & page hooks mount in parallel with /auth/me
+  useIsomorphicLayoutEffect(() => {
+    if (!tokenStore.get()) {
+      writeCachedUser(null)
+      setLoading(false)
+      return
+    }
+    const cached = readCachedUser()
+    if (cached) {
+      setUser(cached)
+      setLoading(false)
+    }
+  }, [])
+
   useEffect(() => {
     if (!tokenStore.get()) {
-      // The auth check is browser-only because it reads localStorage.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setLoading(false)
       return
     }
     let active = true
     authApi
       .me()
       .then((value) => {
-        if (active) setUser(value)
+        if (active) {
+          setUser(value)
+          writeCachedUser(value)
+        }
       })
-      .catch(() => {})
+      .catch(() => {
+        if (active) {
+          writeCachedUser(null)
+          setUser(null)
+        }
+      })
       .finally(() => {
         if (active) setLoading(false)
       })
@@ -72,11 +143,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
+  const applyAuthenticatedUser = (accessToken: string, nextUser: User) => {
+    clearAllClientCache()
+    tokenStore.set(accessToken)
+    writeCachedUser(nextUser)
+    setUser(nextUser)
+  }
+
   const login = async (email: string, password: string) => {
     const cleanEmail = email.trim().toLowerCase()
     const result = await authApi.login(cleanEmail, password)
-    tokenStore.set(result.accessToken)
-    setUser(result.user)
+    applyAuthenticatedUser(result.accessToken, result.user)
   }
 
   const sendRegisterCode = async (name: string, email: string) => {
@@ -101,8 +178,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       verificationCode?.trim(),
       verificationToken
     )
-    tokenStore.set(result.accessToken)
-    setUser(result.user)
+    applyAuthenticatedUser(result.accessToken, result.user)
   }
 
   const forgotPassword = async (email: string) => {
@@ -128,8 +204,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       resetToken,
       newPassword
     )
-    tokenStore.set(result.accessToken)
-    setUser(result.user)
+    applyAuthenticatedUser(result.accessToken, result.user)
   }
 
   const loginWithGoogle = async (payload: {
@@ -139,14 +214,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     displayName?: string
   }) => {
     const result = await authApi.googleLogin(payload)
-    tokenStore.set(result.accessToken)
-    setUser(result.user)
+    applyAuthenticatedUser(result.accessToken, result.user)
   }
 
   const logout = async () => {
     try {
       await authApi.logout()
     } finally {
+      clearAllClientCache()
+      writeCachedUser(null)
       tokenStore.clear()
       setUser(null)
       window.location.assign("/")

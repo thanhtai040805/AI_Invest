@@ -163,10 +163,18 @@ def compute_full_indicators(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def compute_for_symbol(cur, symbol: str) -> int:
-    """Compute technical indicators for one symbol, upsert into table. Returns row count."""
+    """Compute technical indicators for one symbol using split-adjusted OHLCV, upsert into table."""
     cur.execute(
-        """SELECT time, open, high, low, close, volume
-           FROM ohlcv_unadjusted WHERE symbol = %s ORDER BY time ASC""",
+        """SELECT date,
+                  COALESCE(NULLIF(open_adj, 0), close_adj) AS open,
+                  COALESCE(NULLIF(high_adj, 0), close_adj) AS high,
+                  COALESCE(NULLIF(low_adj, 0), close_adj) AS low,
+                  close_adj AS close,
+                  COALESCE(volume_total, 0) AS volume
+           FROM market_data_daily
+           WHERE ticker = %s
+             AND close_adj > 0
+           ORDER BY date ASC""",
         (symbol,),
     )
     rows = cur.fetchall()
@@ -237,14 +245,14 @@ def refresh_all() -> dict:
                 SELECT 1 FROM market_data_daily md
                 WHERE md.ticker = ti.symbol
                   AND md.date = ti.calc_date
-                  AND md.close_unadj > 0
+                  AND md.close_adj > 0
             )
         """)
         stale_rows = cur.rowcount
         conn.commit()
 
         logger.info(
-            "Technical indicators done: %d rows for %d symbols; removed %d rows outside unadjusted coverage",
+            "Technical indicators done: %d rows for %d symbols; removed %d rows outside adjusted coverage",
             total_rows, len(symbols), stale_rows,
         )
         return {"rows": total_rows, "symbols": len(symbols), "stale_rows_removed": stale_rows}
@@ -253,36 +261,45 @@ def refresh_all() -> dict:
         conn.close()
 
 
-def refresh_incremental(symbols: Optional[list[str]] = None) -> dict:
-    """Incremental: for symbols with OHLCV newer than latest technical_indicators."""
+def refresh_incremental(
+    symbols: Optional[list[str]] = None,
+    force_symbols: Optional[list[str]] = None,
+) -> dict:
+    """Incremental: symbols with new adjusted OHLCV or forced recompute after corporate actions."""
     conn = psycopg2.connect(DB_URL)
     cur = conn.cursor()
     try:
         if symbols is None:
             cur.execute(
-                """SELECT DISTINCT o.symbol
-                   FROM ohlcv_unadjusted o
-                   WHERE o.symbol IN (SELECT symbol FROM stocks WHERE exchange IN ('HOSE','HSX'))
-                   AND o.time::date > COALESCE(
-                       (SELECT MAX(calc_date) FROM technical_indicators ti WHERE ti.symbol = o.symbol),
-                       '2000-01-01'::date
-                   )"""
+                """SELECT DISTINCT m.ticker
+                   FROM market_data_daily m
+                   WHERE m.ticker IN (SELECT symbol FROM stocks WHERE exchange IN ('HOSE','HSX'))
+                     AND m.close_adj > 0
+                     AND m.date > COALESCE(
+                         (SELECT MAX(calc_date) FROM technical_indicators ti WHERE ti.symbol = m.ticker),
+                         '2000-01-01'::date
+                     )"""
             )
             symbols = [r[0] for r in cur.fetchall()]
 
-        if not symbols:
+        target_set = {str(s).strip().upper() for s in symbols if s}
+        if force_symbols:
+            target_set.update(str(s).strip().upper() for s in force_symbols if s)
+        target_symbols = sorted(target_set)
+
+        if not target_symbols:
             logger.info("No symbols need incremental technical indicator update")
             return {"rows": 0, "symbols": 0}
 
-        logger.info("Incremental technical indicators for %d symbols", len(symbols))
+        logger.info("Incremental technical indicators for %d symbols", len(target_symbols))
         total_rows = 0
-        for idx, sym in enumerate(symbols):
+        for sym in target_symbols:
             count = compute_for_symbol(cur, sym)
             total_rows += count
             conn.commit()
 
-        logger.info("Incremental done: %d rows for %d symbols", total_rows, len(symbols))
-        return {"rows": total_rows, "symbols": len(symbols)}
+        logger.info("Incremental done: %d rows for %d symbols", total_rows, len(target_symbols))
+        return {"rows": total_rows, "symbols": len(target_symbols)}
     finally:
         cur.close()
         conn.close()

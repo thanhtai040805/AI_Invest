@@ -3,11 +3,11 @@
 import { useEffect, useId, useRef, useState } from "react"
 import { useAuth } from "@/lib/auth"
 import { useRouter } from "@/lib/router"
-import { Button } from "@/components/ui"
 import {
   AuthAlert,
   AuthDivider,
   AuthShell,
+  AuthSubmitButton,
   buildAuthHref,
   evaluatePasswordStrength,
   extractAuthError,
@@ -73,8 +73,32 @@ export default function Register() {
   }>({})
   const [serverError, setServerError] = useState<NormalizedAuthError | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  const [enteringWorkspace, setEnteringWorkspace] = useState(false)
   const [cooldownSec, setCooldownSec] = useState(0)
   const submitLockRef = useRef(false)
+  const transitionTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (transitionTimerRef.current !== null) {
+        window.clearTimeout(transitionTimerRef.current)
+      }
+    }
+  }, [])
+
+  const enterWorkspace = (target: string) => {
+    if (
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      navigate(target)
+      return
+    }
+    setEnteringWorkspace(true)
+    transitionTimerRef.current = window.setTimeout(() => {
+      navigate(target)
+    }, 240)
+  }
 
   useEffect(() => {
     if (cooldownSec <= 0) return
@@ -120,7 +144,7 @@ export default function Register() {
     try {
       await loginWithGoogle(payload)
       const target = getSafeRedirectTarget(nextParam)
-      navigate(target)
+      enterWorkspace(target)
     } catch (error) {
       const normalized = extractAuthError(error, "signup")
       setServerError(normalized)
@@ -225,7 +249,7 @@ export default function Register() {
       }
 
       const target = getSafeRedirectTarget(nextParam)
-      navigate(target)
+      enterWorkspace(target)
     } catch (error) {
       const normalized = extractAuthError(error, "signup")
       if (normalized.code === "INVALID_OTP") {
@@ -247,7 +271,7 @@ export default function Register() {
     navigate(buildAuthHref("/login", { email, next: nextParam }))
   }
 
-  const isDisabled = submitting || cooldownSec > 0
+  const isDisabled = submitting || enteringWorkspace || cooldownSec > 0
 
   return (
     <AuthShell
@@ -260,6 +284,7 @@ export default function Register() {
       }
       email={email}
       nextParam={nextParam}
+      transitioning={enteringWorkspace}
       footer={
         step === "details" ? (
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -267,7 +292,7 @@ export default function Register() {
             <button
               type="button"
               onClick={navigateToLogin}
-              className="font-semibold text-ink underline-offset-4 transition-colors hover:text-mineral hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-mineral"
+              className="font-semibold text-[#f6f9fc] underline-offset-4 transition-colors hover:text-[#38bdf8] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#38bdf8]"
             >
               Đăng nhập ngay →
             </button>
@@ -282,7 +307,7 @@ export default function Register() {
                 setServerError(null)
                 setOtpError(undefined)
               }}
-              className="font-semibold text-ink underline-offset-4 transition-colors hover:text-mineral hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-mineral"
+              className="font-semibold text-[#f6f9fc] underline-offset-4 transition-colors hover:text-[#38bdf8] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#38bdf8]"
             >
               ← Quay lại chỉnh sửa thông tin
             </button>
@@ -392,21 +417,12 @@ export default function Register() {
           </div>
 
           <div className="pt-1">
-            <Button
-              type="submit"
-              variant="primary"
+            <AuthSubmitButton
               disabled={isDisabled}
-              className="group h-10 w-full rounded-[9px] text-[14px] font-medium shadow-[0_2px_6px_rgba(24,32,29,0.14)] transition-all active:scale-[0.995] disabled:cursor-not-allowed disabled:opacity-60"
+              loading={submitting}
+              loadingLabel="Đang gửi mã xác minh…"
             >
-              {submitting ? (
-                <span className="inline-flex items-center gap-2">
-                  <span
-                    aria-hidden="true"
-                    className="h-4 w-4 animate-spin rounded-full border-2 border-paper/30 border-t-paper"
-                  />
-                  <span>Đang gửi mã xác minh…</span>
-                </span>
-              ) : cooldownSec > 0 ? (
+              {cooldownSec > 0 ? (
                 <span className="font-mono tnum">
                   Thử lại sau {cooldownSec}s
                 </span>
@@ -421,7 +437,7 @@ export default function Register() {
                   </span>
                 </span>
               )}
-            </Button>
+            </AuthSubmitButton>
           </div>
         </form>
       )}
@@ -466,32 +482,21 @@ export default function Register() {
           />
 
           <div className="pt-1">
-            <Button
-              type="submit"
-              variant="primary"
+            <AuthSubmitButton
               disabled={isDisabled}
-              className="group h-10 w-full rounded-[9px] text-[14px] font-medium shadow-[0_2px_6px_rgba(24,32,29,0.14)] transition-all active:scale-[0.995] disabled:cursor-not-allowed disabled:opacity-60"
+              loading={submitting}
+              loadingLabel="Đang xác minh & khởi tạo…"
             >
-              {submitting ? (
-                <span className="inline-flex items-center gap-2">
-                  <span
-                    aria-hidden="true"
-                    className="h-4 w-4 animate-spin rounded-full border-2 border-paper/30 border-t-paper"
-                  />
-                  <span>Đang xác minh & khởi tạo…</span>
+              <span className="inline-flex items-center gap-2">
+                <span>Xác minh Email &amp; Hoàn tất đăng ký</span>
+                <span
+                  aria-hidden="true"
+                  className="transition-transform duration-150 group-hover:translate-x-0.5"
+                >
+                  →
                 </span>
-              ) : (
-                <span className="inline-flex items-center gap-2">
-                  <span>Xác minh Email & Hoàn tất đăng ký</span>
-                  <span
-                    aria-hidden="true"
-                    className="transition-transform duration-150 group-hover:translate-x-0.5"
-                  >
-                    →
-                  </span>
-                </span>
-              )}
-            </Button>
+              </span>
+            </AuthSubmitButton>
           </div>
         </form>
       )}

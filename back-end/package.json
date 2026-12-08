@@ -5,14 +5,17 @@
   "scripts": {
     "dev": "tsx watch src/app.ts",
     "build": "tsc",
-    "test": "npm run build && npm run test:critical",
-    "test:critical": "node --test tests/shadowFill.test.cjs tests/unit/portfolioAccounting.test.cjs tests/unit/marketQuote.test.cjs tests/unit/matchingEngine.test.cjs tests/service/stockSync.test.cjs tests/service/validation.test.cjs",
+    "test": "npm run build && npm run test:critical && npm run test:admin",
+    "test:admin": "node --test tests/admin/adminControlPlane.test.cjs tests/unit/adminDataQuality.test.cjs",
+    "test:critical": "node --test tests/shadowFill.test.cjs tests/unit/portfolioAccounting.test.cjs tests/unit/marketQuote.test.cjs tests/unit/marketMetrics.test.cjs tests/unit/matchingEngine.test.cjs tests/unit/rateLimiterGcra.test.cjs tests/unit/trafficRadar.test.cjs tests/service/stockSync.test.cjs tests/service/validation.test.cjs",
     "test:portfolio": "node --test tests/unit/portfolioAccounting.test.cjs tests/service/portfolioSnapshot.test.cjs",
     "start": "node dist/app.js",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:push": "prisma db push",
-    "db:studio": "prisma studio"
+    "db:studio": "prisma studio",
+    "admin:bootstrap": "node dist/scripts/adminBootstrap.js",
+    "admin:bootstrap:dev": "tsx src/scripts/adminBootstrap.ts"
   },
   "dependencies": {
     "@prisma/client": "^5.22.0",

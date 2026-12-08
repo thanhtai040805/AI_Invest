@@ -661,6 +661,8 @@ class MarketSurveillanceAgent(BaseAgent):
             "csad_score": round(csad_score, 4),
             "herding_status": herding_status,
             "halted_tickers": halted_tickers,
+            "vni_return": round(float(vni_return), 6),
+            "vnindex_change_pct": round(float(vni_return), 6),
             "effective_date": str(hydrated.get("effective_date", target_d)),
         }
 

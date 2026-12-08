@@ -77,12 +77,13 @@ class PortfolioRiskAgent(BaseAgent):
         user_id = event_data.get("user_id")
         portfolio_input = event_data.get("portfolio")
 
-        # 0.1 Nạp hạn mức rủi ro thể chế từ bảng risk_limits CSDL
+        # 0.1 Nạp hạn mức rủi ro thể chế từ bảng risk_limits CSDL và/hoặc PortfolioPolicy theo Regime/AUM
         risk_limits: Dict[str, float] = {
             "limit_type": "HOSE_EQUITY",
             "max_single_stock_pct": 15.0,
             "max_sector_pct": 35.0,
             "hard_stop_loss_pct": 2.0,
+            "max_locked_t25_pct": 35.0,
         }
         try:
             from app.domain.repositories.intelligence_repository import IntelligenceRepository
@@ -92,6 +93,24 @@ class PortfolioRiskAgent(BaseAgent):
                 risk_limits.update(db_limits)
         except Exception as e_lim:
             logger.debug(f"[PortfolioRiskAgent] Lỗi khi nạp risk_limits từ DB ({e_lim}), sử dụng mặc định IOS v5.1")
+
+        policy_obj = event_data.get("policy")
+        policy_limits_override = event_data.get("risk_limits_override")
+        if policy_obj is not None and hasattr(policy_obj, "to_risk_limits"):
+            order_hint = event_data.get("proposed_order") or event_data.get("candidate") or {}
+            proposed_conviction = order_hint.get("conviction") or "A"
+            proposed_archetype = (
+                event_data.get("setup_archetype")
+                or order_hint.get("setup_archetype")
+            )
+            risk_limits.update(
+                policy_obj.to_risk_limits(
+                    conviction=str(proposed_conviction),
+                    archetype=proposed_archetype,
+                )
+            )
+        if isinstance(policy_limits_override, dict):
+            risk_limits.update(policy_limits_override)
 
         # 0.2 Hydrate Portfolio: Triệt tiêu bẫy Phantom Portfolio (Portfolio Blindness)
         nav: float = 1000000000.0
@@ -154,7 +173,15 @@ class PortfolioRiskAgent(BaseAgent):
                 if portfolio_input and isinstance(portfolio_input, dict):
                     nav = float(portfolio_input.get("total_nav", 1000000000.0))
                     peak_nav = float(portfolio_input.get("peak_nav", nav))
-                    positions = dict(portfolio_input.get("positions", {}))
+                    positions_raw_fb = portfolio_input.get("positions", {})
+                    if isinstance(positions_raw_fb, list):
+                        for p in positions_raw_fb:
+                            if isinstance(p, dict):
+                                sym = str(p.get("ticker", p.get("symbol", ""))).upper().strip()
+                                if sym:
+                                    positions[sym] = dict(p)
+                    elif isinstance(positions_raw_fb, dict):
+                        positions = dict(positions_raw_fb)
                     sector_exposure = dict(portfolio_input.get("sector_exposure", {}))
                     locked_t25_value = float(portfolio_input.get("locked_t25_value", 0.0))
                     returns_series = list(portfolio_input.get("returns_series", []))
@@ -178,7 +205,13 @@ class PortfolioRiskAgent(BaseAgent):
 
         # 0.3 Nạp chuỗi returns lịch sử nếu chưa có (phục vụ Tail Risk EGARCH-t & ES 97.5%)
         vnindex_bars = []
-        if not returns_series or event_data.get("market_context", {}).get("distribution_days") is None:
+        hydrated_vni_change: Optional[float] = None
+        market_ctx_raw = event_data.get("market_context", {}) or {}
+        if (
+            not returns_series
+            or market_ctx_raw.get("distribution_days") is None
+            or market_ctx_raw.get("vnindex_change_pct") is None
+        ):
             try:
                 from app.domain.repositories.market_data_repository import MarketDataRepository
                 market_repo = MarketDataRepository()
@@ -186,18 +219,21 @@ class PortfolioRiskAgent(BaseAgent):
                 if isinstance(target_date, str):
                     target_date = date.fromisoformat(target_date[:10])
                 vnindex_bars = market_repo.get_ohlcv("VNINDEX", end_date=target_date, limit=60)
-                if vnindex_bars and len(vnindex_bars) > 1 and not returns_series:
+                if vnindex_bars and len(vnindex_bars) > 1:
                     # Chuẩn hóa về chuỗi thời gian tăng dần (chronological ASC) trước khi tính lợi suất
                     bars_asc = list(reversed(vnindex_bars)) if (
                         "time" in vnindex_bars[0] and "time" in vnindex_bars[-1]
                         and str(vnindex_bars[0].get("time")) > str(vnindex_bars[-1].get("time"))
                     ) else list(vnindex_bars)
                     closes = [float(b.get("close", 0.0)) for b in bars_asc]
-                    returns_series = [
-                        (closes[i] - closes[i - 1]) / closes[i - 1]
-                        for i in range(1, len(closes))
-                        if closes[i - 1] > 0
-                    ]
+                    if len(closes) >= 2 and closes[-2] > 0:
+                        hydrated_vni_change = (closes[-1] - closes[-2]) / closes[-2]
+                    if not returns_series:
+                        returns_series = [
+                            (closes[i] - closes[i - 1]) / closes[i - 1]
+                            for i in range(1, len(closes))
+                            if closes[i - 1] > 0
+                        ]
             except Exception as e_ret:
                 logger.debug(f"[PortfolioRiskAgent] Không thể nạp returns_series từ VNINDEX: {e_ret}")
 
@@ -217,7 +253,12 @@ class PortfolioRiskAgent(BaseAgent):
         breadth_inputs_missing = bool(missing_breadth_inputs)
         distribution_days = int(distribution_value or 0)
         breadth_ma20_pct = float(breadth_value) if breadth_value is not None else 50.0
-        vnindex_change_pct = float(market_ctx.get("vnindex_change_pct", 0.0))
+        raw_vni_chg = market_ctx.get("vnindex_change_pct")
+        vnindex_change_pct = (
+            float(raw_vni_chg)
+            if raw_vni_chg is not None
+            else (float(hydrated_vni_change) if hydrated_vni_change is not None else 0.0)
+        )
         market_beta = float(market_ctx.get("market_beta", 1.10))
 
         # 0.5 Giám sát Model Risk & CDC
@@ -379,6 +420,7 @@ class PortfolioRiskAgent(BaseAgent):
                 proposed_order_value=proposed_val,
                 price=order_price,
                 stop_loss_price=stop_loss_p,
+                risk_limits=risk_limits,
             )
             if not t25_check.passed:
                 hard_law_status_map["t25_capacity"] = "BLOCK" if t25_check.max_safe_shares == 0 else "WARNING"
@@ -450,8 +492,33 @@ class PortfolioRiskAgent(BaseAgent):
             # =========================================================================
             if breadth_inputs_missing:
                 reasons_list.append(f"INSUFFICIENT_DATA: missing as-of market inputs: {', '.join(missing_breadth_inputs)}.")
-            breadth_scale = 0.50 if breadth_eval.action_recommended == "REDUCE_SIZE" else 1.0
+            if breadth_eval.action_recommended == "BLOCK_BUY":
+                reasons_list.append(f"MARKET BREADTH BLOCK: {breadth_eval.reason}")
+            if dd_eval.tier == DrawdownTier.RED:
+                reasons_list.append(f"DRAWDOWN RED BLOCK: {dd_eval.action_description}")
+            if cdc_eval.tier == CDCTier.RED:
+                reasons_list.append(f"CDC RED BLOCK: Capital Degradation Control chặn mua mới (IC decay {cdc_eval.ic_decay_pct:.1f}%).")
+            default_breadth_scale = (
+                float(getattr(policy_obj, "breadth_deteriorating_scale", 0.50))
+                if policy_obj is not None
+                else 0.50
+            )
+            breadth_scale = default_breadth_scale if breadth_eval.action_recommended == "REDUCE_SIZE" else 1.0
             tape_scale = 0.70 if tape_anomaly_map["severity"] == TapeAnomalySeverity.WARNING else 1.0
+            min_entry_weight = float(
+                event_data.get("min_entry_weight")
+                if event_data.get("min_entry_weight") is not None
+                else (getattr(policy_obj, "min_entry_weight", 0.0) if policy_obj is not None else 0.0)
+            )
+            is_new_buy_order = (
+                str(proposed_order_raw.get("side", "BUY")).upper() == "BUY"
+                and order_ticker not in positions
+            )
+            is_pyramid_order = bool(
+                event_data.get("is_pyramid")
+                or proposed_order_raw.get("is_pyramid", False)
+            )
+            min_pyramid_add_weight = float(event_data.get("min_pyramid_add_weight", 0.04) or 0.04)
             sizing_trace = {
                 "requested_shares": original_shares,
                 "scaling_factors": {
@@ -478,6 +545,7 @@ class PortfolioRiskAgent(BaseAgent):
                 },
                 "t25_max_safe_shares": t25_check.max_safe_shares,
                 "t25_reason": t25_check.reason,
+                "min_entry_weight": min_entry_weight,
                 "lot_size": 100,
             }
             # Điều kiện BLOCK Tuyệt đối:
@@ -507,7 +575,7 @@ class PortfolioRiskAgent(BaseAgent):
                     cdc_eval.sizing_scale_factor,
                 ]
                 if breadth_eval.action_recommended == "REDUCE_SIZE":
-                    scale_factors.append(0.50)
+                    scale_factors.append(breadth_scale)
                 if tape_anomaly_map["severity"] == TapeAnomalySeverity.WARNING:
                     scale_factors.append(0.70)
 
@@ -519,18 +587,45 @@ class PortfolioRiskAgent(BaseAgent):
 
                 # Làm tròn lô 100 cổ phiếu sàn HOSE
                 approved_shares = (calculated_shares // 100) * 100 if calculated_shares >= 100 else 0
+                approved_weight_frac = ((approved_shares * order_price) / nav) if (nav > 0 and order_price > 0) else 0.0
+                one_lot_weight = ((100.0 * order_price) / nav) if (nav > 0 and order_price > 0) else 0.0
+                lot_adjusted_floor = max(min_entry_weight * 0.80, min_entry_weight - one_lot_weight - 1e-4)
+
                 sizing_trace.update({
                     "applied": True,
                     "combined_scale_factor": combined_scale,
                     "shares_after_scaling": int(original_shares * combined_scale),
                     "shares_after_t25_cap": calculated_shares,
                     "approved_shares": approved_shares,
+                    "approved_weight": round(approved_weight_frac, 4),
                     "block_reasons": [],
                 })
 
                 if approved_shares <= 0:
                     action = "BLOCK"
                     reasons_list.append("Sau khi áp dụng hệ số co giãn rủi ro, số lượng cổ phiếu khả dụng < 100 cổ.")
+                    sizing_trace["block_reasons"] = list(reasons_list)
+                elif is_new_buy_order and min_entry_weight > 0.0 and approved_weight_frac < lot_adjusted_floor:
+                    action = "BLOCK"
+                    approved_shares = 0
+                    sizing_trace["approved_shares"] = 0
+                    reasons_list.append(
+                        f"Sau cắt giảm rủi ro, tỷ trọng mở mới ({approved_weight_frac*100:.2f}% NAV) rơi dưới ngưỡng sàn tối thiểu "
+                        f"({min_entry_weight*100:.1f}% NAV): Hủy lệnh về 0% thay vì giải ngân vụn."
+                    )
+                    sizing_trace["block_reasons"] = list(reasons_list)
+                elif (
+                    is_pyramid_order
+                    and not is_new_buy_order
+                    and approved_weight_frac < max(min_pyramid_add_weight * 0.80, min_pyramid_add_weight - one_lot_weight - 1e-4)
+                ):
+                    action = "BLOCK"
+                    approved_shares = 0
+                    sizing_trace["approved_shares"] = 0
+                    reasons_list.append(
+                        f"Sau cắt giảm rủi ro, phần gia tăng pyramiding ({approved_weight_frac*100:.2f}% NAV) dưới ngưỡng tối thiểu "
+                        f"({min_pyramid_add_weight*100:.1f}% NAV): Hủy gia tăng."
+                    )
                     sizing_trace["block_reasons"] = list(reasons_list)
                 elif approved_shares < original_shares:
                     action = "REDUCE"
@@ -541,11 +636,20 @@ class PortfolioRiskAgent(BaseAgent):
                     reasons_list.append("Thỏa mãn 100% tiêu chuẩn an toàn vốn thể chế.")
 
         decision_id = f"RSK-{now_vn().strftime('%Y%m%d')}-{str(uuid.uuid4())[:8].upper()}"
-        min_cash_target = max(
-            dd_eval.min_cash_target_pct,
-            breadth_eval.recommended_min_cash_pct,
-            cdc_eval.recommended_min_cash_pct,
-        )
+        if (
+            policy_obj is not None
+            and getattr(policy_obj, "allow_zero_cash_when_healthy", False)
+            and dd_eval.tier == DrawdownTier.GREEN
+            and breadth_eval.health_tier == BreadthHealthTier.HEALTHY
+            and cdc_eval.tier == CDCTier.NORMAL
+        ):
+            min_cash_target = 0.0
+        else:
+            min_cash_target = max(
+                dd_eval.min_cash_target_pct,
+                breadth_eval.recommended_min_cash_pct,
+                cdc_eval.recommended_min_cash_pct,
+            )
 
         final_rationale = " | ".join(reasons_list) if reasons_list else "Danh mục hoạt động trong hạn mức an toàn."
 
@@ -571,8 +675,10 @@ class PortfolioRiskAgent(BaseAgent):
             "market_breadth": {
                 "distribution_days": distribution_value,
                 "breadth_ma20_pct": breadth_value,
+                "vnindex_change_pct": round(vnindex_change_pct, 6),
                 "data_status": "INSUFFICIENT_DATA" if breadth_inputs_missing else "AS_OF",
                 "health_tier": "UNKNOWN" if breadth_inputs_missing else breadth_eval.health_tier.value,
+                "action_recommended": "BLOCK_BUY" if breadth_inputs_missing else breadth_eval.action_recommended,
                 "is_divergence": breadth_eval.is_divergence_green_index_red_breadth,
             },
             "drawdown": {

@@ -438,12 +438,12 @@ export function renderChartFrame(params: RenderFrameParams): RenderFrameMetrics 
   } = metrics
 
   const isDark = settings.theme === "dark"
-  const bgColor = isDark ? "#131722" : "#FFFFFF"
-  const axisBgColor = isDark ? "#131722" : "#FAFBF9"
-  const gridColor = isDark ? "rgba(42, 46, 57, 0.75)" : "rgba(215, 221, 217, 0.58)"
-  const borderColor = isDark ? "#2A2E39" : "#E0E3EB"
-  const textMuted = isDark ? "#787B86" : "#787B86"
-  const textInk = isDark ? "#D1D4DC" : "#131722"
+  const bgColor = isDark ? "#11161F" : "#FFFFFF"
+  const axisBgColor = isDark ? "#0D121A" : "#FAFBF9"
+  const gridColor = isDark ? "rgba(32, 41, 56, 0.72)" : "rgba(215, 221, 217, 0.52)"
+  const borderColor = isDark ? "#202938" : "#D7DDD9"
+  const textMuted = isDark ? "#768699" : "#5D6964"
+  const textInk = isDark ? "#EDF2F7" : "#18201D"
 
   // Clear entire canvas
   ctx.fillStyle = bgColor
@@ -1116,7 +1116,7 @@ export function renderChartFrame(params: RenderFrameParams): RenderFrameMetrics 
             if (!pt.label || pt.x < plotLeft || pt.x > plotRight) continue
             ctx.font = "700 9.5px 'JetBrains Mono', monospace"
             const tw = ctx.measureText(pt.label).width + 8
-            ctx.fillStyle = isDark ? "rgba(19, 23, 34, 0.88)" : "rgba(255, 255, 255, 0.9)"
+            ctx.fillStyle = isDark ? "rgba(17, 22, 31, 0.9)" : "rgba(255, 255, 255, 0.9)"
             ctx.beginPath()
             ctx.roundRect(pt.x - tw / 2, pt.y - 17, tw, 14, 3)
             ctx.fill()
@@ -1329,9 +1329,9 @@ export function renderChartFrame(params: RenderFrameParams): RenderFrameMetrics 
           ctx.fillText(tag, plotRight - 6, y - 2)
           ctx.restore()
         }
-        drawSubtleRefLine(trading.ceilingPrice, "#9C27B0", `Trần ${fmtPriceVnd(trading.ceilingPrice)}`)
-        drawSubtleRefLine(trading.refPrice, "#CA8A04", `TC ${fmtPriceVnd(trading.refPrice)}`)
-        drawSubtleRefLine(trading.floorPrice, "#00ACC1", `Sàn ${fmtPriceVnd(trading.floorPrice)}`)
+        drawSubtleRefLine(trading.ceilingPrice, "#7C32A8", `Trần ${fmtPriceVnd(trading.ceilingPrice)}`)
+        drawSubtleRefLine(trading.refPrice, "#8F6414", `TC ${fmtPriceVnd(trading.refPrice)}`)
+        drawSubtleRefLine(trading.floorPrice, "#0E7490", `Sàn ${fmtPriceVnd(trading.floorPrice)}`)
       }
 
       // Portfolio Position Avg Cost Line (Only if user actually holds shares of this symbol)
@@ -1345,11 +1345,13 @@ export function renderChartFrame(params: RenderFrameParams): RenderFrameMetrics 
         const pnlPct = (
           ((trading.currentPrice - trading.positionAvgPrice) / trading.positionAvgPrice) *
           100
-        ).toFixed(1)
-        const sign = Number(pnlPct) >= 0 ? "+" : ""
+        )
+          .toFixed(1)
+          .replace(".", ",")
+        const sign = trading.currentPrice >= trading.positionAvgPrice ? "+" : ""
         drawTvOrderTag(
           trading.positionAvgPrice,
-          "#2962FF",
+          "#3D5D6E",
           [3, 3],
           `Vị thế ${trading.positionQuantity.toLocaleString("vi-VN")}`,
           `${sign}${pnlPct}%`,
@@ -1985,15 +1987,22 @@ export function renderChartFrame(params: RenderFrameParams): RenderFrameMetrics 
 
   if (replay.selectingStartBar && mousePos.inside && mousePos.x < plotRight) {
     ctx.save()
-    ctx.fillStyle = "rgba(41, 98, 255, 0.12)"
+    ctx.fillStyle = "rgba(61, 93, 110, 0.1)"
     ctx.fillRect(mousePos.x, plotTop, plotRight - mousePos.x, plotBottom - plotTop)
-    ctx.strokeStyle = "#2962FF"
-    ctx.lineWidth = 2
+    ctx.strokeStyle = "#3D5D6E"
+    ctx.lineWidth = 1.8
     ctx.beginPath()
     ctx.moveTo(mousePos.x, plotTop)
     ctx.lineTo(mousePos.x, plotBottom)
     ctx.stroke()
-    drawAxisPill(ctx, Math.max(10, mousePos.x - 68), plotTop + 22, 136, "✂ Cắt Replay tại đây", "#2962FF")
+    drawAxisPill(
+      ctx,
+      Math.max(10, Math.min(plotRight - 160, mousePos.x - 77)),
+      Math.min(mainPane.bottom - 20, plotTop + 58),
+      154,
+      "Cắt lịch sử tại đây",
+      isDark ? "#1E2634" : "#18201D"
+    )
     ctx.restore()
   }
 
@@ -2068,9 +2077,9 @@ export function renderChartFrame(params: RenderFrameParams): RenderFrameMetrics 
     const zh = Math.abs(zoomBox.y2 - zoomBox.y1)
     if (zw > 4) {
       ctx.save()
-      ctx.fillStyle = "rgba(41, 98, 255, 0.14)"
+      ctx.fillStyle = "rgba(61, 93, 110, 0.12)"
       ctx.fillRect(zx, plotTop, zw, plotBottom - plotTop)
-      ctx.strokeStyle = "#2962FF"
+      ctx.strokeStyle = "#3D5D6E"
       ctx.lineWidth = 1.2
       ctx.setLineDash([4, 3])
       ctx.strokeRect(zx + 0.5, zy + 0.5, zw, Math.max(20, zh))

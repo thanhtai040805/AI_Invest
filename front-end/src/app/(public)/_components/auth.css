@@ -1,0 +1,217 @@
+/* ═══════════════════════════════════════════════════════════════
+   AIInvest Dark Obsidian Auth Surface
+   - Seamless visual continuity with Landing Page (#000000 obsidian)
+   - Scoped `color-scheme: only dark` + accessible autofill override
+   - Zero backdrop-blur over animated canvas (GPU-friendly)
+   - Smooth post-auth daylight veil for entering Light Workspace
+   ═══════════════════════════════════════════════════════════════ */
+
+.ai-auth {
+  --auth-bg: #000000;
+  --auth-plane: #05070b;
+  --auth-surface: #0a0f18;
+  --auth-surface-hover: #0f1623;
+  --auth-ink: #f6f9fc;
+  --auth-secondary: #9eb0c2;
+  --auth-muted: #7c8ea0;
+  --auth-line: rgba(255, 255, 255, 0.09);
+  --auth-line-strong: rgba(255, 255, 255, 0.16);
+  --auth-cyan: #38bdf8;
+  --auth-emerald: #34d399;
+  --auth-amber: #ff6b2c;
+  --auth-warning: #fbbf24;
+  --auth-loss: #f87171;
+
+  color-scheme: only dark;
+  background-color: var(--auth-bg);
+  color: var(--auth-ink);
+  accent-color: var(--auth-cyan);
+  isolation: isolate;
+}
+
+.ai-auth ::selection {
+  background: rgba(56, 189, 248, 0.28);
+  color: #ffffff;
+}
+
+/* Scoped dark scrollbar for left form pane on shorter laptops */
+.ai-auth ::-webkit-scrollbar-thumb {
+  background-color: rgba(255, 255, 255, 0.16);
+}
+
+.ai-auth ::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(56, 189, 248, 0.45);
+}
+
+/* Dark-safe browser autofill styling (Chrome, Edge, Safari)
+   Preserves a non-color inset ring indicator and never shifts layout */
+.ai-auth input:is(:autofill, :-webkit-autofill) {
+  box-shadow:
+    inset 0 0 0 1.5px rgba(56, 189, 248, 0.55),
+    inset 0 0 0 100vmax #0b111c;
+  border-color: rgba(56, 189, 248, 0.65);
+  -webkit-text-fill-color: #f6f9fc;
+  caret-color: #f6f9fc;
+  transition: background-color 9999s ease-out 0s;
+}
+
+.ai-auth input:is(:autofill, :-webkit-autofill):focus-visible {
+  outline: 2px solid var(--auth-cyan);
+  outline-offset: 2px;
+}
+
+/* Fallback checkbox styling for older browsers without `accent-color` */
+@supports not (accent-color: #38bdf8) {
+  .ai-auth .ai-auth-check-label {
+    position: relative;
+    padding-left: 1.65rem;
+  }
+
+  .ai-auth .ai-auth-check-input {
+    position: absolute;
+    clip-path: inset(50%);
+    overflow: hidden;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    border: 0;
+    white-space: nowrap;
+  }
+
+  .ai-auth .ai-auth-check-input + span::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 1rem;
+    height: 1rem;
+    border: 1.5px solid rgba(255, 255, 255, 0.3);
+    background: #0a0f18;
+    border-radius: 4px;
+    box-sizing: border-box;
+  }
+
+  .ai-auth .ai-auth-check-input:focus-visible + span::before {
+    outline: 2px solid var(--auth-cyan);
+    outline-offset: 2px;
+  }
+
+  .ai-auth .ai-auth-check-input:checked + span::before {
+    background-color: var(--auth-cyan);
+    border-color: var(--auth-cyan);
+  }
+
+  .ai-auth .ai-auth-check-input:checked + span::after {
+    content: "✓";
+    position: absolute;
+    left: 0.2rem;
+    top: 50%;
+    transform: translateY(-50%);
+    color: #05070b;
+    font-weight: 700;
+    font-size: 0.72rem;
+    line-height: 1;
+  }
+}
+
+/* Primary High-Contrast Obsidian CTA (matches Landing `.lm-btn-solid`) */
+.ai-auth-btn-primary {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: #ffffff;
+  color: #05070b;
+  border: 1px solid rgba(255, 255, 255, 0.94);
+  box-shadow: 0 10px 28px -10px rgba(255, 255, 255, 0.28);
+  transition:
+    background-color 0.22s ease,
+    box-shadow 0.26s ease,
+    transform 0.18s cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 0.2s ease;
+}
+
+.ai-auth-btn-primary::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    115deg,
+    transparent 24%,
+    rgba(56, 189, 248, 0.22) 48%,
+    transparent 74%
+  );
+  transform: translateX(-135%);
+  transition: transform 0.6s cubic-bezier(0.16, 1, 0.3, 1);
+  pointer-events: none;
+}
+
+.ai-auth-btn-primary:hover:not(:disabled) {
+  background: #f1f7fc;
+  box-shadow:
+    0 0 28px rgba(56, 189, 248, 0.32),
+    0 12px 26px -10px rgba(0, 0, 0, 0.85);
+}
+
+.ai-auth-btn-primary:hover:not(:disabled)::after {
+  transform: translateX(135%);
+}
+
+.ai-auth-btn-primary:active:not(:disabled) {
+  transform: scale(0.992);
+}
+
+.ai-auth-btn-primary:focus-visible {
+  outline: 2px solid var(--auth-cyan);
+  outline-offset: 2px;
+}
+
+/* Smooth Workspace Handoff Curtain (adapts to user's chosen Dark or Light workspace theme) */
+@keyframes ai-auth-daylight-veil {
+  0% {
+    opacity: 0;
+    background-color: #05070b;
+  }
+  45% {
+    opacity: 0.96;
+    background-color: #161d26;
+  }
+  100% {
+    opacity: 1;
+    background-color: #e6ebe8;
+  }
+}
+
+@keyframes ai-auth-obsidian-veil {
+  0% {
+    opacity: 0;
+    background-color: #05070b;
+  }
+  100% {
+    opacity: 1;
+    background-color: #0b0e14;
+  }
+}
+
+.ai-auth-workspace-veil {
+  animation: ai-auth-obsidian-veil 240ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+:root[data-theme='light'] .ai-auth-workspace-veil {
+  animation: ai-auth-daylight-veil 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-auth-btn-primary::after {
+    display: none;
+  }
+  .ai-auth-workspace-veil {
+    animation: none;
+    opacity: 1;
+    background-color: #0b0e14;
+  }
+  :root[data-theme='light'] .ai-auth-workspace-veil {
+    background-color: #e6ebe8;
+  }
+}

@@ -2,6 +2,19 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   output: "standalone",
+  experimental: {
+    optimizePackageImports: ["lucide-react"],
+  },
+  async rewrites() {
+    const proxyTarget = process.env.API_PROXY_TARGET?.replace(/\/+$/, "");
+    if (!proxyTarget) return [];
+    return [
+      {
+        source: "/api/v1/:path*",
+        destination: `${proxyTarget}/api/v1/:path*`,
+      },
+    ];
+  },
   async redirects() {
     return [
       { source: "/auth", destination: "/login", permanent: true },

@@ -9,26 +9,38 @@ datasource db {
 }
 
 model User {
-  id            String           @id @default(uuid())
-  email         String           @unique
-  passwordHash  String           @map("password_hash")
-  displayName   String?          @map("display_name")
-  createdAt     DateTime         @default(now()) @map("created_at")
-  cashBalance   Decimal          @default(1000000000) @map("cash_balance") @db.Decimal(18, 2)
-  winRate       Float?           @default(0) @map("win_rate")
-  alerts        Alert[]
-  chartDrawings ChartDrawing[]
-  chatSessions  ChatSession[]
-  comments      Comment[]
-  orders        Order[]
-  positions     Position[]
-  posts         Post[]
-  reactions     Reaction[]
+  id                   String                 @id @default(uuid())
+  email                String                 @unique
+  passwordHash         String                 @map("password_hash")
+  displayName          String?                @map("display_name")
+  role                 String                 @default("USER") @db.VarChar(32)
+  status               String                 @default("ACTIVE") @db.VarChar(24)
+  aiDailyTokenQuota    Int                    @default(250000) @map("ai_daily_token_quota")
+  lastLoginAt          DateTime?              @map("last_login_at") @db.Timestamptz(6)
+  createdAt            DateTime               @default(now()) @map("created_at")
+  cashBalance          Decimal                @default(1000000000) @map("cash_balance") @db.Decimal(18, 2)
+  winRate              Float?                 @default(0) @map("win_rate")
+  alerts               Alert[]
+  chartDrawings        ChartDrawing[]
+  chatSessions         ChatSession[]
+  comments             Comment[]
+  orders               Order[]
+  positions            Position[]
+  posts                Post[]
+  reactions            Reaction[]
   refreshTokens        RefreshToken[]
   sagChatEvalFeedbacks SagChatEvalFeedback[]
   presets              ScreenerPreset[]
   watchlists           Watchlist[]
+  adminCredentials     AdminCredential[]
+  madeApprovals        AdminApprovalRequest[] @relation("AdminApprovalMaker")
+  checkedApprovals     AdminApprovalRequest[] @relation("AdminApprovalChecker")
+  adminAuditLogs       AdminAuditLog[]
+  aiUsageLedgers       AiUsageLedger[]
+  activityEvents       UserActivityEvent[]
 
+  @@index([role, status], map: "idx_users_role_status")
+  @@index([createdAt(sort: Desc), id(sort: Desc)], map: "idx_users_created_keyset")
   @@map("users")
 }
 
@@ -443,6 +455,91 @@ model instrument_master {
   metadata           Json?
   corporate_actions  Json?
   updated_at         DateTime? @default(now()) @db.Timestamptz(6)
+}
+
+model instrument_shares_history {
+  symbol             String
+  effective_date     DateTime @db.Date
+  shares_outstanding Decimal  @db.Decimal
+  source             String   @default("vietcap_iq")
+  updated_at         DateTime @default(now()) @db.Timestamptz(6)
+
+  @@id([symbol, effective_date])
+  @@index([symbol, effective_date(sort: Desc)], map: "idx_instrument_shares_history_sym_date")
+}
+
+model stock_themes {
+  symbol         String   @id
+  theme_code     String
+  theme_label_vi String
+  icb_code_lv4   String?
+  source         String   @default("vietcap_iq_icb4")
+  updated_at     DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([theme_code], map: "idx_stock_themes_code")
+}
+
+model theme_index_daily {
+  date           DateTime @db.Date
+  theme_code     String
+  theme_label_vi String
+  weighting      String
+  ret_1d         Float
+  level          Float
+  vni_ret_1d     Float?
+  n_members      Int
+  liquid_members Int
+  cap_coverage   Float
+  degraded       Boolean  @default(false)
+  updated_at     DateTime @default(now()) @db.Timestamptz(6)
+
+  @@id([date, theme_code, weighting])
+  @@index([weighting, date(sort: Desc)], map: "idx_theme_index_daily_w_date")
+}
+
+model vsa_signals_daily {
+  symbol              String
+  date                DateTime @db.Date
+  ru_nen              Boolean  @default(false)
+  test_cung           Boolean  @default(false)
+  dong_tien           Boolean  @default(false)
+  mo_mua              Boolean  @default(false)
+  vsa_score           Float    @default(0)
+  signal_tier         String   @default("descriptive")
+  is_liquid           Boolean  @default(false)
+  buyforce_ohlc       Float?
+  vol_ratio_ma20      Float?
+  close_adj           Float?
+  close_unadj         Float?
+  ma20                Float?
+  ma50                Float?
+  quiet_leader_score  Float?
+  pos_60d             Float?
+  buyforce_20d        Float?
+  atr5_to_atr20       Float?
+  atr_20              Float?
+  ret_5d              Float?
+  vni_above_ma50      Boolean  @default(false)
+  trading_top5_signal Boolean  @default(false)
+  updated_at          DateTime @default(now()) @db.Timestamptz(6)
+
+  @@id([symbol, date])
+  @@index([date(sort: Desc)], map: "idx_vsa_signals_daily_date")
+}
+
+model daily_order_flow {
+  symbol          String
+  date            DateTime @db.Date
+  buy_active_vol  BigInt   @default(0)
+  sell_active_vol BigInt   @default(0)
+  unknown_vol     BigInt   @default(0)
+  buy_active_val  Float    @default(0)
+  sell_active_val Float    @default(0)
+  source          String   @default("dnse_trade_extra")
+  updated_at      DateTime @default(now()) @db.Timestamptz(6)
+
+  @@id([symbol, date])
+  @@index([date(sort: Desc)], map: "idx_daily_order_flow_date")
 }
 
 model job_states {
@@ -1129,4 +1226,128 @@ model portfolio_nav_history {
   cash_balance Decimal  @db.Decimal(18, 2)
 
   @@id([account_id, date])
+}
+
+model AdminCredential {
+  id                  String    @id @default(uuid())
+  userId              String    @map("user_id")
+  credentialType      String    @map("credential_type") @db.VarChar(24)
+  label               String    @default("Primary Security Key") @db.VarChar(120)
+  credentialId        String?   @unique @map("credential_id")
+  publicKeyPem        String?   @map("public_key_pem")
+  coseAlgorithm       Int?      @map("cose_algorithm")
+  signCount           Int       @default(0) @map("sign_count")
+  transports          String[]  @default([])
+  totpCiphertext      String?   @map("totp_ciphertext")
+  totpIv              String?   @map("totp_iv")
+  totpAuthTag         String?   @map("totp_auth_tag")
+  isActive            Boolean   @default(true) @map("is_active")
+  lastUsedAt          DateTime? @map("last_used_at") @db.Timestamptz(6)
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  user                User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isActive], map: "idx_admin_credentials_user_active")
+  @@map("admin_credentials")
+}
+
+model AdminApprovalRequest {
+  id             String    @id @default(uuid())
+  actionType     String    @map("action_type") @db.VarChar(64)
+  targetResource String    @map("target_resource") @db.VarChar(128)
+  reason         String
+  payloadBefore  Json?     @map("payload_before")
+  payloadAfter   Json      @map("payload_after")
+  payloadSha256  String    @map("payload_sha256") @db.VarChar(64)
+  status         String    @default("PENDING") @db.VarChar(24)
+  makerId        String    @map("maker_id")
+  checkerId      String?   @map("checker_id")
+  checkerReason  String?   @map("checker_reason")
+  executionError String?   @map("execution_error")
+  expiresAt      DateTime  @map("expires_at") @db.Timestamptz(6)
+  resolvedAt     DateTime? @map("resolved_at") @db.Timestamptz(6)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  maker          User      @relation("AdminApprovalMaker", fields: [makerId], references: [id])
+  checker        User?     @relation("AdminApprovalChecker", fields: [checkerId], references: [id])
+
+  @@index([status, createdAt(sort: Desc)], map: "idx_admin_approvals_status_created")
+  @@index([makerId, createdAt(sort: Desc)], map: "idx_admin_approvals_maker")
+  @@map("admin_approval_requests")
+}
+
+model AdminAuditLog {
+  id             Int      @id @default(autoincrement())
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  actorId        String?  @map("actor_id")
+  actorEmailMask String   @map("actor_email_mask") @db.VarChar(128)
+  actorRole      String   @map("actor_role") @db.VarChar(32)
+  ipHash         String   @map("ip_hash") @db.VarChar(64)
+  action         String   @db.VarChar(64)
+  tier           String   @db.VarChar(24)
+  targetType     String   @map("target_type") @db.VarChar(64)
+  targetId       String?  @map("target_id") @db.VarChar(128)
+  stepUpVerified Boolean  @default(false) @map("step_up_verified")
+  approvalId     String?  @map("approval_id") @db.VarChar(64)
+  diffSummary    Json?    @map("diff_summary")
+  previousHash   String   @map("previous_hash") @db.VarChar(64)
+  currentHash    String   @unique @map("current_hash") @db.VarChar(64)
+  actor          User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt(sort: Desc), id(sort: Desc)], map: "idx_admin_audit_created_keyset")
+  @@index([action, createdAt(sort: Desc)], map: "idx_admin_audit_action_created")
+  @@index([actorId, createdAt(sort: Desc)], map: "idx_admin_audit_actor_created")
+  @@map("admin_audit_logs")
+}
+
+model AiUsageLedger {
+  id               String   @id @default(uuid())
+  userId           String?  @map("user_id")
+  sessionId        String?  @map("session_id")
+  messageId        String?  @map("message_id")
+  workflow         String   @db.VarChar(48)
+  provider         String   @default("deepinfra") @db.VarChar(32)
+  model            String   @db.VarChar(96)
+  ticker           String?  @db.VarChar(16)
+  promptTokens     Int      @default(0) @map("prompt_tokens")
+  cachedTokens     Int      @default(0) @map("cached_tokens")
+  completionTokens Int      @default(0) @map("completion_tokens")
+  reasoningTokens  Int      @default(0) @map("reasoning_tokens")
+  ocrPages         Int      @default(0) @map("ocr_pages")
+  latencyMs        Int      @default(0) @map("latency_ms")
+  estimatedCostUsd Decimal  @default(0) @map("estimated_cost_usd") @db.Decimal(12, 6)
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  user             User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt(sort: Desc)], map: "idx_ai_usage_created_desc")
+  @@index([userId, createdAt(sort: Desc)], map: "idx_ai_usage_user_created")
+  @@index([model, createdAt(sort: Desc)], map: "idx_ai_usage_model_created")
+  @@map("ai_usage_ledger")
+}
+
+model AnalyticsDailyRollup {
+  dayIct     String   @map("day_ict") @db.VarChar(10)
+  metricType String   @map("metric_type") @db.VarChar(32)
+  metricKey  String   @map("metric_key") @db.VarChar(120)
+  hitCount   Int      @default(0) @map("hit_count")
+  updatedAt  DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@id([dayIct, metricType, metricKey])
+  @@index([metricType, dayIct(sort: Desc)], map: "idx_analytics_rollup_type_day")
+  @@map("analytics_daily_rollups")
+}
+
+model UserActivityEvent {
+  id        BigInt   @id @default(autoincrement())
+  userId    String   @map("user_id")
+  eventType String   @map("event_type") @db.VarChar(32)
+  route     String?  @db.VarChar(120)
+  ticker    String?  @db.VarChar(16)
+  label     String   @db.VarChar(160)
+  country   String?  @db.VarChar(8)
+  device    String?  @db.VarChar(24)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt(sort: Desc)], map: "idx_user_activity_user_created")
+  @@index([createdAt], map: "idx_user_activity_created_ttl")
+  @@map("user_activity_events")
 }

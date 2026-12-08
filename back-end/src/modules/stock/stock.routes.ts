@@ -29,11 +29,29 @@ async function handle(
 router.get('/:symbol/news', (req, res, next) => {
   const symbol = symbolParam(req);
   return handle(req, res, next, () =>
-    prisma.knowledge_documents.findMany({
-      where: { symbol },
-      orderBy: { published_date: 'desc' },
-      take: 20,
-    }),
+    cached(`stock:${symbol}:news:v2`, 60, () =>
+      prisma.knowledge_documents.findMany({
+        where: { symbol },
+        orderBy: { published_date: 'desc' },
+        take: 20,
+        select: {
+          id: true,
+          symbol: true,
+          title: true,
+          url: true,
+          source: true,
+          doc_type: true,
+          published_date: true,
+          created_at: true,
+          sentiment_score: true,
+          ai_summary: true,
+          event_type: true,
+          severity: true,
+          direction: true,
+          materiality: true,
+        },
+      }),
+    ),
   );
 });
 

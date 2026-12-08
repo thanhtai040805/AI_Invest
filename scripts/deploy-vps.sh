@@ -63,14 +63,16 @@ if ((${#pending_migrations[@]})); then
   fi
 
   mkdir -p "$backup_dir"
+  chmod 700 "$backup_dir"
   backup_tmp="$backup_dir/aiinvest-$release_sha.dump.partial"
   backup_file="$backup_dir/aiinvest-$release_sha.dump"
   trap 'rm -f "${backup_tmp:-}"' EXIT
   echo "Pending migrations: ${pending_migrations[*]}"
   echo "Creating a compressed PostgreSQL backup before migration"
-  compose exec -T postgres pg_dump -U postgres -d aiinvest -Fc -Z 3 >"$backup_tmp"
+  (umask 077 && compose exec -T postgres pg_dump -U postgres -d aiinvest -Fc -Z 3 >"$backup_tmp")
   [[ -s "$backup_tmp" ]]
   compose exec -T postgres pg_restore --list <"$backup_tmp" >/dev/null
+  chmod 600 "$backup_tmp"
   mv "$backup_tmp" "$backup_file"
   echo "Verified backup saved at $backup_file"
   trap - EXIT

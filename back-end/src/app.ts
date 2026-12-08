@@ -11,11 +11,12 @@ import compression from 'compression';
 import { config } from './config';
 import { errorHandler } from './middleware/errorHandler';
 import {
-  apiLimiter,
   aiLimiter,
+  aiReadLimiter,
   marketLimiter,
   screenerLimiter,
   portfolioLimiter,
+  adminApiLimiter,
 } from './middleware/rateLimiter';
 import { socketService } from './services/socket.service';
 import { redisService } from './services/redis.service';
@@ -35,6 +36,10 @@ import portfolioRoutes from './modules/portfolio/portfolio.routes';
 import aiRoutes from './modules/ai/ai.routes';
 import communityRoutes from './modules/community/community.routes';
 import workspaceRoutes from './modules/workspace/workspace.routes';
+import adminRoutes from './modules/admin/admin.routes';
+import { adminTelemetryCollector } from './modules/admin/adminTelemetry.collector';
+import { trafficRadarService } from './modules/admin/trafficRadar.service';
+import { ipBlockService } from './modules/admin/ipBlock.service';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -70,11 +75,25 @@ app.use(cors({
   origin: corsOrigins,
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
+  exposedHeaders: ['RateLimit', 'RateLimit-Policy', 'Retry-After'],
+  maxAge: 86400,
 }));
 
-app.use(compression());
+app.use(
+  compression({
+    filter: (req, res) => {
+      if (req.headers.accept === 'text/event-stream' || req.path.endsWith('/stream')) {
+        return false;
+      }
+      return compression.filter(req, res);
+    },
+  }),
+);
 app.use(express.json({ limit: '10mb' }));
 app.use(morgan(isProduction ? 'combined' : 'dev'));
+app.use(adminTelemetryCollector.middleware);
+app.use(trafficRadarService.middleware);
+app.use(ipBlockService.middleware);
 
 // ── Health Check ──────────────────────────────────────
 app.get('/api/health', (_req, res) => {
@@ -113,17 +132,17 @@ app.get('/api/health/detailed', async (_req, res) => {
   }
 });
 
-// ── API Routes (per-route rate limiting) ───────────────
-app.use('/api/v1', apiLimiter);
+// ── API Routes (dedicated per-tier GCRA rate limiting — no global override) ─
 app.use('/api/v1/auth', authRoutes);
 app.use('/api/v1/market', marketLimiter, marketRoutes);
 app.use('/api/v1/stock', marketLimiter, stockRoutes);
 app.use('/api/v1/stock', marketLimiter, stockAdminRoutes);
 app.use('/api/v1/screener', screenerLimiter, screenerRoutes);
 app.use('/api/v1/portfolio', portfolioLimiter, portfolioRoutes);
-app.use('/api/v1/ai', aiLimiter, aiRoutes);
+app.use('/api/v1/ai', aiReadLimiter, aiLimiter, aiRoutes);
 app.use('/api/v1/community', portfolioLimiter, communityRoutes);
 app.use('/api/v1/workspace', portfolioLimiter, workspaceRoutes);
+app.use('/api/v1/admin', adminApiLimiter, adminRoutes);
 
 // ── Error Handler ─────────────────────────────────────
 app.use(errorHandler);
@@ -150,6 +169,7 @@ async function bootstrap(): Promise<void> {
   }
 
   server.listen(config.port, () => {
+    trafficRadarService.startBackgroundWorkers();
     console.log(`
   ╔══════════════════════════════════════════════╗
   ║   AIInvest Backend v1.0                      ║
@@ -172,6 +192,7 @@ bootstrap().catch((err) => {
 async function shutdown(): Promise<void> {
   console.log('Shutting down...');
   shutdownScheduler();
+  await trafficRadarService.shutdown();
   await dnseRelayService.stop();
   socketService.shutdown();
   await redisService.disconnect();

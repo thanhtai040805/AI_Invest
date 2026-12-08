@@ -7,16 +7,15 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test:market": "node --experimental-strip-types --test tests/sectorWeights.test.cjs tests/ohlcvScale.test.cjs"
+    "test:market": "node --experimental-strip-types --test tests/sectorWeights.test.cjs tests/ohlcvScale.test.cjs tests/sectorStrengthAndSession.test.cjs tests/scrollLock.test.cjs tests/tradeTerminal.test.cjs tests/portfolioAnalytics.test.cjs tests/warRoomAnalytics.test.cjs tests/researchAnalytics.test.cjs tests/clientCache.test.cjs"
   },
   "dependencies": {
     "axios": "^1.16.0",
+    "cobe": "^2.0.1",
     "lucide-react": "^1.74.0",
     "next": "^16.4.6",
     "react": "19.2.4",
     "react-dom": "19.2.4",
-    "react-is": "19.2.4",
-    "recharts": "3.10.1",
     "socket.io-client": "^4.8.3"
   },
   "devDependencies": {
@@ -30,6 +29,7 @@
     "typescript": "^5"
   },
   "overrides": {
-    "seroval": "1.6.8"
+    "seroval": "1.6.8",
+    "ws": "^8.23.1"
   }
 }

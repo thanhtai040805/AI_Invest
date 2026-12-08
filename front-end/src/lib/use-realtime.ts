@@ -1,16 +1,23 @@
 "use client"
 
-import { useState, useEffect, useRef } from "react"
-import { getSocket, retainMarket, retainMarketOrderbooks, retainStock } from "./socket"
+import { useState, useEffect, useMemo, useRef } from "react"
+import {
+  getSocket,
+  retainMarket,
+  retainMarketHeatmap,
+  retainMarketOrderbooks,
+  retainMarketSnapshot,
+  retainStock,
+} from "./socket"
 import type { Stock } from "@/types"
 import type { ApiMarketIndex, ApiMarketStock } from "@/types"
 
 interface PriceTick { price?: number; close?: number; ref?: number | null; prevClose?: number | null; ceiling?: number; floor?: number; change_pct?: number | null; changePercent?: number | null; volume?: number; matchVolume?: number; isSnapshot?: boolean }
 interface OrderBookTick { bids?: RealtimeOrderBookLevel[]; asks?: RealtimeOrderBookLevel[]; receivedAt?: number; source?: string; stale?: boolean; isSnapshot?: boolean }
 interface TradeTick { time?: string; price?: number; volume?: number; matchVolume?: number; side?: "BUY" | "SELL"; isSnapshot?: boolean }
-interface MarketIndicesTick { indices?: ApiMarketIndex[]; isSnapshot?: boolean }
+interface MarketIndicesTick { indices?: ApiMarketIndex[]; lastUpdate?: string; timestamp?: string; isSnapshot?: boolean }
 interface MarketSnapshotTick { stocks?: ApiMarketStock[]; total?: number; liveSymbols?: number; isSnapshot?: boolean }
-interface MarketHeatmapTick { sectors?: Array<Record<string, unknown>>; isSnapshot?: boolean }
+interface MarketHeatmapTick { sectors?: Array<Record<string, unknown>>; lastUpdate?: string; asOf?: string; isSnapshot?: boolean }
 interface MarketBreadthTick { advancers?: number; decliners?: number; unchanged?: number; available?: number; unknown?: number; total?: number; coverage?: number; isSnapshot?: boolean }
 interface MarketLiquidityTick { totalValueBillion?: number | null; lastUpdate?: string; source?: string; approximate?: boolean; stale?: boolean; isSnapshot?: boolean }
 interface MarketOrderBookTick extends RealtimeOrderBook {
@@ -50,7 +57,12 @@ export interface RealtimeTrade {
   side?: "BUY" | "SELL"
 }
 
-export function useRealtimeStock(symbol: string, initialStock?: Stock) {
+export function useRealtimeStock(
+  symbol: string,
+  initialStock?: Stock,
+  options?: { includeTrades?: boolean },
+) {
+  const wantTrades = Boolean(options?.includeTrades)
   const activeSym = symbol.trim().toUpperCase()
   const [stock, setStock] = useState<Stock | undefined>(initialStock)
   const [orderbook, setOrderbook] = useState<RealtimeStockOrderBook | null>(null)
@@ -146,79 +158,134 @@ export function useRealtimeStock(symbol: string, initialStock?: Stock) {
       }))
     }
 
-    function onPrice(data: PriceTick) {
-      if (!data) return
-      if (!data.isSnapshot) {
-        hasRealtimePriceRef.current = true
-        const now = new Date()
-        lastRealtimeMessageAt.current = now.getTime()
-        setLiveState({ symbol: sym, isLive: true, lastTickAt: now })
-      }
+    let pendingPrice: PriceTick | null = null
+    let pendingBook: OrderBookTick | null = null
+    let stockFrameId: number | null = null
 
-      setStock((prev) => {
-        if (!prev || prev.symbol.trim().toUpperCase() !== sym) return prev
-        const newPrice = Number(data.price ?? data.close ?? prev.price)
-        const oldPrice = Number(prev.price)
+    const flushStockFrame = () => {
+      stockFrameId = null
+      const nextPrice = pendingPrice
+      const nextBook = pendingBook
+      pendingPrice = null
+      pendingBook = null
 
-        if (oldPrice && newPrice !== oldPrice) {
-          if (flashTimeoutRef.current) clearTimeout(flashTimeoutRef.current)
-          setFlashState((prevFlash) => ({
-            symbol: sym,
-            dir: newPrice > oldPrice ? "gain" : "loss",
-            seq: prevFlash.seq + 1,
-          }))
-          flashTimeoutRef.current = setTimeout(
-            () => setFlashState((cur) => (cur.symbol === sym ? { ...cur, dir: null } : cur)),
-            520,
+      if (nextPrice) {
+        if (!nextPrice.isSnapshot) {
+          hasRealtimePriceRef.current = true
+          const now = new Date()
+          lastRealtimeMessageAt.current = now.getTime()
+          setLiveState((prev) =>
+            prev.symbol === sym && prev.isLive ? prev : { symbol: sym, isLive: true, lastTickAt: now },
           )
         }
 
-        const rawRef = data.ref !== undefined ? data.ref : data.prevClose
-        const ref = rawRef === undefined ? prev.ref : rawRef === null ? null : Number(rawRef)
-        const hasChange = data.change_pct !== undefined || data.changePercent !== undefined
-        const rawChange = data.change_pct !== undefined ? data.change_pct : data.changePercent
-        const changePct = !hasChange
-          ? prev.changePct
-          : rawChange == null
-            ? null
-            : Number.isFinite(Number(rawChange))
-              ? Number(Number(rawChange).toFixed(2))
-              : null
+        setStock((prev) => {
+          if (!prev || prev.symbol.trim().toUpperCase() !== sym) return prev
+          const newPrice = Number(nextPrice.price ?? nextPrice.close ?? prev.price)
+          const oldPrice = Number(prev.price)
 
-        return {
-          ...prev,
-          price: newPrice || prev.price,
-          ref,
-          ceiling: Number(data.ceiling || prev.ceiling),
-          floor: Number(data.floor || prev.floor),
-          changePct,
-          volume: data.volume ? String(data.volume) : prev.volume,
+          if (oldPrice && newPrice !== oldPrice) {
+            if (flashTimeoutRef.current) clearTimeout(flashTimeoutRef.current)
+            setFlashState((prevFlash) => ({
+              symbol: sym,
+              dir: newPrice > oldPrice ? "gain" : "loss",
+              seq: prevFlash.seq + 1,
+            }))
+            flashTimeoutRef.current = setTimeout(
+              () => setFlashState((cur) => (cur.symbol === sym ? { ...cur, dir: null } : cur)),
+              520,
+            )
+          }
+
+          const rawRef = nextPrice.ref !== undefined ? nextPrice.ref : nextPrice.prevClose
+          const ref = rawRef === undefined ? prev.ref : rawRef === null ? null : Number(rawRef)
+          const hasChange = nextPrice.change_pct !== undefined || nextPrice.changePercent !== undefined
+          const rawChange = nextPrice.change_pct !== undefined ? nextPrice.change_pct : nextPrice.changePercent
+          const changePct = !hasChange
+            ? prev.changePct
+            : rawChange == null
+              ? null
+              : Number.isFinite(Number(rawChange))
+                ? Number(Number(rawChange).toFixed(2))
+                : null
+
+          const nextVol = nextPrice.volume ? String(nextPrice.volume) : prev.volume
+          const nextCeil = Number(nextPrice.ceiling || prev.ceiling)
+          const nextFloor = Number(nextPrice.floor || prev.floor)
+          const resolvedPrice = newPrice || prev.price
+          if (
+            prev.price === resolvedPrice &&
+            prev.ref === ref &&
+            prev.ceiling === nextCeil &&
+            prev.floor === nextFloor &&
+            prev.changePct === changePct &&
+            prev.volume === nextVol
+          ) {
+            return prev
+          }
+
+          return {
+            ...prev,
+            price: resolvedPrice,
+            ref,
+            ceiling: nextCeil,
+            floor: nextFloor,
+            changePct,
+            volume: nextVol,
+          }
+        })
+      }
+
+      if (nextBook) {
+        let receivedAt = Number(nextBook.receivedAt ?? 0)
+        if (receivedAt > 0 && receivedAt < 1_000_000_000_000) receivedAt *= 1000
+        const age = Date.now() - receivedAt
+        if (
+          nextBook.source === "dnse-ws" &&
+          Number.isFinite(receivedAt) &&
+          Array.isArray(nextBook.bids) &&
+          Array.isArray(nextBook.asks)
+        ) {
+          const stale = nextBook.stale === true || !receivedAt || age < -5_000 || age >= 15_000
+          if (!nextBook.isSnapshot && !stale) {
+            lastRealtimeMessageAt.current = Date.now()
+            setLiveState((prev) =>
+              prev.symbol === sym && prev.isLive
+                ? prev
+                : {
+                    symbol: sym,
+                    isLive: true,
+                    lastTickAt: prev.symbol === sym ? prev.lastTickAt : new Date(),
+                  },
+            )
+          }
+          setOrderbook({
+            symbol: sym,
+            bids: nextBook.bids,
+            asks: nextBook.asks,
+            receivedAt,
+            stale,
+          })
         }
-      })
+      }
+    }
+
+    function scheduleStockFlush() {
+      if (stockFrameId === null) {
+        stockFrameId = window.requestAnimationFrame(flushStockFrame)
+      }
+    }
+
+    function onPrice(data: PriceTick) {
+      if (!data) return
+      pendingPrice = data
+      scheduleStockFlush()
     }
 
     function onOrderBook(data: OrderBookTick) {
       if (!data) return
-      let receivedAt = Number(data.receivedAt ?? 0)
-      if (receivedAt > 0 && receivedAt < 1_000_000_000_000) receivedAt *= 1000
-      const age = Date.now() - receivedAt
-      if (data.source !== "dnse-ws" || !Number.isFinite(receivedAt) || !Array.isArray(data.bids) || !Array.isArray(data.asks)) return
-      const stale = data.stale === true || !receivedAt || age < -5_000 || age >= 15_000
-      if (!data.isSnapshot && !stale) {
-        lastRealtimeMessageAt.current = Date.now()
-        setLiveState((prev) => ({
-          symbol: sym,
-          isLive: true,
-          lastTickAt: prev.symbol === sym ? prev.lastTickAt : new Date(),
-        }))
-      }
-      setOrderbook({
-        symbol: sym,
-        bids: data.bids,
-        asks: data.asks,
-        receivedAt,
-        stale,
-      })
+      pendingBook = data
+      scheduleStockFlush()
     }
 
     function onTrade(data: TradeTick) {
@@ -254,14 +321,20 @@ export function useRealtimeStock(symbol: string, initialStock?: Stock) {
     socket.on("disconnect", onDisconnect)
     socket.on(`stock:price:${sym}`, onPrice)
     socket.on(`stock:orderbook:${sym}`, onOrderBook)
-    socket.on(`stock:trades:${sym}`, onTrade)
+    if (wantTrades) {
+      socket.on(`stock:trades:${sym}`, onTrade)
+    }
     const freshnessTimer = window.setInterval(() => {
       if (lastRealtimeMessageAt.current && Date.now() - lastRealtimeMessageAt.current > 30_000) {
-        setLiveState((prev) => ({
-          symbol: sym,
-          isLive: false,
-          lastTickAt: prev.symbol === sym ? prev.lastTickAt : null,
-        }))
+        setLiveState((prev) =>
+          prev.symbol === sym && !prev.isLive
+            ? prev
+            : {
+                symbol: sym,
+                isLive: false,
+                lastTickAt: prev.symbol === sym ? prev.lastTickAt : null,
+              },
+        )
       }
       setOrderbook((current) => {
         if (!current) return current
@@ -272,16 +345,19 @@ export function useRealtimeStock(symbol: string, initialStock?: Stock) {
     }, 1_000)
 
     return () => {
+      if (stockFrameId !== null) window.cancelAnimationFrame(stockFrameId)
       window.clearInterval(freshnessTimer)
       releaseStock()
       socket.off("connect", onConnect)
       socket.off("disconnect", onDisconnect)
       socket.off(`stock:price:${sym}`, onPrice)
       socket.off(`stock:orderbook:${sym}`, onOrderBook)
-      socket.off(`stock:trades:${sym}`, onTrade)
+      if (wantTrades) {
+        socket.off(`stock:trades:${sym}`, onTrade)
+      }
       if (flashTimeoutRef.current) clearTimeout(flashTimeoutRef.current)
     }
-  }, [activeSym])
+  }, [activeSym, wantTrades])
 
   const matchedStock =
     stock?.symbol?.trim().toUpperCase() === activeSym
@@ -314,6 +390,7 @@ export function useRealtimeMarket(
     vn30Pct?: number | null
     vn100Val?: string
     vn100Pct?: number | null
+    lastUpdate?: string | null
   },
   options?: {
     tape?: boolean
@@ -428,21 +505,46 @@ export function useRealtimeMarket(
       const parsedVniDiff =
         rawVniDiff != null && Number.isFinite(Number(rawVniDiff)) ? Number(rawVniDiff) : undefined
 
-      setIndices((prev) => ({
-        vnIndexVal: vnIndexItem && vnIndexItem.value != null && Number.isFinite(Number(vnIndexItem.value)) && Number(vnIndexItem.value) > 0
-          ? Number(vnIndexItem.value).toLocaleString("vi-VN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-          : prev?.vnIndexVal ?? "—",
-        vnIndexPct: vnIndexItem ? indexChange(vnIndexItem) : prev?.vnIndexPct ?? null,
-        vnIndexChange: parsedVniDiff !== undefined ? parsedVniDiff : prev?.vnIndexChange ?? null,
-        vn30Val: vn30Item && vn30Item.value != null && Number.isFinite(Number(vn30Item.value)) && Number(vn30Item.value) > 0
-          ? Number(vn30Item.value).toLocaleString("vi-VN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-          : prev?.vn30Val,
-        vn30Pct: vn30Item ? indexChange(vn30Item) : prev?.vn30Pct ?? null,
-        vn100Val: vn100Item && vn100Item.value != null && Number.isFinite(Number(vn100Item.value)) && Number(vn100Item.value) > 0
-          ? Number(vn100Item.value).toLocaleString("vi-VN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-          : prev?.vn100Val ?? "—",
-        vn100Pct: vn100Item ? indexChange(vn100Item) : prev?.vn100Pct ?? null,
-      }))
+      setIndices((prev) => {
+        const nextVnIndexVal =
+          vnIndexItem && vnIndexItem.value != null && Number.isFinite(Number(vnIndexItem.value)) && Number(vnIndexItem.value) > 0
+            ? Number(vnIndexItem.value).toLocaleString("vi-VN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+            : prev?.vnIndexVal ?? "—"
+        const nextVnIndexPct = vnIndexItem ? indexChange(vnIndexItem) : prev?.vnIndexPct ?? null
+        const nextVnIndexChange = parsedVniDiff !== undefined ? parsedVniDiff : prev?.vnIndexChange ?? null
+        const nextVn30Val =
+          vn30Item && vn30Item.value != null && Number.isFinite(Number(vn30Item.value)) && Number(vn30Item.value) > 0
+            ? Number(vn30Item.value).toLocaleString("vi-VN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+            : prev?.vn30Val
+        const nextVn30Pct = vn30Item ? indexChange(vn30Item) : prev?.vn30Pct ?? null
+        const nextVn100Val =
+          vn100Item && vn100Item.value != null && Number.isFinite(Number(vn100Item.value)) && Number(vn100Item.value) > 0
+            ? Number(vn100Item.value).toLocaleString("vi-VN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+            : prev?.vn100Val ?? "—"
+        const nextVn100Pct = vn100Item ? indexChange(vn100Item) : prev?.vn100Pct ?? null
+        if (
+          prev &&
+          prev.vnIndexVal === nextVnIndexVal &&
+          prev.vnIndexPct === nextVnIndexPct &&
+          prev.vnIndexChange === nextVnIndexChange &&
+          prev.vn30Val === nextVn30Val &&
+          prev.vn30Pct === nextVn30Pct &&
+          prev.vn100Val === nextVn100Val &&
+          prev.vn100Pct === nextVn100Pct
+        ) {
+          return prev
+        }
+        return {
+          vnIndexVal: nextVnIndexVal,
+          vnIndexPct: nextVnIndexPct,
+          vnIndexChange: nextVnIndexChange,
+          vn30Val: nextVn30Val,
+          vn30Pct: nextVn30Pct,
+          vn100Val: nextVn100Val,
+          vn100Pct: nextVn100Pct,
+          lastUpdate: data.lastUpdate ?? data.timestamp ?? prev?.lastUpdate ?? null,
+        }
+      })
     }
 
     function onSnapshot(data: MarketSnapshotTick) {
@@ -500,7 +602,10 @@ export function useRealtimeMarket(
           }, 1_000)
         : null
 
-    const releaseMarket = retainMarket()
+    const releases: Array<() => void> = []
+    if (wantTape) releases.push(retainMarket())
+    if (wantSnapshot) releases.push(retainMarketSnapshot())
+    if (wantHeatmap) releases.push(retainMarketHeatmap())
     socket.on("connect", onConnect)
     socket.on("disconnect", onDisconnect)
     if (wantTape) {
@@ -512,12 +617,12 @@ export function useRealtimeMarket(
     if (wantHeatmap) socket.on("market:heatmap", onHeatmap)
     if (socket.connected) {
       onConnect()
-    } else {
+    } else if (releases.length > 0) {
       socket.connect()
     }
 
     return () => {
-      releaseMarket()
+      for (const release of releases) release()
       socket.off("connect", onConnect)
       socket.off("disconnect", onDisconnect)
       if (wantTape) {
@@ -544,42 +649,36 @@ export function useRealtimeMarket(
 export function useRealtimeMarketOrderBooks(
   initial: Record<string, MarketOrderBookTick> = {},
 ): Record<string, RealtimeMarketOrderBook> {
-  const [orderbooks, setOrderbooks] = useState<Record<string, RealtimeMarketOrderBook>>({})
+  const [liveBooks, setLiveBooks] = useState<Record<string, RealtimeMarketOrderBook>>({})
+  const [evalNow, setEvalNow] = useState(0)
   const pendingOrderBooks = useRef(new Map<string, RealtimeMarketOrderBook>())
   const updateFrame = useRef<number | null>(null)
+  const initialRef = useRef(initial)
+  const liveBooksRef = useRef(liveBooks)
+  const staleMaskRef = useRef("")
 
   useEffect(() => {
-    setOrderbooks((current) => {
-      const next: Record<string, RealtimeMarketOrderBook> = {}
-      for (const [symbol, book] of Object.entries(initial)) {
-        let receivedAt = Number(book.receivedAt ?? 0)
-        if (receivedAt > 0 && receivedAt < 1_000_000_000_000) receivedAt *= 1000
-        if (!receivedAt) receivedAt = Date.parse(String(book.lastUpdate ?? "")) || 0
-        const age = Date.now() - receivedAt
-        if (book.source !== "dnse-ws" || !Array.isArray(book.bids) || !Array.isArray(book.asks)) continue
-        next[symbol] = {
-          ...book,
-          receivedAt,
-          stale: book.stale === true || !receivedAt || !Number.isFinite(receivedAt) || age < -5_000 || age >= 15_000,
-        }
-      }
-      for (const [symbol, book] of Object.entries(current)) {
-        if (book.receivedAt >= (next[symbol]?.receivedAt ?? 0)) next[symbol] = book
-      }
-      return next
-    })
+    initialRef.current = initial
   }, [initial])
 
   useEffect(() => {
+    liveBooksRef.current = liveBooks
+  }, [liveBooks])
+
+  useEffect(() => {
     const socket = getSocket()
+    const pendingMap = pendingOrderBooks.current
+    const initTimer = window.setTimeout(() => setEvalNow(Date.now()), 0)
+
     function onOrderBook(data: MarketOrderBookTick) {
       const symbol = String(data?.symbol ?? "").trim().toUpperCase()
       if (!symbol || data.source !== "dnse-ws" || !Array.isArray(data.bids) || !Array.isArray(data.asks)) return
       let receivedAt = Number(data.receivedAt ?? 0)
       if (receivedAt > 0 && receivedAt < 1_000_000_000_000) receivedAt *= 1000
       if (!receivedAt || !Number.isFinite(receivedAt)) receivedAt = Date.parse(String(data.lastUpdate ?? "")) || 0
-      const age = Date.now() - receivedAt
-      pendingOrderBooks.current.set(symbol, {
+      const nowMs = Date.now()
+      const age = nowMs - receivedAt
+      pendingMap.set(symbol, {
         bids: data.bids,
         asks: data.asks,
         receivedAt,
@@ -590,37 +689,81 @@ export function useRealtimeMarketOrderBooks(
       updateFrame.current = window.requestAnimationFrame(() => {
         updateFrame.current = null
         const updates: Record<string, RealtimeMarketOrderBook> = {}
-        for (const [updatedSymbol, book] of pendingOrderBooks.current) updates[updatedSymbol] = book
-        pendingOrderBooks.current.clear()
-        setOrderbooks((current) => ({ ...current, ...updates }))
+        for (const [updatedSymbol, book] of pendingMap) updates[updatedSymbol] = book
+        pendingMap.clear()
+        setLiveBooks((current) => ({ ...current, ...updates }))
+        setEvalNow(Date.now())
       })
     }
+
     socket.on("market:orderbook", onOrderBook)
     const release = retainMarketOrderbooks()
     const freshnessTimer = window.setInterval(() => {
-      setOrderbooks((current) => {
-        let changed = false
-        const next = { ...current }
-        for (const [symbol, book] of Object.entries(current)) {
-          const age = Date.now() - book.receivedAt
-          const stale = !book.receivedAt || age < -5_000 || age >= 15_000
-          if (stale !== book.stale) {
-            next[symbol] = { ...book, stale }
-            changed = true
-          }
-        }
-        return changed ? next : current
-      })
+      const nowMs = Date.now()
+      const symbols = new Set([
+        ...Object.keys(initialRef.current),
+        ...Object.keys(liveBooksRef.current),
+      ])
+      if (symbols.size === 0) return
+      const maskParts: string[] = []
+      for (const symbol of symbols) {
+        const live = liveBooksRef.current[symbol]
+        const init = initialRef.current[symbol]
+        let receivedAt = live?.receivedAt ?? Number(init?.receivedAt ?? 0)
+        if (receivedAt > 0 && receivedAt < 1_000_000_000_000) receivedAt *= 1000
+        if (!receivedAt && init?.lastUpdate) receivedAt = Date.parse(String(init.lastUpdate)) || 0
+        const age = nowMs - receivedAt
+        const stale = !receivedAt || age < -5_000 || age >= 15_000
+        maskParts.push(`${symbol}:${stale ? 1 : 0}`)
+      }
+      const nextMask = maskParts.join("|")
+      if (nextMask !== staleMaskRef.current) {
+        staleMaskRef.current = nextMask
+        setEvalNow(nowMs)
+      }
     }, 1_000)
+
     return () => {
+      window.clearTimeout(initTimer)
       release()
       socket.off("market:orderbook", onOrderBook)
       window.clearInterval(freshnessTimer)
       if (updateFrame.current !== null) window.cancelAnimationFrame(updateFrame.current)
       updateFrame.current = null
-      pendingOrderBooks.current.clear()
+      pendingMap.clear()
     }
   }, [])
 
-  return orderbooks
+  return useMemo(() => {
+    const next: Record<string, RealtimeMarketOrderBook> = {}
+    for (const [symbol, book] of Object.entries(initial)) {
+      let receivedAt = Number(book.receivedAt ?? 0)
+      if (receivedAt > 0 && receivedAt < 1_000_000_000_000) receivedAt *= 1000
+      if (!receivedAt) receivedAt = Date.parse(String(book.lastUpdate ?? "")) || 0
+      if (book.source !== "dnse-ws" || !Array.isArray(book.bids) || !Array.isArray(book.asks)) continue
+      const age = evalNow > 0 ? evalNow - receivedAt : 0
+      next[symbol] = {
+        ...book,
+        receivedAt,
+        stale:
+          book.stale === true ||
+          !receivedAt ||
+          !Number.isFinite(receivedAt) ||
+          (evalNow > 0 && (age < -5_000 || age >= 15_000)),
+      }
+    }
+    for (const [symbol, book] of Object.entries(liveBooks)) {
+      if (book.receivedAt >= (next[symbol]?.receivedAt ?? 0)) {
+        const age = evalNow > 0 ? evalNow - book.receivedAt : 0
+        next[symbol] = {
+          ...book,
+          stale:
+            book.stale === true ||
+            !book.receivedAt ||
+            (evalNow > 0 && (age < -5_000 || age >= 15_000)),
+        }
+      }
+    }
+    return next
+  }, [initial, liveBooks, evalNow])
 }

@@ -380,8 +380,9 @@ class MarketDataService:
         }
         resolution = RESOLUTION_MAP.get(interval, "1")
         
-        # For intraday resolutions (not daily/weekly): try REST API directly first
-        if resolution not in ("1D", "1W"):
+        # For intraday resolutions other than 1-minute (e.g. 5m, 15m, 30m, 1H): try REST API first.
+        # 1-minute ("1") is served directly from local Redis sorted-set + WS hub first (<2ms) unless an explicit historical start bound is requested.
+        if resolution not in ("1", "1D", "1W") or (resolution == "1" and start):
             rest_data = await self._fetch_rest_ohlcv(sym, interval, start, end, logger)
             if rest_data and rest_data.get("data"):
                 return rest_data
@@ -458,10 +459,13 @@ class MarketDataService:
                     historical_data = rest_data.get("data", [])
                     logger.info(f"OHLCV {sym} {interval}: got {len(historical_data)} candles from REST fallback")
 
-            # 2c. Get today's candle from Redis 1-min aggregation (overrides PostgreSQL today)
+            # 2c. Get today's candle from Redis 1-min aggregation (scoped strictly to today >= 00:00 ICT)
             try:
                 min_key = f"ohlc_closed:{sym}:1"
-                min_hist = await asyncio.to_thread(get_sorted_set_range, min_key)
+                today_start_ts = datetime.now(TZ_VN).replace(
+                    hour=0, minute=0, second=0, microsecond=0
+                ).timestamp()
+                min_hist = await asyncio.to_thread(get_sorted_set_range, min_key, today_start_ts)
                 if min_hist:
                     live = self._hub.get_ohlc_live(sym)
                     if live and live.get("resolution") == "1":

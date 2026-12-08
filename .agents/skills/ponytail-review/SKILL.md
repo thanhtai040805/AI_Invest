@@ -2,9 +2,10 @@
 name: ponytail-review
 description: >
   Audits git diffs, PRs, or existing files for over-engineering, unnecessary boilerplate,
-  code bloat, premature abstractions, and violation of the Ponytail 7-step ladder.
+  code bloat, premature abstractions, and violations of the Ponytail simplicity ladder.
   Pinpoints exact lines to delete or collapse to minimal senior-grade code.
 license: MIT
+disable-model-invocation: true
 ---
 
 # Ponytail Review — Over-Engineering & Bloat Auditor

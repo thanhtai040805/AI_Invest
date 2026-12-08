@@ -269,6 +269,10 @@ function enrichOrderRecord(
   };
 }
 
+export function isStrictT2Enabled(): boolean {
+  return process.env.STRICT_T2_SETTLEMENT !== 'false';
+}
+
 export function computeT2CutoffDate(now = new Date()): Date {
   const VN_OFFSET_MS = 7 * 3_600_000;
   const vnNow = new Date(now.getTime() + VN_OFFSET_MS);
@@ -288,6 +292,45 @@ export function computeT2CutoffDate(now = new Date()): Date {
     cursor.setUTCDate(cursor.getUTCDate() + 1);
   }
   return new Date(cursor.getTime() - VN_OFFSET_MS);
+}
+
+async function computeUnsettledBuySharesForSymbol(
+  tx: {
+    order: { findMany: typeof prisma.order.findMany };
+    $queryRawUnsafe: typeof prisma.$queryRawUnsafe;
+  },
+  userId: string,
+  symbol: string,
+  ctxMap: Map<string, OrderDecisionContext>,
+  now = new Date(),
+): Promise<number> {
+  if (!isStrictT2Enabled()) return 0;
+  const targetSym = symbol.toUpperCase();
+  const t2Cutoff = computeT2CutoffDate(now);
+  const [recentBuys, execMap] = await Promise.all([
+    tx.order.findMany({
+      where: { userId, symbol: targetSym, side: 'BUY' },
+      orderBy: { createdAt: 'desc' },
+      take: 200,
+    }),
+    fetchExecutionTimesByUser(tx, userId),
+  ]);
+  let unsettled = 0;
+  for (const ord of recentBuys as Array<Record<string, any>>) {
+    if (String(ord.symbol ?? '').toUpperCase() !== targetSym) continue;
+    if (String(ord.side ?? '').toUpperCase() !== 'BUY') continue;
+    const enriched = enrichOrderRecord(
+      ord,
+      ctxMap.get(String(ord.id)),
+      execMap.get(String(ord.id)),
+    );
+    if (enriched.filledQuantity <= 0) continue;
+    const effectiveTs = new Date(enriched.executedAt ?? enriched.createdAt);
+    if (!Number.isNaN(effectiveTs.getTime()) && effectiveTs >= t2Cutoff) {
+      unsettled += enriched.filledQuantity;
+    }
+  }
+  return unsettled;
 }
 
 export async function ensureRestingOrdersHydrated(): Promise<void> {
@@ -526,13 +569,37 @@ export async function getUserCash(userId: string): Promise<number> {
   return Number(user.cashBalance);
 }
 
+const VN_TODAY_FORMATTER = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' });
+
+async function resolveSnapshotQuotes(
+  symbols: string[],
+): Promise<Array<readonly [string, Record<string, any> | null]>> {
+  if (symbols.length === 0) return [];
+  const redisQuotes = redisService.isConnected()
+    ? await redisService
+        .getCacheMany<Record<string, any>>(symbols.map((sym) => `stock:${sym.toUpperCase()}:quote`))
+        .catch(() => [])
+    : [];
+  const now = Date.now();
+  return Promise.all(
+    symbols.map(async (symbol, idx) => {
+      const fromRedis = redisQuotes[idx] ?? null;
+      if (quoteMark(fromRedis, now, true) !== null) {
+        return [symbol, fromRedis] as const;
+      }
+      const fromEngine = await aiEngineService.getQuote(symbol).catch(() => null);
+      return [symbol, fromEngine ?? fromRedis] as const;
+    }),
+  );
+}
+
 export async function getSnapshot(userId: string) {
   await ensureRestingOrdersHydrated();
-  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date());
+  const today = VN_TODAY_FORMATTER.format(new Date());
   const state = await prisma.$transaction(async tx => {
     const user = await tx.user.findUnique({ where: { id: userId }, select: { cashBalance: true } });
     if (!user) throw new PortfolioError('Portfolio account not found');
-    const [positions, receipts, history, orders, ctxMap] = await Promise.all([
+    const [positions, receipts, history, orders] = await Promise.all([
       tx.position.findMany({ where: { userId, quantity: { gt: 0 } }, include: { stock: true } }),
       tx.$queryRawUnsafe<Array<ExecutionReceipt & { order_id?: string; executed_at?: Date | string | null }>>(
         `SELECT o.id AS order_id, o.symbol, o.side, e.shares,
@@ -550,8 +617,12 @@ export async function getSnapshot(userId: string) {
         take: 2000,
         include: { stock: { select: { name: true, sector: true, exchange: true } } },
       }),
-      fetchDecisionContextsByUser(tx, userId),
     ]);
+    const hasInlineContext =
+      orders.length === 0 || 'decisionContext' in orders[0] || 'decision_context' in orders[0];
+    const ctxMap = hasInlineContext
+      ? new Map<string, OrderDecisionContext>()
+      : await fetchDecisionContextsByUser(tx, userId);
     return { cash: Number(user.cashBalance), positions, receipts, history, orders, ctxMap };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
 
@@ -603,13 +674,13 @@ export async function getSnapshot(userId: string) {
         SELECT date, close_unadj FROM market_data_daily WHERE ticker=p.symbol AND date <= $2::date
           AND close_unadj > 0 ORDER BY date DESC LIMIT 1
       ) md ON TRUE`, symbols, today),
-    Promise.all(symbols.map(async symbol => [symbol, await aiEngineService.getQuote(symbol).catch(() => null)] as const)),
+    resolveSnapshotQuotes(symbols),
     state.history.length ? prisma.$queryRawUnsafe<NavPoint[]>(`SELECT to_char(date,'YYYY-MM-DD') AS date,
       close_unadj::float AS value FROM market_data_daily WHERE ticker='VNINDEX' AND date BETWEEN $1::date AND $2::date
       AND close_unadj>0 ORDER BY date`, state.history[0].date, state.history.at(-1)!.date) : Promise.resolve([]),
   ]);
   const quoteBySymbol = new Map(quotes);
-  const strictT2 = process.env.STRICT_T2_SETTLEMENT === 'true';
+  const strictT2 = isStrictT2Enabled();
 
   const positions: PositionView[] = state.positions.map(pos => {
     const close = daily.find(p => p.ticker === pos.symbol);
@@ -900,8 +971,22 @@ export async function placeOrder(
           });
         }
       } else {
-        const availableShares = (existing?.quantity ?? 0) - existingLockedShares;
+        const unsettledT2Shares = existing
+          ? Math.min(
+              existing.quantity,
+              await computeUnsettledBuySharesForSymbol(tx, userId, symbol, openCtxMap),
+            )
+          : 0;
+        const availableShares = Math.max(
+          0,
+          (existing?.quantity ?? 0) - existingLockedShares - unsettledT2Shares,
+        );
         if (!existing || availableShares < input.quantity) {
+          if (existing && existing.quantity - existingLockedShares >= input.quantity && unsettledT2Shares > 0) {
+            throw new PortfolioError(
+              `Cổ phiếu ${symbol} đang chờ về tài khoản theo chu kỳ VSDC T+2 (${availableShares.toLocaleString('vi-VN')} CP khả dụng · ${unsettledT2Shares.toLocaleString('vi-VN')} CP chờ về T+2).`,
+            );
+          }
           throw new PortfolioError('Insufficient shares to sell');
         }
         if (filledQty > 0) {
@@ -1104,9 +1189,23 @@ export async function amendOrder(
         for (const o of otherOpenOrders) {
           if (o.side !== 'SELL' || o.symbol.toUpperCase() !== symbol) continue;
           const oCtx = openCtxMap.get(o.id) ?? {};
-          otherLockedShares += Number(oCtx.lockedShares ?? 0);
+          const oRem = Math.max(0, Number(oCtx.remainingQuantity ?? o.quantity - Number(oCtx.filledQuantity ?? 0)));
+          otherLockedShares +=
+            oCtx.lockedShares != null && Number(oCtx.lockedShares) > 0 ? Number(oCtx.lockedShares) : oRem;
         }
-        if (!pos || pos.quantity - otherLockedShares < newRemaining) {
+        const unsettledT2Shares = pos
+          ? Math.min(
+              pos.quantity,
+              await computeUnsettledBuySharesForSymbol(tx, userId, symbol, openCtxMap),
+            )
+          : 0;
+        const sellableAfterLocks = (pos?.quantity ?? 0) - otherLockedShares - unsettledT2Shares;
+        if (!pos || sellableAfterLocks < newRemaining) {
+          if (pos && pos.quantity - otherLockedShares >= newRemaining && unsettledT2Shares > 0) {
+            throw new PortfolioError(
+              `Số dư khả dụng không đủ do có ${unsettledT2Shares.toLocaleString('vi-VN')} CP ${symbol} đang chờ về T+2.`,
+            );
+          }
           throw new PortfolioError('Số dư cổ phiếu khả dụng không đủ để sửa khối lượng bán.');
         }
       }
@@ -1155,16 +1254,20 @@ export async function getPerformance(userId: string) { return (await getSnapshot
 
 export async function getOrders(userId: string) {
   await ensureRestingOrdersHydrated();
-  const [rows, ctxMap, execMap] = await Promise.all([
+  const [rows, execMap] = await Promise.all([
     prisma.order.findMany({
       where: { userId },
       orderBy: { createdAt: 'desc' },
       take: 2000,
       include: { stock: { select: { name: true, sector: true, exchange: true } } },
     }),
-    fetchDecisionContextsByUser(prisma, userId),
     fetchExecutionTimesByUser(prisma, userId),
   ]);
+  const hasInlineContext =
+    rows.length === 0 || 'decisionContext' in rows[0] || 'decision_context' in rows[0];
+  const ctxMap = hasInlineContext
+    ? new Map<string, OrderDecisionContext>()
+    : await fetchDecisionContextsByUser(prisma, userId);
   return rows.map((r: Record<string, any>) =>
     enrichOrderRecord(r, ctxMap.get(String(r.id)), execMap.get(String(r.id))),
   );
