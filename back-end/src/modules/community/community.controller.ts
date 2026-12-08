@@ -2,15 +2,33 @@ import { Request, Response, NextFunction } from 'express';
 import prisma from '../../config/database';
 import { AuthRequest } from '../../middleware/auth';
 import { z } from 'zod';
+import {
+  analyzeNewsDocument,
+  CommunityError,
+  ensureLinkedDiscussionPost,
+  getAnalystProfile,
+  getFundamentalLeaderboard,
+  getNewsDetail,
+  getUnifiedFeed,
+  syncLatestMarketNews,
+  voteNewsReaction,
+  type FeedCategoryFilter,
+  type FeedScopeType,
+} from './communityEngagement.service';
 
 const CreatePostSchema = z.object({
-  content: z.string().min(1).max(5000),
-  taggedSymbols: z.array(z.string()).optional().default([]),
+  content: z.string().trim().min(1).max(5000),
+  taggedSymbols: z
+    .array(z.string().trim().regex(/^[A-Za-z0-9.-]{1,16}$/))
+    .max(10)
+    .optional()
+    .default([]),
+  stanceTag: z.enum(['ACCUMULATE', 'WATCH', 'OVERVALUED']).optional().nullable(),
 });
 
 const AddCommentSchema = z.object({
-  content: z.string().min(1).max(2000),
-  parentCommentId: z.string().optional(),
+  content: z.string().trim().min(1).max(2000),
+  parentCommentId: z.string().uuid().optional(),
 });
 
 const NewsItemSchema = z.object({
@@ -24,6 +42,46 @@ const NewsItemSchema = z.object({
   sentimentScore: z.number().finite().min(-1).max(1).optional(),
 });
 
+const FeedQuerySchema = z.object({
+  scope: z.enum(['all', 'corporate', 'macro']).optional().default('all'),
+  category: z
+    .enum([
+      'ALL',
+      'EARNINGS',
+      'DIVIDEND_CAPITAL',
+      'PROJECT_CONTRACT',
+      'LEGAL_GOVERNANCE',
+      'MARKET_FLOW',
+      'MACRO_POLICY',
+    ])
+    .optional()
+    .default('ALL'),
+  symbol: z.string().trim().regex(/^[A-Za-z0-9.-]{1,16}$/).optional(),
+  q: z.string().trim().max(80).optional(),
+  offset: z.coerce.number().int().min(0).max(2000).optional().default(0),
+  limit: z.coerce.number().int().min(5).max(30).optional().default(14),
+});
+
+const NewsReactionSchema = z.object({
+  vote: z.enum(['BULLISH_LONG_TERM', 'SHORT_TERM_NOISE', 'FUNDAMENTAL_RISK']),
+});
+
+function handleCommunityError(error: unknown, res: Response, next: NextFunction): void {
+  if (error instanceof CommunityError) {
+    res.status(error.statusCode).json({ code: error.code, error: error.message });
+    return;
+  }
+  next(error);
+}
+
+function parseDocIdParam(raw: string): number {
+  const num = Number(raw);
+  if (!Number.isInteger(num) || num <= 0) {
+    throw new CommunityError(400, 'INVALID_DOC_ID', 'Mã bài tin tức không hợp lệ.');
+  }
+  return num;
+}
+
 export const communityController = {
   async ingestNews(req: Request, res: Response, next: NextFunction) {
     try {
@@ -31,18 +89,18 @@ export const communityController = {
 
       let inserted = 0;
       for (const item of data) {
+        const bodyContent = item.articleContent ?? item.content ?? null;
         await prisma.$executeRawUnsafe(
-          `INSERT INTO news_events (symbol, title, url, content, article_content, article_pdf_text, published_date, sentiment_score, source)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'cafef')
+          `INSERT INTO knowledge_documents (symbol, title, url, article_content, article_pdf_text, published_date, sentiment_score, source, doc_type)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, 'cafef', 'news')
            ON CONFLICT (symbol, url) DO UPDATE SET
              title = EXCLUDED.title,
-             article_content = COALESCE(EXCLUDED.article_content, news_events.article_content),
-             article_pdf_text = COALESCE(EXCLUDED.article_pdf_text, news_events.article_pdf_text)`,
+             article_content = COALESCE(EXCLUDED.article_content, knowledge_documents.article_content),
+             article_pdf_text = COALESCE(EXCLUDED.article_pdf_text, knowledge_documents.article_pdf_text)`,
           item.symbol,
           item.title,
           item.url,
-          item.content ?? null,
-          item.articleContent ?? null,
+          bodyContent,
           item.articlePdfText ?? null,
           item.publishDate,
           item.sentimentScore ?? null,
@@ -52,37 +110,187 @@ export const communityController = {
 
       res.status(200).json({ success: true, message: `Inserted/updated ${inserted} items.`, count: inserted });
     } catch (error) {
-      next(error);
+      handleCommunityError(error, res, next);
+    }
+  },
+
+  async syncNews(_req: Request, res: Response, next: NextFunction) {
+    try {
+      const result = await syncLatestMarketNews({ force: false });
+      res.json({ success: true, ...result });
+    } catch (error) {
+      handleCommunityError(error, res, next);
+    }
+  },
+
+  async getFeed(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const parsed = FeedQuerySchema.parse(req.query);
+      const data = await getUnifiedFeed({
+        userId: req.userId ?? null,
+        scope: parsed.scope as FeedScopeType,
+        category: parsed.category as FeedCategoryFilter,
+        symbol: parsed.symbol ?? null,
+        q: parsed.q ?? null,
+        offset: parsed.offset,
+        limit: parsed.limit,
+      });
+      res.json(data);
+    } catch (error) {
+      handleCommunityError(error, res, next);
+    }
+  },
+
+  async getNewsDetail(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const docId = parseDocIdParam(String(req.params.docId));
+      const detail = await getNewsDetail(docId, req.userId ?? null);
+      res.json(detail);
+    } catch (error) {
+      handleCommunityError(error, res, next);
+    }
+  },
+
+  async analyzeNews(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const docId = parseDocIdParam(String(req.params.docId));
+      const result = await analyzeNewsDocument(docId, req.userId ?? null);
+      res.json(result);
+    } catch (error) {
+      handleCommunityError(error, res, next);
+    }
+  },
+
+  async voteNews(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const docId = parseDocIdParam(String(req.params.docId));
+      const { vote } = NewsReactionSchema.parse(req.body);
+      const result = await voteNewsReaction(docId, req.userId!, vote);
+      res.json(result);
+    } catch (error) {
+      handleCommunityError(error, res, next);
+    }
+  },
+
+  async getNewsComments(req: Request, res: Response, next: NextFunction) {
+    try {
+      const docId = parseDocIdParam(String(req.params.docId));
+      const thread = await prisma.post.findUnique({
+        where: { knowledgeDocId: docId },
+        select: {
+          id: true,
+          commentsCount: true,
+          comments: {
+            include: {
+              author: { select: { id: true, displayName: true } },
+              _count: { select: { reactions: true } },
+            },
+            orderBy: { createdAt: 'asc' },
+            take: 100,
+          },
+        },
+      });
+      res.json({
+        docId,
+        postId: thread?.id ?? null,
+        commentsCount: thread?.commentsCount ?? 0,
+        comments: thread?.comments ?? [],
+      });
+    } catch (error) {
+      handleCommunityError(error, res, next);
+    }
+  },
+
+  async addNewsComment(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const docId = parseDocIdParam(String(req.params.docId));
+      const data = AddCommentSchema.parse(req.body);
+
+      const doc = await prisma.knowledge_documents.findUnique({
+        where: { id: docId },
+        select: { id: true, symbol: true, title: true },
+      });
+      if (!doc) {
+        throw new CommunityError(404, 'NEWS_NOT_FOUND', 'Không tìm thấy bài tin tức để bình luận.');
+      }
+
+      const thread = await ensureLinkedDiscussionPost({
+        authorId: req.userId!,
+        docId: doc.id,
+        symbol: doc.symbol.toUpperCase(),
+        content: `[Thảo luận tin tức] ${doc.title}`,
+      });
+
+      const comment = await prisma.$transaction(async (tx: any) => {
+        const created = await tx.comment.create({
+          data: {
+            postId: thread.id,
+            authorId: req.userId!,
+            content: data.content,
+            parentCommentId: data.parentCommentId,
+          },
+          include: { author: { select: { id: true, displayName: true } } },
+        });
+        await tx.post.update({
+          where: { id: thread.id },
+          data: { commentsCount: { increment: 1 } },
+        });
+        return created;
+      });
+
+      res.status(201).json({ comment, postId: thread.id });
+    } catch (error) {
+      handleCommunityError(error, res, next);
+    }
+  },
+
+  async getLeaderboard(req: Request, res: Response, next: NextFunction) {
+    try {
+      const limit = Math.min(Math.max(Number(req.query.limit) || 10, 1), 30);
+      const analysts = await getFundamentalLeaderboard(limit);
+      res.json({ analysts });
+    } catch (error) {
+      handleCommunityError(error, res, next);
+    }
+  },
+
+  async getProfile(req: Request, res: Response, next: NextFunction) {
+    try {
+      const targetId = String(req.params.id || '').trim();
+      const profile = await getAnalystProfile(targetId);
+      res.json(profile);
+    } catch (error) {
+      handleCommunityError(error, res, next);
     }
   },
 
   async getPosts(req: Request, res: Response, next: NextFunction) {
     try {
       const { limit = '20', cursor } = req.query;
-      const take = parseInt(limit as string, 10) || 20;
+      const take = Math.min(Math.max(parseInt(limit as string, 10) || 20, 1), 50);
 
       const posts = await prisma.post.findMany({
+        where: { postKind: 'USER_THESIS' },
         take,
         ...(cursor ? { skip: 1, cursor: { id: cursor as string } } : {}),
         orderBy: { createdAt: 'desc' },
         include: {
           author: { select: { id: true, displayName: true } },
-          _count: { select: { comments: true, reactions: true } }
-        }
+          _count: { select: { comments: true, reactions: true } },
+        },
       });
 
       res.json({ posts, nextCursor: posts.length === take ? posts[posts.length - 1].id : null });
     } catch (error) {
-      next(error);
+      handleCommunityError(error, res, next);
     }
   },
 
   async createBotPost(req: Request, res: Response, next: NextFunction) {
     try {
-      const { content, taggedSymbols } = CreatePostSchema.parse(req.body);
+      const { content, taggedSymbols, stanceTag } = CreatePostSchema.parse(req.body);
 
-      // Ensure the AI-Bot user exists
-      let aiBot = await prisma.user.findFirst({ where: { email: 'bot@aiinvest.com' } });
+      const aiBot = await prisma.user.findFirst({ where: { email: 'bot@aiinvest.com' } });
       if (!aiBot) {
         console.error('AI-Bot user not found');
         return res.status(500).json({ error: 'Internal server error: AI-Bot user not found. Please contact admin.' });
@@ -92,18 +300,20 @@ export const communityController = {
         data: {
           authorId: aiBot.id,
           content,
-          taggedSymbols: taggedSymbols || [],
+          taggedSymbols: taggedSymbols.map((s) => s.toUpperCase()),
+          stanceTag: stanceTag ?? null,
+          postKind: 'USER_THESIS',
         },
         include: {
           author: {
-            select: { id: true, displayName: true }
-          }
-        }
+            select: { id: true, displayName: true },
+          },
+        },
       });
 
       res.status(201).json(post);
     } catch (error) {
-      next(error);
+      handleCommunityError(error, res, next);
     }
   },
 
@@ -117,19 +327,44 @@ export const communityController = {
           comments: {
             include: {
               author: { select: { id: true, displayName: true } },
-              _count: { select: { reactions: true } }
+              _count: { select: { reactions: true } },
             },
-            orderBy: { createdAt: 'asc' }
+            orderBy: { createdAt: 'asc' },
           },
-          _count: { select: { reactions: true } }
-        }
+          _count: { select: { reactions: true } },
+        },
       });
       if (!post) {
         return res.status(404).json({ error: 'Post not found' });
       }
       res.json(post);
     } catch (error) {
-      next(error);
+      handleCommunityError(error, res, next);
+    }
+  },
+
+  async getPostComments(req: Request, res: Response, next: NextFunction) {
+    try {
+      const postId = String(req.params.id);
+      const post = await prisma.post.findUnique({
+        where: { id: postId },
+        select: {
+          id: true,
+          commentsCount: true,
+          comments: {
+            include: {
+              author: { select: { id: true, displayName: true } },
+              _count: { select: { reactions: true } },
+            },
+            orderBy: { createdAt: 'asc' },
+            take: 100,
+          },
+        },
+      });
+      if (!post) return res.status(404).json({ error: 'Post not found' });
+      res.json({ postId: post.id, commentsCount: post.commentsCount, comments: post.comments });
+    } catch (error) {
+      handleCommunityError(error, res, next);
     }
   },
 
@@ -142,14 +377,16 @@ export const communityController = {
         data: {
           authorId: userId,
           content: data.content,
-          taggedSymbols: data.taggedSymbols,
+          taggedSymbols: data.taggedSymbols.map((s) => s.toUpperCase()),
+          stanceTag: data.stanceTag ?? null,
+          postKind: 'USER_THESIS',
         },
-        include: { author: { select: { id: true, displayName: true } } }
+        include: { author: { select: { id: true, displayName: true } } },
       });
 
       res.status(201).json(post);
     } catch (error) {
-      next(error);
+      handleCommunityError(error, res, next);
     }
   },
 
@@ -170,12 +407,12 @@ export const communityController = {
             content: data.content,
             parentCommentId: data.parentCommentId,
           },
-          include: { author: { select: { id: true, displayName: true } } }
+          include: { author: { select: { id: true, displayName: true } } },
         });
 
         await tx.post.update({
           where: { id: postId },
-          data: { commentsCount: { increment: 1 } }
+          data: { commentsCount: { increment: 1 } },
         });
 
         return newComment;
@@ -183,7 +420,7 @@ export const communityController = {
 
       res.status(201).json(comment);
     } catch (error) {
-      next(error);
+      handleCommunityError(error, res, next);
     }
   },
 
@@ -196,7 +433,7 @@ export const communityController = {
       if (!post) return res.status(404).json({ error: 'Post not found' });
 
       const existingReaction = await prisma.reaction.findUnique({
-        where: { userId_postId: { userId, postId } }
+        where: { userId_postId: { userId, postId } },
       });
 
       await prisma.$transaction(async (tx: any) => {
@@ -205,7 +442,7 @@ export const communityController = {
           await tx.post.update({ where: { id: postId }, data: { likesCount: { decrement: 1 } } });
         } else {
           await tx.reaction.create({
-            data: { userId, postId }
+            data: { userId, postId },
           });
           await tx.post.update({ where: { id: postId }, data: { likesCount: { increment: 1 } } });
         }
@@ -213,7 +450,7 @@ export const communityController = {
 
       res.json({ success: true, action: existingReaction ? 'removed' : 'added' });
     } catch (error) {
-      next(error);
+      handleCommunityError(error, res, next);
     }
   },
 
@@ -226,26 +463,26 @@ export const communityController = {
       if (!comment) return res.status(404).json({ error: 'Comment not found' });
 
       const existingReaction = await prisma.reaction.findUnique({
-        where: { userId_commentId: { userId, commentId } }
+        where: { userId_commentId: { userId, commentId } },
       });
 
       if (existingReaction) {
         await prisma.reaction.delete({ where: { id: existingReaction.id } });
       } else {
         await prisma.reaction.create({
-          data: { userId, commentId }
+          data: { userId, commentId },
         });
       }
 
       res.json({ success: true, action: existingReaction ? 'removed' : 'added' });
     } catch (error) {
-      next(error);
+      handleCommunityError(error, res, next);
     }
   },
 
-  async getInsights(req: Request, res: Response, next: NextFunction) {
+  async getInsights(_req: Request, res: Response, next: NextFunction) {
     try {
-      const breadth = await prisma.$queryRaw`
+      const breadth = (await prisma.$queryRaw`
         SELECT 
           COUNT(*) FILTER (WHERE o.close > o.open) as advancers,
           COUNT(*) FILTER (WHERE o.close < o.open) as decliners,
@@ -253,16 +490,16 @@ export const communityController = {
         FROM ohlcv o
         WHERE o.time >= NOW() - INTERVAL '1 day'
         AND o.time = (SELECT MAX(time) FROM ohlcv o2 WHERE o2.symbol = o.symbol AND o2.time >= NOW() - INTERVAL '1 day')
-      ` as any[];
+      `) as any[];
 
-      const topSectors = await prisma.$queryRaw`
+      const topSectors = (await prisma.$queryRaw`
         SELECT s.industry, AVG(s.ref_price) as avg_price, COUNT(*) as stock_count
         FROM stocks s
         WHERE s.industry IS NOT NULL
         GROUP BY s.industry
         ORDER BY stock_count DESC
         LIMIT 3
-      ` as any[];
+      `) as any[];
 
       const hotSector = topSectors[0]?.industry || 'Đa ngành';
       const advancers = Number(breadth[0]?.advancers || 0);
@@ -271,9 +508,10 @@ export const communityController = {
       const trend = advancers > decliners ? 'TĂNG' : decliners > advancers ? 'GIẢM' : 'ĐI NGANG';
       const volumeChange = total > 0 ? Math.round(((advancers - decliners) / total) * 1000) / 10 : 0;
 
-      const content = advancers > decliners
-        ? `Phe mua đang chiếm ưu thế với ${advancers} mã tăng so với ${decliners} mã giảm. Dòng tiền tập trung vào nhóm ${hotSector}.`
-        : `Phe bán đang chiếm ưu thế với ${decliners} mã giảm so với ${advancers} mã tăng. Nhà đầu tư thận trọng với nhóm ${hotSector}.`;
+      const content =
+        advancers > decliners
+          ? `Phe mua đang chiếm ưu thế với ${advancers} mã tăng so với ${decliners} mã giảm. Dòng tiền tập trung vào nhóm ${hotSector}.`
+          : `Phe bán đang chiếm ưu thế với ${decliners} mã giảm so với ${advancers} mã tăng. Nhà đầu tư thận trọng với nhóm ${hotSector}.`;
 
       res.json({
         id: 'insight-live',
@@ -284,40 +522,16 @@ export const communityController = {
         volumeChange,
       });
     } catch (error) {
-      next(error);
+      handleCommunityError(error, res, next);
     }
   },
 
-  async getTopExperts(req: Request, res: Response, next: NextFunction) {
+  async getTopExperts(_req: Request, res: Response, next: NextFunction) {
     try {
-      const experts = await prisma.$queryRaw`
-        SELECT 
-          u.id,
-          u.display_name as "displayName",
-          u.win_rate as "winRate",
-          COUNT(DISTINCT r.id) as "reactionCount",
-          COUNT(DISTINCT p.id) as "postCount"
-        FROM users u
-        LEFT JOIN posts p ON p.author_id = u.id
-        LEFT JOIN reactions r ON r.post_id = p.id
-        WHERE u.display_name IS NOT NULL
-        GROUP BY u.id, u.display_name, u.win_rate
-        ORDER BY "reactionCount" DESC, "postCount" DESC
-        LIMIT 5
-      ` as any[];
-
-      const ranked = experts.map((e: any, i: number) => ({
-        id: e.id,
-        displayName: e.displayName,
-        winRate: Number(e.winRate || 0),
-        reactionCount: Number(e.reactionCount || 0),
-        postCount: Number(e.postCount || 0),
-        rank: i === 0 ? 'Elite' : i < 3 ? 'Pro' : 'Member',
-      }));
-
+      const ranked = await getFundamentalLeaderboard(5);
       res.json(ranked);
     } catch (error) {
-      next(error);
+      handleCommunityError(error, res, next);
     }
-  }
+  },
 };

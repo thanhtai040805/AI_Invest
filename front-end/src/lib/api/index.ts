@@ -197,4 +197,26 @@ export const screenerApi = {
     }),
 }
 export const aiApi = { backtest: (body: Record<string, unknown>) => apiClient.post("/ai/backtest", body, { timeout: 120_000 }).then(r => r.data), backtestHistory: () => apiClient.get("/ai/backtest/history").then(r => r.data), backtestResults: (id: string) => apiClient.get(`/ai/backtest/${encodeURIComponent(id)}/results`).then(r => r.data), backtestStatus: (id: string) => apiClient.get(`/ai/backtest/${encodeURIComponent(id)}/status`).then(r => r.data), pipelineStatus: () => apiClient.get("/ai/pipeline/status").then(r => r.data) }
-export const communityApi = { posts: (params: { limit?: number; cursor?: string } = {}) => apiClient.get("/community/posts", { params }).then(r => r.data), insights: () => apiClient.get("/community/insights").then(r => r.data), experts: () => apiClient.get("/community/experts/top").then(r => r.data), createPost: (body: Record<string, unknown>) => apiClient.post("/community/posts", body).then(r => r.data), react: (id: string, type = "LIKE") => apiClient.post(`/community/posts/${id}/react`, { type }).then(r => r.data) }
+export { communityApi, extractApiErrorMessage } from "./community"
+export type {
+  AnalystProfileResponse,
+  AnalyzeNewsApiResponse,
+  CommunityCommentDto,
+  CommunityNewsAnalysisPayload,
+  CommunityValuationSnapshot,
+  FeedCategoryFilter,
+  FeedScopeType,
+  FundamentalAnalystRank,
+  MemberPostItemData,
+  NewsAiAnalysisBlock,
+  NewsDetailResponse,
+  NewsEventCategory,
+  NewsFeedItemData,
+  NewsReactionVoteType,
+  NewsSyncResponse,
+  PostStanceTag,
+  QuarterlyRatioPoint,
+  UnifiedFeedItem,
+  UnifiedFeedResponse,
+  UserWatchlistDto,
+} from "./community"

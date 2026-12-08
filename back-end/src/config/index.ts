@@ -39,6 +39,17 @@ export const config = {
   sagApiUrl: process.env.SAG_API_URL || 'http://localhost:8000',
   sagBffServiceToken: process.env.SAG_BFF_SERVICE_TOKEN || '',
   sagResearchOrgId: process.env.SAG_RESEARCH_ORG_ID || 'aiinvest-default',
+  communityXkiro: {
+    baseUrl: (process.env.COMMUNITY_XKIRO_BASE_URL || 'https://api.xkiro.com/v1').replace(/\/+$/, ''),
+    apiKeys: Array.from(
+      new Set(
+        (process.env.COMMUNITY_XKIRO_API_KEYS || '')
+          .split(',')
+          .map((k) => k.trim())
+          .filter(Boolean),
+      ),
+    ),
+  },
   dnse: {
     enabled: process.env.DNSE_ENABLED === 'true',
     redisChannelPrefix: process.env.DNSE_REDIS_CHANNEL_PREFIX ?? 'dnse:event',

@@ -36,8 +36,9 @@ model User {
   madeApprovals        AdminApprovalRequest[] @relation("AdminApprovalMaker")
   checkedApprovals     AdminApprovalRequest[] @relation("AdminApprovalChecker")
   adminAuditLogs       AdminAuditLog[]
-  aiUsageLedgers       AiUsageLedger[]
-  activityEvents       UserActivityEvent[]
+  aiUsageLedgers          AiUsageLedger[]
+  activityEvents          UserActivityEvent[]
+  communityNewsReactions  CommunityNewsReaction[]
 
   @@index([role, status], map: "idx_users_role_status")
   @@index([createdAt(sort: Desc), id(sort: Desc)], map: "idx_users_created_keyset")
@@ -261,19 +262,54 @@ model IntradayOhlcv1m {
 }
 
 model Post {
-  id            String     @id @default(uuid())
-  authorId      String     @map("author_id")
-  content       String
-  taggedSymbols String[]   @map("tagged_symbols")
-  likesCount    Int        @default(0) @map("likes_count")
-  commentsCount Int        @default(0) @map("comments_count")
-  createdAt     DateTime   @default(now()) @map("created_at")
-  updatedAt     DateTime   @updatedAt @map("updated_at")
-  comments      Comment[]
-  author        User       @relation(fields: [authorId], references: [id])
-  reactions     Reaction[]
+  id             String     @id @default(uuid())
+  authorId       String     @map("author_id")
+  content        String
+  taggedSymbols  String[]   @map("tagged_symbols")
+  postKind       String     @default("USER_THESIS") @map("post_kind") @db.VarChar(24)
+  stanceTag      String?    @map("stance_tag") @db.VarChar(24)
+  knowledgeDocId Int?       @unique @map("knowledge_doc_id")
+  likesCount     Int        @default(0) @map("likes_count")
+  commentsCount  Int        @default(0) @map("comments_count")
+  createdAt      DateTime   @default(now()) @map("created_at")
+  updatedAt      DateTime   @updatedAt @map("updated_at")
+  comments       Comment[]
+  author         User       @relation(fields: [authorId], references: [id])
+  reactions      Reaction[]
 
+  @@index([postKind, createdAt(sort: Desc)], map: "idx_posts_kind_created")
   @@map("posts")
+}
+
+model CommunityNewsAnalysis {
+  knowledgeDocId    Int      @id @map("knowledge_doc_id")
+  symbol            String   @db.VarChar(16)
+  providerSlot      String   @map("provider_slot") @db.VarChar(32)
+  model             String   @db.VarChar(96)
+  horizonTag        String   @map("horizon_tag") @db.VarChar(32)
+  impactPolarity    String   @map("impact_polarity") @db.VarChar(16)
+  materialityLevel  String   @map("materiality_level") @db.VarChar(16)
+  analysisPayload   Json     @map("analysis_payload") @db.JsonB
+  valuationSnapshot Json     @map("valuation_snapshot") @db.JsonB
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([symbol, createdAt(sort: Desc)], map: "idx_comm_news_analysis_sym_created")
+  @@map("community_news_analyses")
+}
+
+model CommunityNewsReaction {
+  id             String   @id @default(uuid())
+  knowledgeDocId Int      @map("knowledge_doc_id")
+  userId         String   @map("user_id")
+  vote           String   @db.VarChar(32)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([knowledgeDocId, userId], map: "uq_comm_news_reaction_doc_user")
+  @@index([knowledgeDocId], map: "idx_comm_news_reaction_doc")
+  @@map("community_news_reactions")
 }
 
 model Comment {

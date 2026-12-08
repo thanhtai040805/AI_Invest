@@ -194,6 +194,19 @@ export const portfolioLimiter: RequestHandler = createGcraRateLimiter({
   message: 'Portfolio rate limit exceeded.',
 });
 
+/** Dedicated GCRA limiter for on-demand Community Xkiro news AI analysis (protects free 2-key pool). */
+export const communityAiLimiter: RequestHandler = createGcraRateLimiter({
+  name: 'community_ai_news',
+  rate: 6,
+  windowMs: 60 * 1000,
+  burst: 2,
+  maxConcurrent: 2,
+  concurrencyLeaseMs: 120 * 1000,
+  keyGenerator: defaultIdentityKey,
+  code: 'COMMUNITY_AI_RATE_LIMITED',
+  message: 'Bạn đang yêu cầu AI phân tích tin tức quá nhanh. Vui lòng chờ vài giây rồi thử lại.',
+});
+
 /** Strict Order Execution Write Limiter (POST/PATCH/DELETE /api/v1/portfolio/order*). */
 export const orderWriteLimiter: RequestHandler = createGcraRateLimiter({
   name: 'order_write',
