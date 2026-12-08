@@ -7,6 +7,9 @@ services:
   migrate:
     image: ghcr.io/thanhtai040805/aiinvest-backend:${AIINVEST_IMAGE_TAG:?AIINVEST_IMAGE_TAG must be set}
 
+  sag-api:
+    image: ghcr.io/thanhtai040805/aiinvest-sag-api:${AIINVEST_IMAGE_TAG:?AIINVEST_IMAGE_TAG must be set}
+
   backend:
     image: ghcr.io/thanhtai040805/aiinvest-backend:${AIINVEST_IMAGE_TAG:?AIINVEST_IMAGE_TAG must be set}
     volumes:

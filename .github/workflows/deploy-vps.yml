@@ -39,7 +39,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$COMMIT_SHA"
           echo "$GH_TOKEN" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
           docker buildx version >/dev/null
-          for image in aiinvest-backend aiinvest-ai-engine aiinvest-frontend aiinvest-nginx; do
+          for image in aiinvest-backend aiinvest-sag-api aiinvest-ai-engine aiinvest-frontend aiinvest-nginx; do
             docker buildx imagetools inspect "ghcr.io/thanhtai040805/${image}:${COMMIT_SHA}" >/dev/null
           done
       - name: Configure pinned SSH access

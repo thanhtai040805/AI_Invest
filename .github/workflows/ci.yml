@@ -102,7 +102,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker compose --env-file .env.example config -q
-      - run: AIINVEST_IMAGE_TAG=ci docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.prod-vps.yml config -q
+      - run: AIINVEST_IMAGE_TAG=ci docker compose --env-file .env.example --profile research -f docker-compose.yml -f docker-compose.prod-vps.yml config -q
 
   publish-images:
     name: Build and publish release images
@@ -129,6 +129,14 @@ jobs:
           tags: ghcr.io/thanhtai040805/aiinvest-backend:${{ github.sha }}
           cache-from: type=gha,scope=backend
           cache-to: type=gha,mode=max,scope=backend
+      - name: Build and publish SAG API
+        uses: docker/build-push-action@v6
+        with:
+          context: ./SAG/apps/api
+          push: true
+          tags: ghcr.io/thanhtai040805/aiinvest-sag-api:${{ github.sha }}
+          cache-from: type=gha,scope=sag-api
+          cache-to: type=gha,mode=max,scope=sag-api
       - name: Build and publish AI Engine
         uses: docker/build-push-action@v6
         with:

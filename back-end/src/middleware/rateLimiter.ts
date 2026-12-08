@@ -125,21 +125,29 @@ export const aiLimiter: RequestHandler = createGcraRateLimiter({
   keyGenerator: defaultIdentityKey,
   skip: (req) => {
     if (req.method === 'GET') return true;
-    const path = req.path ?? '';
-    const originalUrl = req.originalUrl ?? '';
+    const cleanOrig = (req.originalUrl ?? '').split('?')[0];
+    const cleanPath = (req.path ?? '').split('?')[0];
     const isResearchChat =
-      path.startsWith('/research-chat/') || originalUrl.startsWith('/api/v1/ai/research-chat/');
+      cleanPath === '/research-chat/sessions' ||
+      cleanPath.startsWith('/research-chat/') ||
+      cleanOrig === '/api/v1/ai/research-chat/sessions' ||
+      cleanOrig.startsWith('/api/v1/ai/research-chat/');
     if (!isResearchChat) return false;
+    // Creating an empty chat session triggers 0 LLM calls and must never trip the 10/min AI stream quota
+    const isBlankSessionCreate =
+      req.method === 'POST' &&
+      (cleanPath === '/research-chat/sessions' || cleanOrig === '/api/v1/ai/research-chat/sessions');
+    if (isBlankSessionCreate) return true;
     const isMemoryCrud =
-      path.startsWith('/research-chat/memories') ||
-      originalUrl.startsWith('/api/v1/ai/research-chat/memories');
+      cleanPath.startsWith('/research-chat/memories') ||
+      cleanOrig.startsWith('/api/v1/ai/research-chat/memories');
     if (isMemoryCrud && (req.method === 'PATCH' || req.method === 'DELETE' || req.method === 'POST')) {
       return true;
     }
     const isSessionDelete =
       req.method === 'DELETE' &&
-      (path.startsWith('/research-chat/sessions/') ||
-        originalUrl.startsWith('/api/v1/ai/research-chat/sessions/'));
+      (cleanPath.startsWith('/research-chat/sessions/') ||
+        cleanOrig.startsWith('/api/v1/ai/research-chat/sessions/'));
     return isSessionDelete;
   },
   code: 'AI_RATE_LIMITED',
