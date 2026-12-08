@@ -61,6 +61,22 @@ log = get_logger("research_chat")
 
 MAX_TICKERS_PER_REQUEST = 6
 
+
+def resolve_brief_expanded_tickers(
+    *,
+    explicit_tickers: Sequence[str] = (),
+    brief_tickers: Sequence[str] = (),
+    located_tickers: Sequence[str] = (),
+    touched_tickers: Sequence[str] = (),
+    max_tickers: int = MAX_TICKERS_PER_REQUEST,
+) -> list[str]:
+    """Resolve authoritative `expanded_tickers` without leaking unrelated cross-ref/memory `touched_tickers`."""
+    anchored = list(dict.fromkeys([*explicit_tickers, *located_tickers, *brief_tickers]))
+    if anchored:
+        return [str(t).strip().upper() for t in anchored if str(t).strip()][:max_tickers]
+    return [str(t).strip().upper() for t in dict.fromkeys(touched_tickers) if str(t).strip()][:max_tickers]
+
+
 _PEER_INTENT_RE = re.compile(
     r"\b(?:đối thủ|cạnh tranh|so sánh|peer|peers|cùng ngành|cụm|chuỗi giá trị|nhà cung cấp|khách hàng|vs\.?)\b",
     re.IGNORECASE,
@@ -163,6 +179,8 @@ def _has_no_market_or_ticker_signal(query: str, *, explicit_tickers: Sequence[st
     if upper_3 or _AT_TICKER_RE.search(raw):
         return False
     return _FINANCE_OR_MARKET_SIGNAL_RE.search(raw) is None
+
+
 _FOLLOWUP_ANAPHORA_RE = re.compile(
     r"(?:\b(?:nó|công\s+ty\s+này|doanh\s+nghiệp\s+này|mã\s+này|cổ\s+phiếu\s+này|"
     r"còn\s+(?:năm|quý|mảng|phần|về)|thế\s+còn|vậy\s+còn|chi\s+tiết\s+hơn|cụ\s+thể\s+hơn|"
@@ -181,22 +199,190 @@ _BRIDGE_NOTE_REF_RE = re.compile(
 )
 _NON_TICKER_ACRONYMS = frozenset(
     {
-        "ROE", "ROA", "ROI", "NIM", "CIR", "CAR", "NPL", "LDR", "EPS", "VND", "USD", "EUR",
-        "JPY", "CNY", "GBP", "AUD", "KRW", "SGD", "GDP", "CPI", "PMI", "FDI", "ODA", "PPP",
-        "FED", "SBV", "IMF", "WTO", "FTA", "ESG", "GRI", "GHG", "ISO", "FSC", "GMP", "AGM",
-        "CEO", "CFO", "COO", "CTO", "CIO", "BKS", "NAV", "IRR", "NPV", "DCF", "IPO", "KPI",
-        "OKR", "VAS", "API", "SQL", "PDF", "OCR", "PIT", "BFF", "SSE", "LLM", "RAG", "RRF",
-        "YOY", "QOQ", "YTD", "TTM", "AFS", "HTM", "BCT", "CTY", "TNC", "TND", "VAT", "TCT",
-        "VCS", "BPS", "DWT", "TEU", "MWP", "KWH", "MWH", "TON", "VNĐ", "HĐQ", "DTT", "VĐL",
-        "NPT", "SME", "OEM", "ODM", "GPU", "CPU", "BPO", "ERP", "ICT", "KCN", "BDS", "BĐS",
-        "LPG", "LNG", "HRC", "BOF", "EAF", "PPA", "EVN", "BOT", "EPC", "FOB", "CIF", "WTI",
-        "LNST", "LNTT", "TNDN", "GTGT", "HĐQT", "NHNN", "CTCP", "TNHH", "TSCĐ", "TSNH",
-        "TSDH", "VCSH", "KHDN", "KHCN", "OPEC", "SAAS", "FMCG", "BCTC", "BCTN", "HOSE",
-        "HNX", "VN30", "MOAT", "CAGR", "CASA", "WACC", "ESOP", "CAPEX", "OPEX", "IFRS",
-        "TT200", "EBITDA", "EBIT", "FVTPL", "P&L", "THE", "AND", "FOR", "NOT", "BUT", "ALL",
-        "ANY", "NEW", "OLD", "TOP", "MAX", "MIN", "AVG", "SUM", "PCT", "NET", "TAX", "REV",
-        "PAT", "PBT", "NWC", "FCF", "OCF", "D&A", "SGA", "COGS", "GPM", "NPM", "OPM", "ROIC",
-        "ROCE", "EVS", "PEG", "PER", "PBR", "PSR", "DYR", "CĐKT", "KQKD", "LCTT", "EVFTA",
+        "ROE",
+        "ROA",
+        "ROI",
+        "NIM",
+        "CIR",
+        "CAR",
+        "NPL",
+        "LDR",
+        "EPS",
+        "VND",
+        "USD",
+        "EUR",
+        "JPY",
+        "CNY",
+        "GBP",
+        "AUD",
+        "KRW",
+        "SGD",
+        "GDP",
+        "CPI",
+        "PMI",
+        "FDI",
+        "ODA",
+        "PPP",
+        "FED",
+        "SBV",
+        "IMF",
+        "WTO",
+        "FTA",
+        "ESG",
+        "GRI",
+        "GHG",
+        "ISO",
+        "FSC",
+        "GMP",
+        "AGM",
+        "CEO",
+        "CFO",
+        "COO",
+        "CTO",
+        "CIO",
+        "BKS",
+        "NAV",
+        "IRR",
+        "NPV",
+        "DCF",
+        "IPO",
+        "KPI",
+        "OKR",
+        "VAS",
+        "API",
+        "SQL",
+        "PDF",
+        "OCR",
+        "PIT",
+        "BFF",
+        "SSE",
+        "LLM",
+        "RAG",
+        "RRF",
+        "YOY",
+        "QOQ",
+        "YTD",
+        "TTM",
+        "AFS",
+        "HTM",
+        "BCT",
+        "CTY",
+        "TNC",
+        "TND",
+        "VAT",
+        "TCT",
+        "VCS",
+        "BPS",
+        "DWT",
+        "TEU",
+        "MWP",
+        "KWH",
+        "MWH",
+        "TON",
+        "VNĐ",
+        "HĐQ",
+        "DTT",
+        "VĐL",
+        "NPT",
+        "SME",
+        "OEM",
+        "ODM",
+        "GPU",
+        "CPU",
+        "BPO",
+        "ERP",
+        "ICT",
+        "KCN",
+        "BDS",
+        "BĐS",
+        "LPG",
+        "LNG",
+        "HRC",
+        "BOF",
+        "EAF",
+        "PPA",
+        "EVN",
+        "BOT",
+        "EPC",
+        "FOB",
+        "CIF",
+        "WTI",
+        "LNST",
+        "LNTT",
+        "TNDN",
+        "GTGT",
+        "HĐQT",
+        "NHNN",
+        "CTCP",
+        "TNHH",
+        "TSCĐ",
+        "TSNH",
+        "TSDH",
+        "VCSH",
+        "KHDN",
+        "KHCN",
+        "OPEC",
+        "SAAS",
+        "FMCG",
+        "BCTC",
+        "BCTN",
+        "HOSE",
+        "HNX",
+        "VN30",
+        "MOAT",
+        "CAGR",
+        "CASA",
+        "WACC",
+        "ESOP",
+        "CAPEX",
+        "OPEX",
+        "IFRS",
+        "TT200",
+        "EBITDA",
+        "EBIT",
+        "FVTPL",
+        "P&L",
+        "THE",
+        "AND",
+        "FOR",
+        "NOT",
+        "BUT",
+        "ALL",
+        "ANY",
+        "NEW",
+        "OLD",
+        "TOP",
+        "MAX",
+        "MIN",
+        "AVG",
+        "SUM",
+        "PCT",
+        "NET",
+        "TAX",
+        "REV",
+        "PAT",
+        "PBT",
+        "NWC",
+        "FCF",
+        "OCF",
+        "D&A",
+        "SGA",
+        "COGS",
+        "GPM",
+        "NPM",
+        "OPM",
+        "ROIC",
+        "ROCE",
+        "EVS",
+        "PEG",
+        "PER",
+        "PBR",
+        "PSR",
+        "DYR",
+        "CĐKT",
+        "KQKD",
+        "LCTT",
+        "EVFTA",
     }
 )
 _BRIDGE_ENTITY_RE = re.compile(
@@ -251,8 +437,7 @@ class ResearchRetrieverProtocol(Protocol):
         tickers: Sequence[str],
         as_of_date: date,
         top_k: int,
-    ) -> RetrievalResult:
-        ...
+    ) -> RetrievalResult: ...
 
 
 class TableStoreProtocol(Protocol):
@@ -266,16 +451,14 @@ class TableStoreProtocol(Protocol):
         fiscal_year: int | None = None,
         fiscal_quarter: int | None = None,
         sub_doc_slot: str | None = None,
-    ) -> list[dict[str, Any]]:
-        ...
+    ) -> list[dict[str, Any]]: ...
 
     async def get_table_by_id(
         self,
         table_id: str,
         *,
         as_of_date: date | None = None,
-    ) -> dict[str, Any] | None:
-        ...
+    ) -> dict[str, Any] | None: ...
 
 
 class SQLAlchemyTableStore:
@@ -309,9 +492,7 @@ class SQLAlchemyTableStore:
             "verification_status": str(row_obj.verification_status),
             "table_hash": str(row_obj.table_hash or ""),
             "valid_from": (
-                row_obj.valid_from.isoformat()
-                if isinstance(row_obj.valid_from, datetime)
-                else str(row_obj.valid_from)
+                row_obj.valid_from.isoformat() if isinstance(row_obj.valid_from, datetime) else str(row_obj.valid_from)
             ),
         }
         hydrated = to_hydrated_table(raw)
@@ -373,13 +554,10 @@ class SQLAlchemyTableStore:
         )
 
         if clean_ids:
-            stmt = (
-                base_stmt.where(SagExtractedTable.table_id.in_(clean_ids), *pit_filters)
-                .order_by(
-                    SagExtractedTable.fiscal_year.desc(),
-                    SagExtractedTable.fiscal_quarter.desc(),
-                    SagExtractedTable.page_from.asc(),
-                )
+            stmt = base_stmt.where(SagExtractedTable.table_id.in_(clean_ids), *pit_filters).order_by(
+                SagExtractedTable.fiscal_year.desc(),
+                SagExtractedTable.fiscal_quarter.desc(),
+                SagExtractedTable.page_from.asc(),
             )
         elif limit is not None and limit > 0:
             stmt = (
@@ -571,11 +749,7 @@ class SAGRetrieverAdapter:
         if isinstance(routing, Mapping):
             if leiden_nodes == 0:
                 groups = routing.get("groups") or ()
-                leiden_nodes = sum(
-                    len(g.get("selected_nodes") or ())
-                    for g in groups
-                    if isinstance(g, Mapping)
-                )
+                leiden_nodes = sum(len(g.get("selected_nodes") or ()) for g in groups if isinstance(g, Mapping))
             if hipporag_hops == 0:
                 multi_hop = routing.get("multi_hop")
                 if isinstance(multi_hop, Mapping):
@@ -635,17 +809,13 @@ class SAGRetrieverAdapter:
         # Materialize concrete project/partition scope when org-scoped wildcard "*" is used
         # so downstream SQL IN(...) clauses and Leiden tree routing match exact ticker partitions.
         effective_principal = principal
-        if principal is not None and (
-            "*" in principal.allowed_project_ids or "*" in principal.allowed_partition_ids
-        ):
+        if principal is not None and ("*" in principal.allowed_project_ids or "*" in principal.allowed_partition_ids):
             concrete_scope = frozenset(norm_tickers)
             effective_principal = VerifiedPrincipal(
                 subject=principal.subject,
                 organization_id=principal.organization_id,
                 allowed_project_ids=(
-                    concrete_scope
-                    if "*" in principal.allowed_project_ids
-                    else principal.allowed_project_ids
+                    concrete_scope if "*" in principal.allowed_project_ids else principal.allowed_project_ids
                 ),
                 issuer=principal.issuer,
                 key_id=principal.key_id,
@@ -654,9 +824,7 @@ class SAGRetrieverAdapter:
                 expires_at=principal.expires_at,
                 tenant_id=principal.tenant_id,
                 allowed_partition_ids=(
-                    concrete_scope
-                    if "*" in principal.allowed_partition_ids
-                    else principal.allowed_partition_ids
+                    concrete_scope if "*" in principal.allowed_partition_ids else principal.allowed_partition_ids
                 ),
                 conversation_scope=principal.conversation_scope,
             )
@@ -777,9 +945,7 @@ class SAGRetrieverAdapter:
                     block_from_id=getattr(sec, "block_from_id", None),
                     block_to_id=getattr(sec, "block_to_id", None),
                     fiscal_year=(
-                        getattr(sec, "fiscal_year", None)
-                        if getattr(sec, "fiscal_year", None) is not None
-                        else ver_fy
+                        getattr(sec, "fiscal_year", None) if getattr(sec, "fiscal_year", None) is not None else ver_fy
                     ),
                     fiscal_quarter=(
                         getattr(sec, "fiscal_quarter", None)
@@ -826,8 +992,7 @@ class SAGRetrieverAdapter:
         model_name = (getattr(settings, "embedding_model", "") or "").lower()
         if "qwen3-embedding" in model_name and not query.startswith("Instruct:"):
             embed_query = (
-                "Instruct: Given a web search query, retrieve relevant passages that answer the query\n"
-                f"Query: {query}"
+                f"Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: {query}"
             )
         else:
             embed_query = query
@@ -842,9 +1007,7 @@ class SAGRetrieverAdapter:
         try:
             src = (
                 await self._session.scalars(
-                    select(Source)
-                    .where(Source.id.in_(clean_sids[:5]), Source.status == SourceStatus.ACTIVE)
-                    .limit(1)
+                    select(Source).where(Source.id.in_(clean_sids[:5]), Source.status == SourceStatus.ACTIVE).limit(1)
                 )
             ).first()
             if src is None:
@@ -1121,11 +1284,15 @@ class SAGRetrieverAdapter:
                         su = su_rows.get(su_lookup)
                         p_from = int((su.page_from if su else pl.get("page_from")) or 1)
                         p_to = int((su.page_to if su else pl.get("page_to")) or p_from)
-                        b_from = str(su.block_from_id) if (su and su.block_from_id) else (
-                            str(pl["block_from_id"]) if pl.get("block_from_id") else None
+                        b_from = (
+                            str(su.block_from_id)
+                            if (su and su.block_from_id)
+                            else (str(pl["block_from_id"]) if pl.get("block_from_id") else None)
                         )
-                        b_to = str(su.block_to_id) if (su and su.block_to_id) else (
-                            str(pl["block_to_id"]) if pl.get("block_to_id") else None
+                        b_to = (
+                            str(su.block_to_id)
+                            if (su and su.block_to_id)
+                            else (str(pl["block_to_id"]) if pl.get("block_to_id") else None)
                         )
                         sec_heading = str((su.section_path if su else pl.get("section_path")) or "")
                         sec_slot = str(pl.get("sub_doc_slot") or info["slot"])
@@ -1143,11 +1310,7 @@ class SAGRetrieverAdapter:
                         # Section-Sibling Stitching (0 LLM tokens): reunite split multi-block/page explanations
                         # under the same section_path so adjacent paragraphs stay intact!
                         if not tid and ver_blks:
-                            id_to_idx = {
-                                str(blk.block_id): idx_b
-                                for idx_b, blk in enumerate(ver_blks)
-                                if blk.block_id
-                            }
+                            id_to_idx = {str(blk.block_id): idx_b for idx_b, blk in enumerate(ver_blks) if blk.block_id}
                             lo_i = id_to_idx.get(b_from or "")
                             hi_i = id_to_idx.get(b_to or b_from or "")
                             if lo_i is None or hi_i is None:
@@ -1301,9 +1464,7 @@ class SAGRetrieverAdapter:
                                 block_to_id=b_to,
                                 fiscal_year=pl.get("fiscal_year") if pl.get("fiscal_year") is not None else info["fy"],
                                 fiscal_quarter=(
-                                    pl.get("fiscal_quarter")
-                                    if pl.get("fiscal_quarter") is not None
-                                    else info["fq"]
+                                    pl.get("fiscal_quarter") if pl.get("fiscal_quarter") is not None else info["fq"]
                                 ),
                                 evidence_origin="PRIMARY",
                             )
@@ -1352,8 +1513,7 @@ class SAGRetrieverAdapter:
                             matched_seed = any(
                                 (ku.document_version_id, bid) in covered_ver_block_ids for bid in ev_bids
                             ) or any(
-                                s.document_version_id == ku.document_version_id
-                                and s.page_from <= ku_pfrom <= s.page_to
+                                s.document_version_id == ku.document_version_id and s.page_from <= ku_pfrom <= s.page_to
                                 for s in qdrant_sections[:4]
                             )
                             if matched_seed:
@@ -1840,17 +2000,13 @@ class SAGRetrieverAdapter:
                 store = SearchUnitQdrantStore(client)
                 collection = resolve_search_unit_collection_name()
                 sparse_vec = build_sparse_query_vector(query)
-                dense_vec = await self._try_embed_shared_query(
-                    query, tenant_id=tenant_id, source_ids=all_source_ids
-                )
+                dense_vec = await self._try_embed_shared_query(query, tenant_id=tenant_id, source_ids=all_source_ids)
                 search_specs: list[dict[str, Any]] = []
                 spec_meta: list[tuple[str, str]] = []  # (target_label, channel_kind)
                 per_spec_limit = max(6, min(18, top_k * 2))
 
                 for tgt in norm_targets[:MAX_TICKERS_PER_REQUEST]:
-                    other_vers = [
-                        vid for tk, vids in ver_ids_by_ticker.items() if tk != tgt for vid in vids
-                    ]
+                    other_vers = [vid for tk, vids in ver_ids_by_ticker.items() if tk != tgt for vid in vids]
                     if not other_vers:
                         continue
                     try:
@@ -1940,9 +2096,7 @@ class SAGRetrieverAdapter:
                                 continue
                             if kind == "kg_partner" and pid_val in exclude_set:
                                 continue
-                            fused_scores[hit.point_id] = fused_scores.get(hit.point_id, 0.0) + (
-                                weight / (60.0 + rank)
-                            )
+                            fused_scores[hit.point_id] = fused_scores.get(hit.point_id, 0.0) + (weight / (60.0 + rank))
                             hit_payloads[hit.point_id] = hit.payload
                             tlist = hit_targets.setdefault(hit.point_id, [])
                             if kind == "mentioned":
@@ -1954,24 +2108,16 @@ class SAGRetrieverAdapter:
                     top_pids = sorted(fused_scores, key=lambda k: fused_scores[k], reverse=True)[:top_k]
                     if top_pids:
                         su_ids = [
-                            str(
-                                hit_payloads[p].get("search_unit_id")
-                                or hit_payloads[p].get("_sag_id")
-                                or p
-                            )
+                            str(hit_payloads[p].get("search_unit_id") or hit_payloads[p].get("_sag_id") or p)
                             for p in top_pids
                         ]
                         su_rows = {
                             str(r.id): r
                             for r in (
-                                await self._session.scalars(
-                                    select(SearchUnit).where(SearchUnit.id.in_(su_ids))
-                                )
+                                await self._session.scalars(select(SearchUnit).where(SearchUnit.id.in_(su_ids)))
                             ).all()
                         }
-                        hit_ver_ids = sorted(
-                            {str(hit_payloads[p].get("document_version_id") or "") for p in top_pids}
-                        )
+                        hit_ver_ids = sorted({str(hit_payloads[p].get("document_version_id") or "") for p in top_pids})
                         blocks_map: dict[str, list[CanonicalBlockRecord]] = {}
                         if load_canonical_blocks and hit_ver_ids:
                             blocks_map = await load_canonical_blocks_for_versions(
@@ -1985,9 +2131,7 @@ class SAGRetrieverAdapter:
                             info = ver_info.get(vid_val)
                             if info is None:
                                 continue
-                            su_lookup_id = str(
-                                pl.get("search_unit_id") or pl.get("_sag_id") or pid_key
-                            )
+                            su_lookup_id = str(pl.get("search_unit_id") or pl.get("_sag_id") or pid_key)
                             su = su_rows.get(su_lookup_id)
                             p_from = int((su.page_from if su else pl.get("page_from")) or 1)
                             p_to = int((su.page_to if su else pl.get("page_to")) or p_from)
@@ -2016,9 +2160,7 @@ class SAGRetrieverAdapter:
                                 content_txt = "\n\n".join(t for t in page_txts[:3] if t.strip())
                             if not content_txt:
                                 content_txt = str(
-                                    pl.get("text")
-                                    or pl.get("content")
-                                    or (su.section_path if su else "")
+                                    pl.get("text") or pl.get("content") or (su.section_path if su else "")
                                 )
                             if not content_txt.strip():
                                 continue
@@ -2041,14 +2183,10 @@ class SAGRetrieverAdapter:
                                     block_to_id=b_to,
                                     fiscal_year=pl.get("fiscal_year") or info["fy"],
                                     fiscal_quarter=(
-                                        pl.get("fiscal_quarter")
-                                        if pl.get("fiscal_quarter") is not None
-                                        else info["fq"]
+                                        pl.get("fiscal_quarter") if pl.get("fiscal_quarter") is not None else info["fq"]
                                     ),
                                     evidence_origin="CROSS_REF",
-                                    cross_ref_target=(
-                                        ",".join(hit_targets.get(pid_key, ())) or None
-                                    ),
+                                    cross_ref_target=(",".join(hit_targets.get(pid_key, ())) or None),
                                 )
                             )
                         return RetrievalResult(
@@ -2249,10 +2387,7 @@ def _run_deterministic_calculator(
     except ImportError:
         calc_engine = None
 
-    query_terms = {
-        tok.lower()
-        for tok in re.findall(r"[^\W\d_]{2,}", query or "", flags=re.UNICODE)
-    }
+    query_terms = {tok.lower() for tok in re.findall(r"[^\W\d_]{2,}", query or "", flags=re.UNICODE)}
 
     def _row_priority_score(label: str) -> tuple[int, int]:
         low = label.lower()
@@ -2336,11 +2471,7 @@ def _run_deterministic_calculator(
             break
         if tbl.verification_status != "VERIFIED":
             continue
-        col_headers = (
-            tbl.headers[0]
-            if (tbl.headers and isinstance(tbl.headers[0], list))
-            else tbl.headers
-        )
+        col_headers = tbl.headers[0] if (tbl.headers and isinstance(tbl.headers[0], list)) else tbl.headers
         if len(col_headers) < 2 or not tbl.rows:
             continue
 
@@ -2669,8 +2800,7 @@ def _run_discrepancy_check(
     narrative_sections = [
         s
         for s in sections
-        if s.content.strip()
-        and s.sub_doc_slot.strip().upper() not in (*_AUDITED_NON_NARRATIVE_SLOTS, "AGM_TARGETS")
+        if s.content.strip() and s.sub_doc_slot.strip().upper() not in (*_AUDITED_NON_NARRATIVE_SLOTS, "AGM_TARGETS")
     ]
     if not narrative_sections:
         return alerts
@@ -2712,17 +2842,11 @@ def _run_discrepancy_check(
                 for td in raw_tk_tables
                 if s_fy is None
                 or td.get("fiscal_year") is None
-                or (
-                    int(td["fiscal_year"]) == s_fy
-                    and int(td.get("fiscal_quarter") or 0) == int(s_fq or 0)
-                )
+                or (int(td["fiscal_year"]) == s_fy and int(td.get("fiscal_quarter") or 0) == int(s_fq or 0))
             ]
             if not tk_tables:
                 continue
-            narrative_text = "\n".join(
-                f"<!-- PAGE {s.page_from} -->\n{s.content}"
-                for s in tk_sections
-            )
+            narrative_text = "\n".join(f"<!-- PAGE {s.page_from} -->\n{s.content}" for s in tk_sections)
             raw_slot = tk_sections[0].sub_doc_slot.strip() or "BCTN_PR"
             narrative_slot = raw_slot[:3] if re.match(r"^S\d{2}(?:_|$)", raw_slot) else raw_slot
             raw_alerts = detect_fn(
@@ -2758,10 +2882,7 @@ def _pick_verbatim_block_quote(
     claim_context: str = "",
 ) -> tuple[str, int]:
     """Extract a claim-aligned verbatim single-CanonicalBlock quote & exact page (Fix H1)."""
-    claim_tokens = {
-        tok
-        for tok in re.findall(r"[^\W_]{3,}", (claim_context or "").lower(), flags=re.UNICODE)
-    }
+    claim_tokens = {tok for tok in re.findall(r"[^\W_]{3,}", (claim_context or "").lower(), flags=re.UNICODE)}
 
     def _claim_alignment_score(text: str) -> tuple[int, int]:
         if not claim_tokens:
@@ -3019,8 +3140,7 @@ def balance_sections_by_ticker_and_subquery(
         if len(items) <= 1 or len(sub_queries) < 2:
             return items
         sub_term_sets = [
-            {tok.lower() for tok in re.findall(r"[^\W\d_]{2,}", sq, flags=re.UNICODE)}
-            for sq in sub_queries
+            {tok.lower() for tok in re.findall(r"[^\W\d_]{2,}", sq, flags=re.UNICODE)} for sq in sub_queries
         ]
         sq_buckets: list[list[RetrievedResearchSection]] = [[] for _ in sub_term_sets]
         for sec in items:
@@ -3091,9 +3211,7 @@ def extract_missing_bridge_queries(
     """4c: Detect missing note refs (`Thuyết minh số X` / `TM X`) & bridge entities in Hop-1."""
     if not hop1_sections:
         return []
-    covered_headings = " | ".join(
-        f"{s.heading} {s.sub_doc_slot}" for s in hop1_sections
-    ).lower()
+    covered_headings = " | ".join(f"{s.heading} {s.sub_doc_slot}" for s in hop1_sections).lower()
     query_low = normalize_ws(query).lower()
     missing: list[str] = []
     seen_refs: set[str] = set()
@@ -3173,9 +3291,7 @@ def evaluate_evidence_sufficiency(
             extra_bs.append(
                 DeclaredBlindspotItem(
                     code="INSUFFICIENT_EVIDENCE",
-                    reason=(
-                        f"Không tìm thấy đoạn bằng chứng phù hợp trong tài liệu đã nạp cho mã {tk_u}."
-                    ),
+                    reason=(f"Không tìm thấy đoạn bằng chứng phù hợp trong tài liệu đã nạp cho mã {tk_u}."),
                     scope=tk_u,
                 )
             )
@@ -3196,9 +3312,7 @@ def evaluate_evidence_sufficiency(
                 extra_bs.append(
                     DeclaredBlindspotItem(
                         code="INSUFFICIENT_EVIDENCE",
-                        reason=(
-                            f"Không tìm thấy bằng chứng khớp trực tiếp cho ý phụ '{normalize_ws(sq)[:90]}'."
-                        ),
+                        reason=(f"Không tìm thấy bằng chứng khớp trực tiếp cho ý phụ '{normalize_ws(sq)[:90]}'."),
                         scope=f"subquery:{idx_sq}",
                     )
                 )
@@ -3209,10 +3323,45 @@ def evaluate_evidence_sufficiency(
         from sag_api.services.query_analysis import analyze_query
 
         vn_stopwords = {
-            "không", "của", "cho", "với", "trong", "này", "các", "được", "hay", "hoặc",
-            "như", "nào", "bao", "nhiêu", "sao", "nhất", "phải", "đang", "còn", "theo",
-            "tại", "khi", "nếu", "thì", "một", "những", "trên", "dưới", "giữa", "về",
-            "the", "and", "for", "with", "does", "have", "what", "from", "into",
+            "không",
+            "của",
+            "cho",
+            "với",
+            "trong",
+            "này",
+            "các",
+            "được",
+            "hay",
+            "hoặc",
+            "như",
+            "nào",
+            "bao",
+            "nhiêu",
+            "sao",
+            "nhất",
+            "phải",
+            "đang",
+            "còn",
+            "theo",
+            "tại",
+            "khi",
+            "nếu",
+            "thì",
+            "một",
+            "những",
+            "trên",
+            "dưới",
+            "giữa",
+            "về",
+            "the",
+            "and",
+            "for",
+            "with",
+            "does",
+            "have",
+            "what",
+            "from",
+            "into",
         }
         ticker_set_low = {tk.strip().lower() for tk in explicit_tickers if tk}
         q_terms = [
@@ -3220,9 +3369,7 @@ def evaluate_evidence_sufficiency(
             for t in analyze_query(resolved_query).scoring_terms
             if len(t) >= 3 and t.lower() not in ticker_set_low and t.lower() not in vn_stopwords
         ]
-        evidence_blobs: list[str] = [
-            f"{s.heading} {s.content[:500]}" for s in sections[:8]
-        ]
+        evidence_blobs: list[str] = [f"{s.heading} {s.content[:500]}" for s in sections[:8]]
         for tbl in hydrated_tables[:6]:
             evidence_blobs.append(tbl.title)
             for row in tbl.rows[:40]:
@@ -3234,18 +3381,14 @@ def evaluate_evidence_sufficiency(
         for hop in graph_hops[:15]:
             evidence_blobs.append(f"{hop.src_label} {hop.relation_type} {hop.dst_label}")
         combined = " ".join(evidence_blobs).lower()
-        overlap = sum(
-            1 for t in q_terms if re.search(rf"(?<!\w){re.escape(t)}(?!\w)", combined, re.UNICODE)
-        )
+        overlap = sum(1 for t in q_terms if re.search(rf"(?<!\w){re.escape(t)}(?!\w)", combined, re.UNICODE))
         min_required = 1 if len(q_terms) <= 2 else max(2, int(len(q_terms) * 0.25))
 
         if sections:
             scores = [float(s.score) for s in sections]
             max_score = max(scores, default=0.0)
             low_score_and_low_overlap = 0.0 < max_score < 0.08 and bool(q_terms) and overlap < min_required
-            zero_overlap_mid_low_score = (
-                0.0 < max_score < 0.35 and len(q_terms) >= 2 and overlap == 0
-            )
+            zero_overlap_mid_low_score = 0.0 < max_score < 0.35 and len(q_terms) >= 2 and overlap == 0
             if low_score_and_low_overlap or zero_overlap_mid_low_score:
                 extra_bs.append(
                     DeclaredBlindspotItem(
@@ -3349,10 +3492,7 @@ def _select_table_rows_for_prompt(
     if total_rows <= max_rows:
         candidate_indices = list(range(total_rows))
     else:
-        q_terms = {
-            tok.lower()
-            for tok in re.findall(r"[^\W\d_]{2,}", query or "", flags=re.UNICODE)
-        }
+        q_terms = {tok.lower() for tok in re.findall(r"[^\W\d_]{2,}", query or "", flags=re.UNICODE)}
         chosen: set[int] = set(range(min(15, total_rows)))
         chosen.update(range(max(0, total_rows - 5), total_rows))
         for idx, row in enumerate(all_rows):
@@ -3418,10 +3558,7 @@ def _build_synthesis_messages(
         )
         for t in hydrated_tables
     ]
-    calc_lines = [
-        f"[{c.calc_id}] {c.description}: {c.formula} = {c.formatted}"
-        for c in calculator_traces
-    ]
+    calc_lines = [f"[{c.calc_id}] {c.description}: {c.formula} = {c.formatted}" for c in calculator_traces]
     kg_lines = [
         (
             f"[KG:{h.layer}|{h.verification_tier}] {h.src_label} -[{h.relation_type}]-> "
@@ -3449,8 +3586,7 @@ def _build_synthesis_messages(
         )
 
     system_prompt = (
-        persona
-        + f"Point-in-Time boundary: {as_of_date.isoformat()}. NEVER reference facts after this date. "
+        persona + f"Point-in-Time boundary: {as_of_date.isoformat()}. NEVER reference facts after this date. "
         "Answer in the exact language of the user query (Vietnamese or English). "
         "Every factual claim MUST cite its exact evidence badge like [C1], [C2] "
         "(ONLY use badges present in VERIFIED DOCUMENT EXCERPTS). "
@@ -3504,17 +3640,14 @@ def _deterministic_grounded_fallback_answer(
     if hydrated_tables:
         for t in hydrated_tables[:2]:
             parts.append(
-                f"- Bảng **{t.title}** ({t.sub_doc_slot}·P{t.page_from}, "
-                f"trạng thái `{t.verification_status}`)."
+                f"- Bảng **{t.title}** ({t.sub_doc_slot}·P{t.page_from}, trạng thái `{t.verification_status}`)."
             )
     if calculator_traces:
         for c in calculator_traces[:3]:
             parts.append(f"- [{c.calc_id}] {c.description}: **{c.formatted}**.")
     if graph_hops:
         for h in graph_hops[:3]:
-            parts.append(
-                f"- [KG: {h.verification_tier}] {h.src_label} -> {h.relation_type} -> {h.dst_label}."
-            )
+            parts.append(f"- [KG: {h.verification_tier}] {h.src_label} -> {h.relation_type} -> {h.dst_label}.")
     return "\n".join(parts)
 
 
@@ -3604,9 +3737,7 @@ class ResearchChatOrchestrator:
         if ordered and "*" not in allowed:
             unauthorized = [t for t in ordered if t not in allowed]
             if unauthorized:
-                raise ForbiddenError(
-                    f"Ticker scope not authorized by Continuum principal: {', '.join(unauthorized)}"
-                )
+                raise ForbiddenError(f"Ticker scope not authorized by Continuum principal: {', '.join(unauthorized)}")
         return ordered
 
     async def _discover_available_tickers(
@@ -3646,9 +3777,7 @@ class ResearchChatOrchestrator:
             if as_of_date is not None:
                 kg_filters.extend([KgNode.effective_from <= as_of_date, KgNode.valid_to > as_of_date])
             kg_rows = (
-                await self._session.execute(
-                    select(KgNode.ticker, KgNode.label).where(*kg_filters).limit(2000)
-                )
+                await self._session.execute(select(KgNode.ticker, KgNode.label).where(*kg_filters).limit(2000))
             ).all()
             for tk, lbl in kg_rows:
                 sym = str(tk or "").strip().upper()
@@ -4088,10 +4217,7 @@ class ResearchChatOrchestrator:
         from sag_agent.types import AgentMessage, CancellationToken, ModelProvider, ModelRequest
 
         if isinstance(self._llm, ModelProvider):
-            agent_msgs = tuple(
-                AgentMessage(role=m.get("role", "user"), content=m.get("content", ""))
-                for m in messages
-            )
+            agent_msgs = tuple(AgentMessage(role=m.get("role", "user"), content=m.get("content", "")) for m in messages)
             parts: list[str] = []
             in_tok = 0
             out_tok = 0
@@ -4224,9 +4350,7 @@ class ResearchChatOrchestrator:
             else:
                 mem_ctx = session_ledger.to_prompt_context()
                 cross_block = (
-                    "\n\n".join(
-                        b for b in (smart_read.tier0_prompt_block, smart_read.tier2_prompt_block) if b
-                    )
+                    "\n\n".join(b for b in (smart_read.tier0_prompt_block, smart_read.tier2_prompt_block) if b)
                     if mem_on and (cross_mems or cross_sess)
                     else ""
                 )
@@ -4328,12 +4452,8 @@ class ResearchChatOrchestrator:
             )
             for bs in sc_ver.blindspots:
                 blindspots.append(DeclaredBlindspotItem(**bs))
-            hallucinated_mem_count = sum(
-                1 for b in sc_ver.blindspots if b.get("code") == "HALLUCINATED_MEMORY_ID"
-            )
-            hallucinated_cid_count = sum(
-                1 for b in sc_ver.blindspots if b.get("code") == "HALLUCINATED_CITATION_ID"
-            )
+            hallucinated_mem_count = sum(1 for b in sc_ver.blindspots if b.get("code") == "HALLUCINATED_MEMORY_ID")
+            hallucinated_cid_count = sum(1 for b in sc_ver.blindspots if b.get("code") == "HALLUCINATED_CITATION_ID")
             answer = _prepend_verification_warning_banner(sc_ver.sanitized_answer or answer, blindspots)
 
         yield ("delta", {"text": answer})
@@ -4363,9 +4483,7 @@ class ResearchChatOrchestrator:
             else []
         )
         linked_sess_list = (
-            list(smart_read.linked_sessions)
-            if smart_read is not None and smart_read.mode_applied == "on"
-            else []
+            list(smart_read.linked_sessions) if smart_read is not None and smart_read.mode_applied == "on" else []
         )
         metadata = ResearchChatMetadata(
             mode="RESEARCH_CHAT_V2",
@@ -4472,9 +4590,7 @@ class ResearchChatOrchestrator:
                 else self._table_store
             ),
             retriever_override=(
-                None
-                if (use_isolated_stores and isinstance(self._retriever, SAGRetrieverAdapter))
-                else self._retriever
+                None if (use_isolated_stores and isinstance(self._retriever, SAGRetrieverAdapter)) else self._retriever
             ),
             reranker=self._reranker,
             enable_kg=request.enable_kg,
@@ -4526,9 +4642,7 @@ class ResearchChatOrchestrator:
         first_orchestrator_delta_ms: int | None = None
 
         async def _on_stage(stage_name: str, status: str, detail_msg: str) -> None:
-            await event_queue.put(
-                ("stage", {"stage": stage_name, "status": status, "detail": {"message": detail_msg}})
-            )
+            await event_queue.put(("stage", {"stage": stage_name, "status": status, "detail": {"message": detail_msg}}))
 
         async def _on_delta(text_chunk: str) -> None:
             nonlocal first_orchestrator_delta_ms
@@ -4588,11 +4702,17 @@ class ResearchChatOrchestrator:
             active_brief = raw_agent_out.brief
             verdict_cards = raw_agent_out.verdict_cards
             outcome_rolling_summary = raw_agent_out.rolling_summary
+            outcome_located_tickers = list(raw_agent_out.located_tickers)
+            outcome_story_map = raw_agent_out.story_map
+            outcome_story_workspace = raw_agent_out.story_workspace
         else:
             outcome = raw_agent_out
             active_brief = None
             verdict_cards = []
             outcome_rolling_summary = None
+            outcome_located_tickers = []
+            outcome_story_map = None
+            outcome_story_workspace = None
         activity_log.extend(outcome.activity_log)
 
         for raw_bs in outcome.extra_blindspots:
@@ -4611,8 +4731,7 @@ class ResearchChatOrchestrator:
                 DeclaredBlindspotItem(
                     code="OUT_OF_PIT_WINDOW",
                     reason=(
-                        f"Filtered {pit_filtered_count} post-cutoff document sections "
-                        f"(published_date > {as_of_date})."
+                        f"Filtered {pit_filtered_count} post-cutoff document sections (published_date > {as_of_date})."
                     ),
                     scope="retrieval",
                 )
@@ -4696,9 +4815,13 @@ class ResearchChatOrchestrator:
         )
 
         brief_tks = list(active_brief.entities.tickers) if active_brief is not None else []
-        expanded_tickers = list(
-            dict.fromkeys([*explicit_tickers, *brief_tks, *evidence.touched_tickers])
-        )[:MAX_TICKERS_PER_REQUEST]
+        expanded_tickers = resolve_brief_expanded_tickers(
+            explicit_tickers=explicit_tickers,
+            brief_tickers=brief_tks,
+            located_tickers=outcome_located_tickers,
+            touched_tickers=evidence.touched_tickers,
+            max_tickers=MAX_TICKERS_PER_REQUEST,
+        )
         primary = expanded_tickers[0] if expanded_tickers else (request.ticker or "").strip().upper()
 
         if evidence.unknown_requested_tickers:
@@ -4871,9 +4994,7 @@ class ResearchChatOrchestrator:
                 quote=str(c.get("quote") or ""),
                 quote_hash=str(c.get("quote_hash") or ""),
                 verified=False,
-                evidence_origin=(
-                    "CROSS_REF" if c.get("evidence_origin") == "CROSS_REF" else "PRIMARY"
-                ),
+                evidence_origin=("CROSS_REF" if c.get("evidence_origin") == "CROSS_REF" else "PRIMARY"),
                 rejection_reason=str(c.get("rejection_reason") or "") or None,
             )
             for c in ver_res.rejected_citations
@@ -4886,12 +5007,8 @@ class ResearchChatOrchestrator:
                 blindspots.append(DeclaredBlindspotItem(**bs))
 
         final_answer = _prepend_verification_warning_banner(final_answer, blindspots)
-        hallucinated_cid_count = sum(
-            1 for b in ver_res.blindspots if b.get("code") == "HALLUCINATED_CITATION_ID"
-        )
-        hallucinated_mem_count = sum(
-            1 for b in ver_res.blindspots if b.get("code") == "HALLUCINATED_MEMORY_ID"
-        )
+        hallucinated_cid_count = sum(1 for b in ver_res.blindspots if b.get("code") == "HALLUCINATED_CITATION_ID")
+        hallucinated_mem_count = sum(1 for b in ver_res.blindspots if b.get("code") == "HALLUCINATED_MEMORY_ID")
         audited_evidence_total = (
             len(ver_res.verified_citations)
             + len(ver_res.rejected_citations)
@@ -4959,12 +5076,8 @@ class ResearchChatOrchestrator:
                 else latency_ms
             )
         )
-        recalled_mem_models = [
-            RecalledMemoryItem(**m) for m in evidence.recalled_memories.values()
-        ]
-        linked_sess_models = [
-            LinkedSessionItem(**s) for s in evidence.linked_sessions.values()
-        ]
+        recalled_mem_models = [RecalledMemoryItem(**m) for m in evidence.recalled_memories.values()]
+        linked_sess_models = [LinkedSessionItem(**s) for s in evidence.linked_sessions.values()]
         recalled_mem_telemetry_count = max(
             len(recalled_mem_models),
             smart_read.total_recalled_count if smart_read is not None else 0,
@@ -4987,6 +5100,8 @@ class ResearchChatOrchestrator:
             tool_traces=tool_traces,
             activity_log=activity_log,
             research_brief=active_brief.to_dict() if active_brief is not None else None,
+            story_map=outcome_story_map,
+            story_workspace=outcome_story_workspace,
             verdict_cards=[c.to_dict() for c in verdict_cards],
             calculator_traces=calculator_traces,
             graph_hops=graph_hops,
@@ -5041,6 +5156,15 @@ class ResearchChatOrchestrator:
                 latency_ms=latency_ms,
             ),
         )
+        if outcome_story_workspace and request.session_id:
+            from sag_api.research.session_memory import (
+                SessionStoryWorkspace,
+                store_session_story_workspace,
+            )
+
+            ws_to_save = SessionStoryWorkspace.from_dict(outcome_story_workspace)
+            if ws_to_save is not None:
+                store_session_story_workspace(request.session_id, ws_to_save)
         yield ("done", {"answer": final_answer, "metadata": metadata.model_dump(mode="json")})
 
     async def stream_chat(
@@ -5053,6 +5177,7 @@ class ResearchChatOrchestrator:
         from sag_agent.types import ModelProvider
         from sag_api.research.session_memory import (
             build_financial_zeromem_ledger,
+            get_session_story_workspace,
             should_include_recent_pairs,
         )
         from sag_api.research.user_memory_read import (
@@ -5072,6 +5197,16 @@ class ResearchChatOrchestrator:
             request.history,
             request_as_of_date=as_of_date,
         )
+        if request.session_id:
+            for tk_prev in session_ledger.all_session_tickers:
+                if tk_prev not in session_ledger.story_workspaces:
+                    cached_ws = get_session_story_workspace(
+                        request.session_id,
+                        tk_prev,
+                        request_as_of_date=as_of_date,
+                    )
+                    if cached_ws is not None:
+                        session_ledger.story_workspaces[tk_prev] = cached_ws
         if session_ledger.quarantined_future_turns > 0:
             blindspots.append(
                 DeclaredBlindspotItem(
@@ -5125,9 +5260,7 @@ class ResearchChatOrchestrator:
         router_state = session_ledger.to_router_state()
         router_state["has_user_memories"] = has_user_mems
         if explicit_tickers:
-            merged_active = list(
-                dict.fromkeys([*explicit_tickers, *(router_state.get("active_tickers") or ())])
-            )
+            merged_active = list(dict.fromkeys([*explicit_tickers, *(router_state.get("active_tickers") or ())]))
             router_state["active_tickers"] = merged_active
 
         pleasantry_reply = _pure_pleasantry_reply(request.query, explicit_tickers=explicit_tickers)
@@ -5197,8 +5330,7 @@ class ResearchChatOrchestrator:
         embedder_mem = None
         mem_need = str(route_decision.get("memory_recall_need") or "none")
         is_casual_short_circuit = bool(
-            route_decision.get("is_short_circuit")
-            and route_decision.get("short_circuit_kind") == "chitchat_casual"
+            route_decision.get("is_short_circuit") and route_decision.get("short_circuit_kind") == "chitchat_casual"
         )
         if (
             has_user_mems
@@ -5331,9 +5463,7 @@ class ResearchChatOrchestrator:
         history_tickers: list[str] = []
         if not explicit_tickers and session_ledger.valid_turns:
             for tk in session_ledger.active_episode_tickers:
-                if tk not in history_tickers and (
-                    not available_tickers or tk in available_tickers
-                ):
+                if tk not in history_tickers and (not available_tickers or tk in available_tickers):
                     history_tickers.append(tk)
             if not history_tickers and pit_safe_history_dicts:
                 for msg in reversed(pit_safe_history_dicts[-6:]):
@@ -5483,8 +5613,7 @@ class ResearchChatOrchestrator:
         bridge_queries = extract_missing_bridge_queries(primary_sections, query=resolved_query, max_bridges=2)
         if bridge_queries and self._retriever is not None and expanded_tickers:
             seen_sec_keys = {
-                (s.document_version_id, s.page_from, normalize_ws(s.content)[:80])
-                for s in primary_sections
+                (s.document_version_id, s.page_from, normalize_ws(s.content)[:80]) for s in primary_sections
             }
             hop2_added = 0
             for bq in bridge_queries:
@@ -5534,9 +5663,7 @@ class ResearchChatOrchestrator:
             )
 
         fallback_explicit = explicit_tickers if not primary_sections else ()
-        cross_ref_targets = list(
-            dict.fromkeys([*uncovered_requested, *expanded_tickers, *fallback_explicit])
-        )
+        cross_ref_targets = list(dict.fromkeys([*uncovered_requested, *expanded_tickers, *fallback_explicit]))
         should_run_cross_ref = bool(cross_ref_targets) and (
             bool(uncovered_requested)
             or not primary_sections
@@ -5563,8 +5690,7 @@ class ResearchChatOrchestrator:
             for ver_id, blks in xref_res.canonical_blocks.items():
                 all_blocks_by_version.setdefault(ver_id, list(blks))
             primary_keys = {
-                (s.document_version_id, s.page_from, normalize_ws(s.content)[:80])
-                for s in primary_sections
+                (s.document_version_id, s.page_from, normalize_ws(s.content)[:80]) for s in primary_sections
             }
             for sec in xref_res.sections:
                 if sec.published_date > as_of_date:
@@ -5599,9 +5725,9 @@ class ResearchChatOrchestrator:
                     )
                 cross_ref_sections.append(sec)
             if cross_ref_sections:
-                cross_ref_sections = apply_slot_ranking_prior(
-                    cross_ref_sections, query=resolved_query, mode=chat_mode
-                )[:xref_budget]
+                cross_ref_sections = apply_slot_ranking_prior(cross_ref_sections, query=resolved_query, mode=chat_mode)[
+                    :xref_budget
+                ]
 
         # Classify tickers with 0 direct filings: NO_DIRECT_FILING (if CROSS-REF found) vs NO_DOC_COVERAGE
         no_direct_candidates = list(uncovered_requested)
@@ -5617,12 +5743,7 @@ class ResearchChatOrchestrator:
                     for s in cross_ref_sections
                     if s.ticker.upper() != tk_u
                     and (
-                        tk_u
-                        in {
-                            part.strip().upper()
-                            for part in (s.cross_ref_target or "").split(",")
-                            if part.strip()
-                        }
+                        tk_u in {part.strip().upper() for part in (s.cross_ref_target or "").split(",") if part.strip()}
                         or re.search(rf"(?<![A-Za-z0-9_]){re.escape(tk_u)}(?![A-Za-z0-9_])", s.content, re.IGNORECASE)
                     )
                 }
@@ -5661,8 +5782,7 @@ class ResearchChatOrchestrator:
                 DeclaredBlindspotItem(
                     code="OUT_OF_PIT_WINDOW",
                     reason=(
-                        f"Filtered {pit_filtered_count} post-cutoff document sections "
-                        f"(published_date > {as_of_date})."
+                        f"Filtered {pit_filtered_count} post-cutoff document sections (published_date > {as_of_date})."
                     ),
                     scope="retrieval",
                 )
@@ -5686,16 +5806,15 @@ class ResearchChatOrchestrator:
         # ── Stage 3: 3-Layer KG Graph Hop (Multi-Ticker Aware) ───────────────
         yield ("stage", {"stage": "graph_hop", "status": "running", "detail": {"enable_kg": request.enable_kg}})
         graph_hops: list[GraphHopItem] = []
-        kg_target_tickers = expanded_tickers[:MAX_TICKERS_PER_REQUEST] if expanded_tickers else (
-            [primary] if primary else []
+        kg_target_tickers = (
+            expanded_tickers[:MAX_TICKERS_PER_REQUEST] if expanded_tickers else ([primary] if primary else [])
         )
         if request.enable_kg and self._kg_store is not None and kg_target_tickers:
             seen_hops: set[tuple[str, str, str, str, str]] = set()
             for kg_tk in kg_target_tickers:
                 subgraph = await self._kg_store.get_subgraph_for_ticker(kg_tk, as_of_date)
                 node_labels = {
-                    str(n["node_id"]): str(n.get("label") or n["node_id"])
-                    for n in subgraph.get("nodes", [])
+                    str(n["node_id"]): str(n.get("label") or n["node_id"]) for n in subgraph.get("nodes", [])
                 }
                 for e in subgraph.get("edges", []):
                     eff = str(e.get("effective_from") or as_of_date.isoformat())[:10]
@@ -5735,8 +5854,7 @@ class ResearchChatOrchestrator:
                     dst_lbl = node_labels.get(tgt, tgt)
                     hop_key = ("MACRO", src_lbl, "MACRO_SENSITIVE_TO", dst_lbl, eff)
                     if hop_key in seen_hops or any(
-                        h.layer == "MACRO" and factor in h.src_label and tgt in h.dst_label
-                        for h in graph_hops
+                        h.layer == "MACRO" and factor in h.src_label and tgt in h.dst_label for h in graph_hops
                     ):
                         continue
                     seen_hops.add(hop_key)
@@ -5852,9 +5970,7 @@ class ResearchChatOrchestrator:
         if not has_any_evidence:
             if not any(b.code in ("NO_DOC_COVERAGE", "LOW_RELEVANCE_EVIDENCE") for b in blindspots):
                 avail_hint = (
-                    f" (các mã đã nạp: {', '.join(sorted(available_tickers)[:20])})"
-                    if available_tickers
-                    else ""
+                    f" (các mã đã nạp: {', '.join(sorted(available_tickers)[:20])})" if available_tickers else ""
                 )
                 scope_str = ",".join(expanded_tickers or uncovered_requested) or "universe"
                 blindspots.append(
@@ -5978,9 +6094,7 @@ class ResearchChatOrchestrator:
         )
         legacy_port_snaps = dict(smart_read.portfolio_by_symbol) if smart_read is not None else {}
         legacy_linked_sess = (
-            dict(smart_read.sessions_by_badge)
-            if smart_read is not None and smart_read.mode_applied == "on"
-            else {}
+            dict(smart_read.sessions_by_badge) if smart_read is not None and smart_read.mode_applied == "on" else {}
         )
 
         ver_res = verify_citations(
@@ -6011,9 +6125,7 @@ class ResearchChatOrchestrator:
                 quote=str(c.get("quote") or ""),
                 quote_hash=str(c.get("quote_hash") or ""),
                 verified=False,
-                evidence_origin=(
-                    "CROSS_REF" if c.get("evidence_origin") == "CROSS_REF" else "PRIMARY"
-                ),
+                evidence_origin=("CROSS_REF" if c.get("evidence_origin") == "CROSS_REF" else "PRIMARY"),
                 rejection_reason=str(c.get("rejection_reason") or "") or None,
             )
             for c in ver_res.rejected_citations
@@ -6037,17 +6149,11 @@ class ResearchChatOrchestrator:
                 blindspots.append(DeclaredBlindspotItem(**bs))
 
         final_answer = _prepend_verification_warning_banner(final_answer, blindspots)
-        hallucinated_cid_count = sum(
-            1 for b in ver_res.blindspots if b.get("code") == "HALLUCINATED_CITATION_ID"
-        )
-        hallucinated_mem_count = sum(
-            1 for b in ver_res.blindspots if b.get("code") == "HALLUCINATED_MEMORY_ID"
-        )
+        hallucinated_cid_count = sum(1 for b in ver_res.blindspots if b.get("code") == "HALLUCINATED_CITATION_ID")
+        hallucinated_mem_count = sum(1 for b in ver_res.blindspots if b.get("code") == "HALLUCINATED_MEMORY_ID")
         llm_used = bool(has_any_evidence and self._llm is not None and getattr(self._llm, "configured", True))
         active_llm_model = (
-            settings.llm_model
-            if llm_used
-            else ("deterministic_fallback" if has_any_evidence else "abstained")
+            settings.llm_model if llm_used else ("deterministic_fallback" if has_any_evidence else "abstained")
         )
 
         yield (
@@ -6091,9 +6197,7 @@ class ResearchChatOrchestrator:
                 else []
             ),
             linked_sessions=(
-                list(smart_read.linked_sessions)
-                if smart_read is not None and smart_read.mode_applied == "on"
-                else []
+                list(smart_read.linked_sessions) if smart_read is not None and smart_read.mode_applied == "on" else []
             ),
             portfolio_snapshot_used=bool(legacy_port_snaps),
             telemetry=ResearchTelemetry(

@@ -129,6 +129,16 @@ _FACT_SYNONYMS: dict[str, str] = {
     "eps": "eps_basic",
     "eps_ttm": "vr_eps_ttm",
     "bvps": "vr_bvps",
+    "associate_profit": "equity_investment_income",
+    "associate_income": "equity_investment_income",
+    "jv_profit": "equity_investment_income",
+    "jv_income": "equity_investment_income",
+    "share_of_associate_profit": "equity_investment_income",
+    "share_of_jv_profit": "equity_investment_income",
+    "minority_interest": "minority_interest_bs",
+    "nci": "minority_interest_bs",
+    "financial_revenue": "financial_income",
+    "ebit": "operating_profit",
 }
 
 _KPI_SYNONYMS: dict[str, str] = {
@@ -162,6 +172,8 @@ _KPI_SYNONYMS: dict[str, str] = {
     "credit_growth": "loan_growth_yoy",
     "deposit_growth": "deposit_growth_yoy",
     "llr_to_loans": "reserve_to_loans",
+    "payout_ratio": "dividend_payout",
+    "sga_ratio": "sga_to_revenue",
 }
 
 _METRIC_SYNONYMS: dict[str, str] = {
@@ -195,8 +207,9 @@ BRIEF_STATIC_SYSTEM_PROMPT = (
     "QUY TẮC HIỂN THỊ SUY LUẬN (VISIBLE ANALYST THINKING — ĐƯỢC HIỂN THỊ TRỰC TIẾP CHO NHÀ ĐẦU TƯ):\n"
     "- Phần suy luận (`<think>` / reasoning) sẽ hiển thị trực tiếp trên giao diện cho Môi giới & Nhà đầu tư đọc.\n"
     "- Hãy viết suy luận hoàn toàn bằng ngôn ngữ chuyên môn phân tích chứng khoán tự nhiên bằng tiếng Việt "
-    "(3–5 ý ngắn gọn, dưới 120 từ): nêu rõ mối quan tâm thực sự của người hỏi, giả định nào cần kiểm chứng trước, "
-    "và các khoản mục báo cáo tài chính / dòng tiền / thuyết minh trọng yếu cần đối chiếu.\n"
+    "(khoảng 120–220 từ, tối đa 4–5 ý súc tích: nêu rõ mối quan tâm thực sự của người hỏi, các mạch câu chuyện và "
+    "khoản mục thuyết minh kế toán BCTC/ĐHĐCĐ cần đối chiếu chéo rồi đóng `</think>` — KHÔNG viết nháp sẵn cả khối "
+    "kết quả dài dòng trong suy luận!).\n"
     "- TUYỆT ĐỐI CẤM nhắc tới từ `JSON`, `schema`, `prompt`, `token`, `tier`, hoặc BẤT KỲ tên trường/biến tiếng Anh "
     "nội bộ nào (như `user_concern`, `answer_shape`, `entities`, `premises_to_check`, `claims`, `needs_clarification`, "
     "`clarifying_question`, `candidate_search`, `budget_tier`, `sector_pulse`, `market_outlook`, "
@@ -243,20 +256,25 @@ BRIEF_STATIC_SYSTEM_PROMPT = (
     'điền 2–4 mã đầu ngành đại diện từ Bản đồ Toàn cảnh vào `"tickers"`, đặt ý `K1` dùng `"pulse:market"` để lấy '
     "nhịp đập VN-Index, thanh khoản, khối ngoại, vĩ mô & xoay trục ngành, và ý `K2`–`K3` dùng "
     '`"doc:QUARTER_NOTES,AGM_TARGETS,BCTN_CORE|..."` để khai thác các động lực chính sách & chuyển dịch cấu trúc.\n'
-    "4. Tư duy Chuyên gia Buy-Side (TAM GIÁC: CÂU CHUYỆN — MẠNG LƯỚI QUAN HỆ 2 CHIỀU — ĐỐI CHỨNG TIỀN THẬT):\n"
-    "   - Con số BCTC chỉ là chỉ báo trễ, nhưng câu chuyện không có dòng tiền kiểm chứng lại là bẫy PR! Khi phân tích "
-    "doanh nghiệp có tài liệu PDF/Qdrant, hãy thiết kế 3–4 nhánh `claims` chạy song song (`depends_on: []`) soi chiếu "
-    "lẫn nhau (TUYỆT ĐỐI không chép mã kỹ thuật tiếng Anh vào từ khóa sau dấu `|` của `doc:`):\n"
-    "     + (1) Cỗ máy Câu chuyện & Vũ khí Cạnh tranh dẫn trước (`doc:AGM_TARGETS,BCTN_CORE|...` + `kpi:*`): đơn hàng "
-    "ký mới/backlog, thị trường mở đường, nhân sự HĐQT/lãnh đạo bảo chứng niềm tin, công nghệ/sản phẩm giải bài toán "
-    "khách hàng, hoặc chính sách/định mức mới mở khóa biên lợi nhuận.\n"
-    "     + (2) Mạng lưới Quan hệ & Hệ sinh thái 2 chiều (`kg` + `doc:BCTC_AUDITED,QUARTER_NOTES,AGM_TARGETS|...`): "
-    "luôn nhìn cả 2 mặt — cộng hưởng từ công ty con/liên kết/cổ tức tiền mặt về mẹ & thu xếp vốn hệ sinh thái VS. rủi "
-    "ro phơi nhiễm giao dịch bên liên quan, cạnh tranh từ đối thủ trực tiếp và độ nhạy tỷ giá/lãi suất.\n"
-    "     + (3) Mũi khoan Đối chứng Tiền thật & Chất lượng Tài sản (`risk`, `agm`, `fact:cfo`, `kpi:cfo_to_npat`, "
-    "`kpi:fcf`, `kpi:inventory_days` cho phi tài chính; hoặc `fact:vr_casa_ratio`, `fact:vr_npl_ratio`, "
-    "`fact:credit_provision_expense`, `kpi:cir` cho ngân hàng): kiểm chứng xem câu chuyện ở ĐHĐCĐ có thực sự chuyển "
-    "hóa thành dòng tiền mặt và chất lượng bảng cân đối khỏe mạnh hay đang nghẽn ở phải thu/tồn kho.\n"
+    "4. ĐẢO CỰC TƯ DUY 180° — GIẢI MÃ CÂU CHUYỆN DOANH NGHIỆP TỰ SINH (EMERGENT STORY-FIRST, KHÔNG OVERFIT):\n"
+    "   - CÂU CHUYỆN LÀ NHÂN VẬT CHÍNH, CON SỐ & VĨ MÔ LÀ VŨ KHÍ CHỨNG MINH: Tuyệt đối KHÔNG lên đề bài kiểu liệt kê "
+    "tỷ số kế toán theo ngăn kéo! Hãy đọc xuyên suốt Mặt phẳng Văn bản Xuyên Thời Gian + Dấu chân Số & Địa hình Vĩ mô "
+    "để tự nối các mảnh ghép rời rạc thành **con đường câu chuyện riêng biệt của chính mã đó (`story_map`)**:\n"
+    "     + Với tập đoàn đa chuỗi / chuyển giao thế hệ tăng trưởng: nhận diện từng mạch câu chuyện chuyển tiếp "
+    "xuyên kỳ (từ nền tảng/giới hạn cũ -> phép thử/chìa khóa mở đường -> mũi tiến công hiện tại -> đích đến dài hạn) "
+    "VÀ điền `portfolio_role_map` phân vai rõ mảng nào là trụ cột nuôi lợi nhuận hôm nay, mảng nào là động lực trung "
+    "hạn, mảng/liên doanh nào là hạt giống mở không gian thập kỷ tới (không nhập nhằng vai trò giữa các mảng!).\n"
+    "     + Với doanh nghiệp đơn tài sản / thu hoạch cổ tức / chu kỳ hàng hóa / ngân hàng / công nghệ B2B: chỉ dựng "
+    "ĐÚNG 1–2 mạch câu chuyện phản ánh vật lý kinh doanh thật sự của nó (đặt `portfolio_role_map: []`, TUYỆT ĐỐI "
+    "KHÔNG bịa ra 'bước thử nghiệm' hay 'bàn cờ đa mảng' khi dữ liệu không có).\n"
+    "   - Thiết kế `claims` (`K1`..`K4`, `depends_on: []`) bám trực tiếp vào từng mạch câu chuyện vừa phát hiện để "
+    "khoan sâu bằng chứng chữ (`doc:AGM_TARGETS,BCTN_CORE,QUARTER_NOTES|...`, `kg`, `agm`) kết hợp đúng chỉ tiêu "
+    "số/rủi ro (`kpi:*`, `fact:*`, `risk`, `peers`) làm bằng chứng mài sắc câu chuyện đó; khi câu hỏi liên quan tới "
+    "quy mô đóng góp công ty con/liên doanh, chất lượng công nợ phải thu hay thay đổi hợp nhất, BẮT BUỘC kèm truy vấn "
+    "`doc:BCTC_AUDITED,QUARTER_NOTES|...` nhắm thẳng vào khoản mục thuyết minh kế toán tương ứng (ví dụ `'đầu tư vào "
+    "công ty liên doanh liên kết vốn góp lợi nhuận'`, `'phải thu ngắn hạn của khách hàng'`, `'báo cáo bộ phận'`); đồng "
+    "thời có thể viết `codemode_steps` (từ các biến có sẵn trong `StoryProofSDK`) để đo quy mô quy thuộc theo % sở "
+    "hữu, chặn biên lợi nhuận hoặc đo tác động lãi suất/tỷ giá Vĩ mô.\n"
     "   - Phân biệt rõ câu hỏi KHÁCH QUAN vs. KHẨU VỊ CÁ NHÂN: Nếu nhà đầu tư hỏi phân tích khách quan doanh nghiệp, "
     "ngành hoặc thị trường, giữ `needs_clarification: false` và trả lời khách quan ngay — CHỈ đưa `mem` vào trọng tâm "
     "khi người hỏi hỏi về mức độ phù hợp với bản thân/danh mục hoặc sàng lọc không nêu tiêu chí!\n"
@@ -299,8 +317,24 @@ BRIEF_STATIC_SYSTEM_PROMPT = (
     '    {"id": "P1", "statement": "...", "evidence": ["fact:...", "kpi:..."], "period": "Q3/2026", "depends_on": []}\n'
     "  ],\n"
     '  "claims": [\n'
-    '    {"id": "K1", "statement": "...", "evidence": ["fact:...", "risk"], "period": "Q3/2026", "depends_on": []}\n'
+    '    {"id": "K1", "statement": "...", "evidence": ["doc:...", "kpi:...", "risk"], '
+    '"period": "Q3/2026", "depends_on": []}\n'
     "  ],\n"
+    '  "story_map": {\n'
+    '    "core_thesis": "1-2 câu đúc kết câu chuyện lớn nhất đang định hình doanh nghiệp",\n'
+    '    "story_arcs": [\n'
+    "      {\n"
+    '        "arc_id": "S1",\n'
+    '        "title": "Tên mạch câu chuyện thực tế của doanh nghiệp",\n'
+    '        "nodes": [{"kind": "ORIGIN_CONTEXT|ENABLER_PROOF|ACTIVE_THRUST|HORIZON_PAYOFF|FRICTION_BOUNDARY", '
+    '"summary": "..."}],\n'
+    '        "proof_skills": ["guidance_runrate_proof"]\n'
+    "      }\n"
+    "    ],\n"
+    '    "portfolio_role_map": [{"unit": "Tên mảng/JV", "role": "Vai trò thực chất", "horizon": "Khung thời gian"}],\n'
+    '    "codemode_steps": [{"var": "ten_bien", "formula": "bieu_thuc_tu_bien_StoryProofSDK", '
+    '"description": "...", "format_style": "percent|ratio|number"}]\n'
+    "  },\n"
     '  "ambiguities": [],\n'
     '  "assumptions": [],\n'
     '  "needs_clarification": false,\n'
@@ -408,9 +442,10 @@ class ResearchBrief:
     needs_clarification: bool = False
     clarifying_question: str | None = None
     budget_tier: BudgetTier = "standard"
+    story_map: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "user_concern": self.user_concern,
             "answer_shape": self.answer_shape,
             "entities": self.entities.to_dict(),
@@ -422,6 +457,9 @@ class ResearchBrief:
             "clarifying_question": self.clarifying_question,
             "budget_tier": self.budget_tier,
         }
+        if self.story_map:
+            out["story_map"] = dict(self.story_map)
+        return out
 
 
 @dataclass
@@ -655,6 +693,26 @@ def canonicalize_evidence_spec(raw_ev: Any) -> tuple[str | None, str | None]:
     return None, f"Loại bằng chứng `{txt}` không hợp lệ."
 
 
+_USER_PREMISE_CUE_RE = re.compile(
+    r"(?:\btại\s+sao\b|\bvì\s+sao\b|\bcó\s+phải\b|\bthật\s+không\b|\bđúng\s+không\b|"
+    r"\bnghe\s+nói\b|\btin\s+đồn\b|chưa\s+bằng\s+nửa|nhỏ\s+hơn\s+nửa|tăng\s+bằng\s+lần|"
+    r"tăng\s+đột\s+biến|tăng\s+gấp\s+đôi|\bsập\b|lao\s+dốc|bốc\s+hơi|thua\s+lỗ|cắt\s+cổ\s+tức)",
+    re.IGNORECASE | re.UNICODE,
+)
+_USER_SUPPLIED_METRIC_RE = re.compile(
+    r"\b\d+(?:[.,]\d+)?\s*(?:%|bps|tỷ|nghìn\s+tỷ|triệu|lần)\b",
+    re.IGNORECASE | re.UNICODE,
+)
+
+
+def query_has_explicit_user_premise(query: str) -> bool:
+    """Return True only when the user's own question states a causal/directional/numeric premise."""
+    clean = (query or "").strip()
+    if not clean:
+        return False
+    return bool(_USER_PREMISE_CUE_RE.search(clean) or _USER_SUPPLIED_METRIC_RE.search(clean))
+
+
 def validate_research_brief(
     raw: str | Mapping[str, Any],
     *,
@@ -664,6 +722,7 @@ def validate_research_brief(
     catalog_profiles: Sequence[Mapping[str, Any]] = (),
     chat_mode: str = "GENERAL",
     explicit_tickers: Sequence[str] = (),
+    query: str = "",
 ) -> BriefValidationOutcome:
     """Deterministically validate, canonicalize, and PIT/ACL-clamp a `ResearchBrief` (0 LLM tokens)."""
     errors: list[str] = []
@@ -910,6 +969,24 @@ def validate_research_brief(
         prefix="K",
         cap=CLAIM_BUDGET_BY_TIER[budget_tier],
     )
+    if premises and query.strip() and not query_has_explicit_user_premise(query):
+        # Deterministic Guardrail (Defect F4): NEVER lecture the user about assumptions they never made!
+        # Drop LLM-invented strawman premises completely whenever valid `claims` already exist.
+        premise_ids = {p.id for p in premises}
+        if not claims:
+            for prem in premises[: CLAIM_BUDGET_BY_TIER[budget_tier]]:
+                claims.append(
+                    ClaimSpec(
+                        id=f"K{len(claims) + 1}",
+                        statement=prem.statement,
+                        evidence=list(prem.evidence),
+                        period=prem.period,
+                        depends_on=[],
+                    )
+                )
+        premises = []
+        for cl in claims:
+            cl.depends_on = [d for d in cl.depends_on if d not in premise_ids]
 
     ambiguities = (
         [str(a).strip() for a in (payload.get("ambiguities") or ()) if isinstance(a, str) and a.strip()]
@@ -975,6 +1052,15 @@ def validate_research_brief(
             dropped_by_claim_id=dropped_by_claim_id,
         )
 
+    raw_story_map = payload.get("story_map")
+    validated_story_map: dict[str, Any] | None = None
+    if isinstance(raw_story_map, Mapping):
+        from sag_api.research.story_architect import parse_and_validate_story_map
+
+        sm_obj = parse_and_validate_story_map(raw_story_map, tickers=tickers)
+        if sm_obj.core_thesis or sm_obj.story_arcs:
+            validated_story_map = sm_obj.to_dict()
+
     brief = ResearchBrief(
         user_concern=user_concern,
         answer_shape=answer_shape,
@@ -990,6 +1076,7 @@ def validate_research_brief(
         needs_clarification=needs_clarification,
         clarifying_question=clarifying_question,
         budget_tier=budget_tier,
+        story_map=validated_story_map,
     )
     return BriefValidationOutcome(
         ok=True,
@@ -1050,7 +1137,9 @@ def build_brief_user_prompt(
             + " (Lưu ý: số liệu BCTC định lượng `FactSet`/`KPI` phủ toàn bộ ~400 mã trên sàn trong Core PG)."
         )
     if scope_briefing_context:
-        lines.append(f"- Dữ liệu Thực địa PIT theo Ống kính Câu hỏi:\n{scope_briefing_context[:2600]}")
+        lines.append(
+            f"- Dữ liệu Thực địa PIT, Dấu chân Số & Mặt phẳng Câu chuyện Xuyên kỳ:\n{scope_briefing_context[:9600]}"
+        )
     if session_context:
         lines.append(f"- Con trỏ trạng thái phiên:\n{session_context[:1800]}")
     if memory_context:
@@ -1065,9 +1154,16 @@ async def _collect_model_text(
     *,
     turn: int = 1,
     enable_thinking: bool = False,
+    thinking_budget: int | None = None,
     on_reasoning_delta: Callable[[str], Awaitable[None]] | None = None,
 ) -> tuple[str, Usage]:
-    meta: dict[str, Any] = {"enable_thinking": True} if enable_thinking else {}
+    meta: dict[str, Any] = {}
+    if enable_thinking:
+        meta["enable_thinking"] = True
+        if isinstance(thinking_budget, int) and thinking_budget > 0:
+            meta["thinking_budget"] = thinking_budget
+    else:
+        meta["enable_thinking"] = False
     req = ModelRequest(messages=tuple(messages), tools=(), turn=turn, metadata=meta)
     parts: list[str] = []
     saw_reasoning_delta = False
@@ -1223,6 +1319,7 @@ async def create_and_validate_brief(
     bellwether_tickers: Sequence[str] = (),
     history_messages: Sequence[AgentMessage] = (),
     enable_thinking: bool = False,
+    thinking_budget: int | None = None,
     on_reasoning_delta: Callable[[str], Awaitable[None]] | None = None,
     on_reasoning_reset: Callable[[], Awaitable[None]] | None = None,
     trace: TraceSink | None = None,
@@ -1258,6 +1355,7 @@ async def create_and_validate_brief(
             catalog_profiles=catalog_profiles,
             chat_mode=chat_mode,
             explicit_tickers=explicit_tickers,
+            query=query,
         )
 
     def _trace_attempt(attempt: int, raw_text: str, att_usage: Usage, att_out: BriefValidationOutcome) -> None:
@@ -1297,6 +1395,7 @@ async def create_and_validate_brief(
         base_messages,
         turn=1,
         enable_thinking=enable_thinking,
+        thinking_budget=thinking_budget,
         on_reasoning_delta=on_reasoning_delta,
     )
     outcome = _validate(raw_out)
@@ -1325,6 +1424,7 @@ async def create_and_validate_brief(
         retry_messages,
         turn=2,
         enable_thinking=enable_thinking,
+        thinking_budget=thinking_budget,
         on_reasoning_delta=on_reasoning_delta,
     )
     total_usage = usage.plus(retry_usage)

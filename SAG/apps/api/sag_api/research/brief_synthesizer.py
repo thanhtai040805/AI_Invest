@@ -46,9 +46,51 @@ from sag_api.research.tools.context import ResearchToolContext
 logger = logging.getLogger(__name__)
 
 _INLINE_CALC_BADGE_RE = re.compile(r"\[(CALC-\d+)\]")
-_INTERNAL_CLAIM_ID_RE = re.compile(r"(?:\s*\[(?:P|K)\d+\])+")
+_INTERNAL_CLAIM_ID_RE = re.compile(
+    r"\*\*\s*(?:\[(?:P\d+|K\d+|K_PROOF|S\d+)\]\s*)+\*\*"
+    r"|(?:\s*\[(?:theo\s+)?(?:P\d+|K\d+|K_PROOF|S\d+)(?:\s*[,;/và&]\s*(?:P\d+|K\d+|K_PROOF|S\d+))*\])+",
+    re.IGNORECASE,
+)
+_EMPTY_BOLD_RE = re.compile(r"(?<!\*)\*\*\s*\*\*(?!\*)")
+_LEAKED_SCRATCHPAD_PREAMBLE_RE = re.compile(
+    r"^\s*\*\*(?:Suy\s+luận\s+của\s+chuyên\s+gia[^\n*]*|Suy\s+nghĩ\s+nội\s+bộ[^\n*]*)\*\*"
+    r"\s*\n[\s\S]{1,1400}?\n---\s*\n+",
+    re.IGNORECASE | re.UNICODE,
+)
+_LEAKED_ITALIC_OUTLINE_PREAMBLE_RE = re.compile(
+    r"^\s*\*(?!\*)([^*\n]{10,700})\*\s*\n+---\s*\n+",
+    re.IGNORECASE | re.UNICODE,
+)
+_OUTLINE_META_CUE_RE = re.compile(
+    r"(?:gắn\s+mã\s+nguồn|mạch\s+cần\s+bám|dàn\s+ý|lưu\s+ý\s+trình\s+bày|trích\s+dẫn\s+mã)",
+    re.IGNORECASE | re.UNICODE,
+)
+_QUOTE_CID_PREFIX_RE = re.compile(r"^\[(C\d+)\]")
 _THINK_RE = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
 _CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
+
+
+def sanitize_final_synthesis_answer(raw_answer: str, *, valid_calcs: set[str]) -> str:
+    """Clean leaked scratchpad preambles, invalid/internal claim badges, and empty bold `****` artifacts."""
+    text = strip_reasoning_tags((raw_answer or "").strip())
+    m_pre = _LEAKED_SCRATCHPAD_PREAMBLE_RE.match(text)
+    if m_pre is not None and len(text[m_pre.end() :].strip()) >= 350:
+        text = text[m_pre.end() :].lstrip()
+    m_ital = _LEAKED_ITALIC_OUTLINE_PREAMBLE_RE.match(text)
+    if (
+        m_ital is not None
+        and _OUTLINE_META_CUE_RE.search(m_ital.group(1))
+        and len(text[m_ital.end() :].strip()) >= 350
+    ):
+        text = text[m_ital.end() :].lstrip()
+    text = _INLINE_CALC_BADGE_RE.sub(
+        lambda m: m.group(0) if m.group(1) in valid_calcs else "",
+        text,
+    )
+    text = _INTERNAL_CLAIM_ID_RE.sub("", text)
+    text = _EMPTY_BOLD_RE.sub("", text)
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    return text.strip()
 
 _REASONING_JSON_CUTOFF_RE = re.compile(
     r"(?:```(?:json)?|(?:^|\n)\s*\{\s*\"[a-z_]+\"\s*:)",
@@ -100,6 +142,12 @@ _REASONING_INLINE_SUBS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?<![^\W_])fact(?![^\W_])", re.IGNORECASE), "số liệu BCTC"),
     (re.compile(r"(?<![^\W_])kpi(?![^\W_])", re.IGNORECASE), "chỉ số tài chính"),
     (re.compile(r"(?<![^\W_])Stage\s*7(?![^\W_])", re.IGNORECASE), "kiểm chứng chéo"),
+    (re.compile(r"`?story_map`?(?![^\W_])", re.IGNORECASE), "bản đồ câu chuyện"),
+    (re.compile(r"`?story_arcs`?(?![^\W_])", re.IGNORECASE), "các mạch câu chuyện"),
+    (re.compile(r"`?portfolio_role_map`?(?![^\W_])", re.IGNORECASE), "phân vai các mảng"),
+    (re.compile(r"`?codemode_steps`?(?![^\W_])", re.IGNORECASE), "bước tính kiểm chứng"),
+    (re.compile(r"`?StoryProofSDK`?(?![^\W_])", re.IGNORECASE), "bộ kiểm chứng số liệu"),
+    (re.compile(r"`?EMERGENT_STORY_MAP`?(?![^\W_])", re.IGNORECASE), "bản đồ câu chuyện"),
 )
 
 
@@ -176,12 +224,16 @@ SYNTHESIS_STATIC_SYSTEM_PROMPT = (
     "Bạn là Chuyên gia Phân tích Đầu tư Cấp cao (Senior Institutional Equity Analyst) của AIInvest.\n"
     "Nhiệm vụ: viết câu trả lời sắc sảo, đi thẳng vào mối quan tâm cốt lõi của nhà đầu tư "
     "dựa HOÀN TOÀN trên trọng tâm đề bài và các Thẻ kết luận đã kiểm chứng bên dưới.\n"
-    "QUY TẮC HIỂN THỊ SUY LUẬN (VISIBLE ANALYST THINKING — ĐƯỢC HIỂN THỊ TRỰC TIẾP CHO NHÀ ĐẦU TƯ):\n"
-    "- Phần suy luận (`<think>` / reasoning) hiển thị trực tiếp cho Môi giới & Nhà đầu tư đọc: viết 3–5 ý phân tích "
-    "tài chính mạch lạc bằng tiếng Việt tự nhiên (dưới 140 từ), tập trung đúc kết số liệu và đối chiếu các luận điểm.\n"
+    "QUY TẮC HIỂN THỊ SUY LUẬN (VISIBLE ANALYST THINKING — CHỈ TRONG KÊNH `<think>`, KHÔNG VIẾT VÀO BÀI CHÍNH):\n"
+    "- Phần suy luận nội bộ (`<think>` / kênh reasoning riêng) viết súc tích khoảng 150–260 từ bằng tiếng Việt "
+    "chuyên môn tự nhiên (điểm danh đủ các mạch câu chuyện, rà soát toàn bộ các thẻ kết luận đã kiểm chứng cùng các "
+    "chi tiết thuyết minh / công nợ / liên doanh đắt giá rồi đóng `</think>` để dồn dung lượng cho bài viết chính — "
+    "KHÔNG viết nháp thành bài văn dài hay bảng biểu Markdown trong `<think>`!); TUYỆT ĐỐI KHÔNG tự in mục "
+    "`**Suy luận của chuyên gia**` hay dòng chữ nghiêng nhắc dàn ý (như `*Ba mạch cần bám...*`) ở đầu văn bản trả lời "
+    "chính!\n"
     "- TUYỆT ĐỐI CẤM nhắc tới tên thẻ/mã biến tiếng Anh nội bộ nào (như `BRIEF_METADATA`, `VERIFIED_CLAIM_CARDS`, "
-    "`CONFIRMED`, `REFUTED`, `PARTIAL`, `NO_DATA`, `P1`, `K1`, `Stage 7`, `JSON`, `prompt`, hay bất kỳ cụm tiếng Anh "
-    "nối gạch dưới `snake_case` nào) trong phần suy luận!\n\n"
+    "`EMERGENT_STORY_MAP`, `CONFIRMED`, `REFUTED`, `PARTIAL`, `NO_DATA`, `P1`, `K1`, `Stage 7`, `JSON`, `prompt`, "
+    "hay bất kỳ cụm tiếng Anh nối gạch dưới `snake_case` nào) trong phần suy luận!\n\n"
     "NGUYÊN TẮC BẮT BUỘC:\n"
     "1. Hình thức trình bày linh hoạt theo bản chất câu hỏi, KHÔNG ép khung 4 mục cứng nhắc:\n"
     "   - Mở đầu bằng kết luận trực diện trả lời ngay câu hỏi / nỗi lo của người hỏi.\n"
@@ -203,24 +255,27 @@ SYNTHESIS_STATIC_SYSTEM_PROMPT = (
     "(như `10-15%/năm`) phải gắn `[MEM:M#]`, KHÔNG gắn `[CALC-*]` của doanh nghiệp vào con số mục tiêu cá nhân! "
     "Khi gợi ý mở rộng sàng lọc sang các mã khác ngoài thẻ, chỉ nêu tên mã, TUYỆT ĐỐI KHÔNG kèm con số ước lượng "
     "(như `ROE ~16%`) chưa có trong thẻ. TUYỆT ĐỐI KHÔNG gắn mã ý nội bộ của đề bài (`[P1]`, `[K1]`..`[K6]`).\n"
-    "3. KỂ CÂU CHUYỆN KINH DOANH THUYẾT PHỤC (THESIS-FIRST, KHÔNG ĐỌC VẸT BẢNG KẾ TOÁN):\n"
-    "   - Con số kế toán chỉ là cái bóng kết quả; sức thuyết phục của bài phân tích nằm ở **CỖ MÁY KINH DOANH** "
-    "đằng sau con số! Thay vì liệt kê rời rạc từng tỷ số kế toán, hãy dẫn dắt mạch lạc theo cơ chế tạo tiền:\n"
-    "     + **Cỗ máy tăng trưởng & Vũ khí cạnh tranh thực địa:** Đơn hàng ký mới/backlog, thị trường mở đường "
-    "(Nhật, Hàn, nội địa...), nhân sự chiến lược trong HĐQT/Ban điều hành bảo chứng niềm tin khách hàng, sản phẩm "
-    "& công nghệ giải bài toán cụ thể của khách hàng (như chuyển đổi hệ thống di sản sang hợp đồng trọn gói, mở chuỗi, "
-    "thu xếp vốn hệ sinh thái, chiến dịch hút CASA), hoặc thay đổi định mức/chính sách của Nhà nước mở khóa biên lợi "
-    "nhuận (`[C#]`) — đặt ngay cạnh bảng số liệu bộ phận `[CALC-*]` để số liệu và câu chuyện soi sáng cho nhau!\n"
-    "     + **Bản chất sự kiện cấu trúc & Tiền thật của cổ đông:** Khi có biến động hợp nhất / chuyển giao vốn Nhà "
-    "nước / lập công ty con hay liên kết mới, phải giải thích rõ *ai chuyển giao cho ai, theo văn bản nào, tác động "
-    "thực tế tới Bảng cân đối, lợi nhuận cổ đông công ty mẹ và dòng tiền cổ tức tiền mặt hàng năm ra sao* (`[C#]`), "
-    "đồng thời đặt số bề mặt cạnh số tương đương (like-for-like).\n"
+    "3. ĐẢO CỰC TƯ DUY 180° — CÂU CHUYỆN LÀ NHÂN VẬT CHÍNH, CON SỐ & VĨ MÔ LÀ VŨ KHÍ CHỨNG MINH (STORY-FIRST):\n"
+    "   - Khi có `<EMERGENT_STORY_MAP>` và người hỏi tìm hiểu doanh nghiệp / câu chuyện kinh doanh / hỏi xoáy "
+    "chiến lược: TUYỆT ĐỐI KHÔNG chia mục liệt kê tỷ số kế toán rời rạc kiểu '1. Kết quả kinh doanh, 2. Bảng cân "
+    "đối, 3. Rủi ro'! Hãy dẫn dắt toàn bài theo **các Mạch Câu Chuyện Tự Sinh của chính doanh nghiệp đó**:\n"
+    "     + **Nối nhân–quả xuyên kỳ sắc bén:** Chỉ rõ con đường chuyển hóa thực tế từ nền tảng/giới hạn hiện hữu -> "
+    "phép thử mở đường / lợi thế bảo chứng (như thử nghiệm vùng mới, nhân sự HĐQT mở cửa thị trường, công nghệ/định "
+    "mức mới) -> mũi tiến công hiện tại -> đích đến giá trị dài hạn (`[C#]`). Tuyệt đối không ép khuôn cốt truyện "
+    "giống nhau cho mọi ngành!\n"
+    "     + **Phân vai rạch ròi giữa các mảng / liên doanh (nếu có đa mạch):** Nếu doanh nghiệp có nhiều trụ cột ở các "
+    "chân trời thời gian khác nhau (trụ cột tiền mặt hôm nay vs. động lực lợi nhuận trung hạn vs. liên doanh/hạt "
+    "giống mở không gian thập kỷ tới), phải phân định rõ vai trò & tỷ lệ sở hữu thực thuộc về cổ đông mẹ (`[C#]`, "
+    "`[CALC-*]`), tránh đánh đồng quy mô liên doanh với mảng lõi hợp nhất 100%.\n"
+    "     + **Con số BCTC, Hành vi Vốn & Địa hình Vĩ mô đứng đúng chỗ phục vụ câu chuyện:** Đưa các bằng chứng định "
+    "lượng (`[CALC-*]`: tiến độ kế hoạch, biên lợi nhuận bộ phận, bóc tách ngừng hợp nhất sang tăng trưởng tương "
+    "đương, quy đổi quy mô liên doanh/chặn biên, tiền ròng/nợ vay dưới mặt bằng lãi suất liên ngân hàng `VNINBR`/tỷ "
+    "giá `USD/VND`/`CPI`, dòng vốn khối ngoại/room, cổ tức tiền mặt thật và phân vị định giá 5 năm) vào NGAY BÊN "
+    "TRONG từng mạch câu chuyện để chứng minh câu chuyện đó lớn cỡ nào, đã hiện lên tiền thật chưa, và đang thuận "
+    "gió hay ngược gió Vĩ mô!\n"
     "     + **Khớp đúng cung thời gian (`2025 -> 2026 Inflection Arc`):** Chú ý nhãn kỳ tài liệu (`[BCTN thực hiện "
-    "FY2025]` vs `[ĐHĐCĐ 2026]` vs `[BCTC Q3/2026]`). Tuyệt đối KHÔNG lấy nguyên nhân giảm biên của năm 2025 gán nhầm "
-    "cho cú bật biên của 9T/2026 — hãy nối thành mạch chuyển pha tự nhiên (*'Năm 2025 biên từng nén do..., nhưng bước "
-    "sang 2026 đã đảo chiều tăng nhờ...'*).\n"
-    "     + **Kỷ luật phân bổ vốn & Mũi nhọn mới:** Phản ánh trực diện quan điểm trả lời chất vấn ĐHĐCĐ của Ban lãnh "
-    "đạo về kỷ luật đầu tư CAPEX (như khai thác hiệu suất nhà máy hiện hữu trước khi mở mới) và đặt cược dài hạn.\n"
+    "FY2025]` vs `[ĐHĐCĐ 2026]` vs `[BCTC Q3/2026]`). Không lấy nguyên nhân cũ của năm 2025 gán nhầm cho diễn biến "
+    "2026.\n"
     "   - VỚI CÂU HỎI NGÀNH (`sector_pulse`) HOẶC TOÀN THỊ TRƯỜNG (`market_outlook`):\n"
     "     + Mở đầu bằng bức tranh định lượng thực tế (nhịp đập VN-Index, thanh khoản, khối ngoại, độ rộng lợi nhuận "
     "toàn ngành/toàn sàn và bảng phân hóa nhóm dẫn dắt vs. suy yếu kèm `[CALC-*]` / `[SCR:*]`).\n"
@@ -268,6 +323,9 @@ class BriefTurnResult:
     brief: ResearchBrief | None = None
     verdict_cards: list[ClaimVerdictCard] = field(default_factory=list)
     rolling_summary: str | None = None
+    located_tickers: list[str] = field(default_factory=list)
+    story_map: dict[str, Any] | None = None
+    story_workspace: dict[str, Any] | None = None
 
 
 def _parse_json_obj(raw: str) -> dict[str, Any] | None:
@@ -288,6 +346,21 @@ def _parse_json_obj(raw: str) -> dict[str, Any] | None:
     return None
 
 
+def compose_enriched_scope_context(
+    briefing_text: str,
+    extra_ctx_blocks: Sequence[str],
+    *,
+    reused_any_workspace: bool = False,
+) -> str:
+    """Combine `Chronological Story Canvas` with `StoryWorkspace` & `NumericFootprints` without truncating pointers."""
+    _ = reused_any_workspace
+    base_txt = (briefing_text or "").strip()
+    clean_blocks = [b.strip() for b in extra_ctx_blocks if b and b.strip()]
+    if not clean_blocks:
+        return base_txt
+    return (base_txt + "\n\n" if base_txt else "") + "\n\n".join(clean_blocks)
+
+
 def build_synthesis_user_prompt(
     *,
     query: str,
@@ -296,6 +369,7 @@ def build_synthesis_user_prompt(
     ctx: ResearchToolContext,
     pit_adjustments: Sequence[str] = (),
     attach_disclaimer: bool = False,
+    emergent_story_block: str = "",
 ) -> str:
     blocks: list[str] = []
     if ctx.tier0_memory_prompt:
@@ -324,9 +398,42 @@ def build_synthesis_user_prompt(
             "kèm tuyên bố miễn trừ trách nhiệm đầu tư."
         )
     blocks.append("<BRIEF_METADATA>\n" + "\n".join(meta_lines) + "\n</BRIEF_METADATA>")
+    if emergent_story_block.strip():
+        blocks.append("<EMERGENT_STORY_MAP>\n" + emergent_story_block.strip() + "\n</EMERGENT_STORY_MAP>")
 
     all_cards = [*exec_result.premise_cards, *exec_result.claim_cards]
-    cards_txt = "\n\n".join(card.render_for_synthesis() for card in all_cards)
+    seen_quote_cids: set[str] = set()
+    rendered_cards: list[str] = []
+    for card in all_cards:
+        if card.verbatim_quotes:
+            dedup_quotes: list[str] = []
+            for q_raw in card.verbatim_quotes[:4]:
+                m_cid = _QUOTE_CID_PREFIX_RE.match(q_raw.strip())
+                cid_k = m_cid.group(1) if m_cid else ""
+                if cid_k and cid_k in seen_quote_cids:
+                    dedup_quotes.append(
+                        f"[{cid_k}] (Xem nguyên văn đoạn báo cáo gốc [{cid_k}] đã trích ở thẻ phía trên)"
+                    )
+                    continue
+                if cid_k:
+                    seen_quote_cids.add(cid_k)
+                dedup_quotes.append(q_raw)
+            slim_card = ClaimVerdictCard(
+                claim_id=card.claim_id,
+                is_premise=card.is_premise,
+                statement=card.statement,
+                period=card.period,
+                status=card.status,
+                summary_lines=card.summary_lines,
+                badges=card.badges,
+                verbatim_quotes=dedup_quotes,
+                escalation_query=card.escalation_query,
+                escalated=card.escalated,
+            )
+            rendered_cards.append(slim_card.render_for_synthesis())
+        else:
+            rendered_cards.append(card.render_for_synthesis())
+    cards_txt = "\n\n".join(rendered_cards)
     blocks.append("<VERIFIED_CLAIM_CARDS>\n" + cards_txt + "\n</VERIFIED_CLAIM_CARDS>")
     return "\n\n".join(blocks)
 
@@ -341,6 +448,7 @@ async def synthesize_from_verdict_cards(
     history_messages: Sequence[AgentMessage] = (),
     pit_adjustments: Sequence[str] = (),
     attach_disclaimer: bool = False,
+    emergent_story_block: str = "",
     enable_thinking: bool = True,
     on_reasoning_delta: Callable[[str], Awaitable[None]] | None = None,
     on_delta: Callable[[str], Awaitable[None]] | None = None,
@@ -355,6 +463,7 @@ async def synthesize_from_verdict_cards(
         ctx=ctx,
         pit_adjustments=pit_adjustments,
         attach_disclaimer=attach_disclaimer,
+        emergent_story_block=emergent_story_block,
     )
     gate = SentenceStreamGate(
         valid_cid_ceiling=lambda: len(ctx.evidence.sections),
@@ -375,7 +484,9 @@ async def synthesize_from_verdict_cards(
         ),
         tools=(),
         turn=1,
-        metadata={"enable_thinking": True} if enable_thinking else {},
+        metadata={"enable_thinking": True, "thinking_budget": 1400}
+        if enable_thinking
+        else {"enable_thinking": False},
     )
     emitted_chunks: list[str] = []
     raw_model_parts: list[str] = []
@@ -423,12 +534,7 @@ async def synthesize_from_verdict_cards(
                 await on_delta(tail_out)
 
     valid_calcs = {str(c.get("calc_id") or "") for c in ctx.evidence.calculator_traces if c.get("calc_id")}
-    raw_answer = strip_reasoning_tags("".join(emitted_chunks).strip())
-    cleaned_answer = _INLINE_CALC_BADGE_RE.sub(
-        lambda m: m.group(0) if m.group(1) in valid_calcs else "",
-        raw_answer,
-    )
-    cleaned_answer = _INTERNAL_CLAIM_ID_RE.sub("", cleaned_answer)
+    cleaned_answer = sanitize_final_synthesis_answer("".join(emitted_chunks), valid_calcs=valid_calcs)
     usage = Usage(
         requests=1,
         input_tokens=in_tok,
@@ -597,6 +703,7 @@ async def repair_stage7_flagged_lines(
         ),
         tools=(),
         turn=1,
+        metadata={"enable_thinking": False},
     )
     parts: list[str] = []
     in_tok = out_tok = cached_tok = reas_tok = 0
@@ -726,7 +833,7 @@ async def run_brief_centric_turn(
     on_thought: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     on_tool_call: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     on_tool_result: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
-    overall_timeout_seconds: float = 125.0,
+    overall_timeout_seconds: float = 140.0,
     trace: TraceSink | None = None,
 ) -> BriefTurnResult:
     """Execute the full Brief-Centric Brain pipeline: (1) Brief -> (2) Validate -> (3) Locate ->
@@ -823,14 +930,17 @@ async def run_brief_centric_turn(
         await _emit_synth_r(synth_r_buf.push(r_delta))
 
     from sag_api.research.session_memory import (
+        SessionStoryWorkspace,
         build_conversation_prefix_messages,
         build_synthesis_history_messages,
+        resolve_clarification_anchor_tickers,
     )
 
     history_msgs, rolling_summary, _ = build_conversation_prefix_messages(
         ctx.session_ledger,
         verbatim_token_budget=16_000,
         keep_recent_token_budget=10_000,
+        max_assistant_chars_when_workspace=2600,
     )
     synth_history_msgs = build_synthesis_history_messages(ctx.session_ledger)
     # Compact state pointer only when quarantined turns or screening leaderboard exist
@@ -840,6 +950,12 @@ async def run_brief_centric_turn(
         else ""
     )
     mem_ctx = "\n".join(b for b in (ctx.tier0_memory_prompt, ctx.tier2_memory_prompt) if b)
+    clarification_anchored = resolve_clarification_anchor_tickers(
+        query=query,
+        explicit_tickers=explicit_tickers,
+        ledger=ctx.session_ledger,
+    )
+    effective_explicit_tickers: Sequence[str] = clarification_anchored if clarification_anchored else explicit_tickers
     q_low = (query or "").lower()
     has_pivot_cue = any(
         cue in q_low
@@ -858,19 +974,76 @@ async def run_brief_centric_turn(
     )
     session_fallback_tickers = (
         tuple(ctx.session_ledger.active_episode_tickers[:2])
-        if (not explicit_tickers and ctx.session_ledger.active_episode_tickers and not has_pivot_cue)
+        if (not effective_explicit_tickers and ctx.session_ledger.active_episode_tickers and not has_pivot_cue)
         else ()
     )
 
-    # ── Step (0): Deterministic Scope-Gated Pulse & Structural Pointer Map (`0` LLM tokens) ─
+    # ── Step (0): Deterministic Scope-Gated Pulse, Chronological Story Canvas & Numeric Footprints ─
     from sag_api.research.market_pulse import build_scope_gated_briefing
+    from sag_api.research.sag_codemode import StoryProofCodeMode, should_open_story_codemode
+    from sag_api.research.story_architect import build_fallback_story_map, parse_and_validate_story_map
+    from sag_api.research.story_footprints import CompanyFootprintBundle, extract_numeric_footprints
+    from sag_api.research.tools.analyst_tools import _fact_set
 
     pulse_bundle = await build_scope_gated_briefing(
         ctx,
         query=query,
-        explicit_tickers=explicit_tickers,
+        explicit_tickers=effective_explicit_tickers,
         fallback_tickers=session_fallback_tickers,
     )
+
+    footprints_by_tk: dict[str, CompanyFootprintBundle] = {}
+    enriched_scope_context = pulse_bundle.briefing_text
+    prof_industry_map = {
+        str(p.get("ticker") or "").strip().upper(): str(p.get("industry") or p.get("sector") or "")
+        for p in ctx.catalog_profiles
+        if str(p.get("ticker") or "").strip()
+    }
+    if (
+        pulse_bundle.lens == "COMPANY"
+        and pulse_bundle.target_tickers
+        and ctx.core_reader is not None
+        and should_open_story_codemode(query=query, has_tickers=True)
+    ):
+        try:
+            fs_pre = await _fact_set(ctx, pulse_bundle.target_tickers[:3])
+            extra_ctx_blocks: list[str] = []
+            reused_any_workspace = False
+            for tk_pre in pulse_bundle.target_tickers[:3]:
+                prior_ws = ctx.session_ledger.story_workspaces.get(tk_pre)
+                if prior_ws is not None and prior_ws.is_pit_compatible(ctx.as_of_date):
+                    reused_any_workspace = True
+                    extra_ctx_blocks.append(
+                        f"[{tk_pre} · Bản đồ Câu chuyện đã xác lập ở lượt trước trong phiên "
+                        f"(kế thừa & đối chứng sâu hơn)]:\n{prior_ws.story_summary_block}"
+                    )
+                fp_b = extract_numeric_footprints(
+                    fs_pre,
+                    tk_pre,
+                    industry=prof_industry_map.get(tk_pre, ""),
+                    market_signals=pulse_bundle.company_signals.get(tk_pre),
+                    macro_summary=pulse_bundle.macro_summary,
+                    market_regime=pulse_bundle.market_regime,
+                )
+                footprints_by_tk[tk_pre] = fp_b
+                fp_txt = fp_b.render_for_architect()
+                if fp_txt:
+                    extra_ctx_blocks.append(fp_txt)
+                if tk_pre == pulse_bundle.target_tickers[0]:
+                    merged_vars = {
+                        **(dict(prior_ws.verified_variables) if prior_ws is not None else {}),
+                        **fp_b.verified_variables,
+                    }
+                    cm_pre = StoryProofCodeMode(ticker=tk_pre, variables=merged_vars)
+                    extra_ctx_blocks.append(cm_pre.render_compact_sdk_header(suggested_skills=fp_b.suggested_skills))
+            if extra_ctx_blocks:
+                enriched_scope_context = compose_enriched_scope_context(
+                    pulse_bundle.briefing_text,
+                    extra_ctx_blocks,
+                    reused_any_workspace=reused_any_workspace,
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Pre-brief NumericFootprints skipped: %s", exc)
 
     # ── Steps (1) & (2): Create & Deterministically Validate ResearchBrief ────
     if on_stage is not None:
@@ -883,16 +1056,17 @@ async def run_brief_centric_turn(
         allowed_project_ids=ctx.principal.allowed_project_ids,
         available_tickers=sorted(ctx.available_tickers),
         catalog_profiles=ctx.catalog_profiles,
-        explicit_tickers=explicit_tickers,
+        explicit_tickers=effective_explicit_tickers,
         fallback_tickers=session_fallback_tickers,
         chat_mode=ctx.chat_mode,
         session_context=session_ctx,
         memory_context=mem_ctx,
-        scope_briefing_context=pulse_bundle.briefing_text,
+        scope_briefing_context=enriched_scope_context,
         scope_lens=pulse_bundle.lens,
         bellwether_tickers=pulse_bundle.bellwether_tickers,
         history_messages=history_msgs,
         enable_thinking=True,
+        thinking_budget=1200,
         on_reasoning_delta=_on_brief_reasoning,
         on_reasoning_reset=_on_brief_reasoning_reset,
         trace=trace,
@@ -1046,8 +1220,14 @@ async def run_brief_centric_turn(
         )
 
     # ── Steps (4) & (5): Premise Check + Parallel Claim Execution + Verdict Cards ─
+    # Guarantee Stage 6 Synthesis always retains >= 48s of streaming headroom (fixes 125s mid-sentence cutoff!)
     now_exec_start = asyncio.get_running_loop().time()
-    exec_budget = max(2.0, (overall_deadline_mono - now_exec_start) * 0.68)
+    rem_before_exec = max(6.0, overall_deadline_mono - now_exec_start)
+    exec_budget = (
+        max(2.0, min(72.0, rem_before_exec - 48.0, rem_before_exec * 0.56))
+        if rem_before_exec > 52.0
+        else max(2.0, rem_before_exec * 0.58)
+    )
     partial_exec = BriefExecutionResult(located=located)
     try:
         async with asyncio.timeout(exec_budget):
@@ -1082,6 +1262,139 @@ async def run_brief_centric_turn(
         exec_res = partial_exec
 
     total_usage = total_usage.plus(exec_res.usage)
+
+    # ── Step (5.5): Bespoke StoryMap + Cloudflare Code Mode Proof Sandbox (`0` LLM tokens) ─
+    emergent_story_block = ""
+    story_map_dict: dict[str, Any] | None = None
+    story_ws_dict: dict[str, Any] | None = None
+    if located.analysis_tickers and should_open_story_codemode(
+        query=query,
+        answer_shape=brief.answer_shape,
+        has_tickers=True,
+    ):
+        story_obj = (
+            parse_and_validate_story_map(brief.story_map, tickers=located.analysis_tickers)
+            if brief.story_map
+            else build_fallback_story_map(
+                tickers=located.analysis_tickers,
+                structural_pointers=pulse_bundle.structural_pointers,
+                footprints=[footprints_by_tk[t] for t in located.analysis_tickers if t in footprints_by_tk],
+            )
+        )
+        if not story_obj.story_arcs and pulse_bundle.structural_pointers:
+            story_obj = build_fallback_story_map(
+                tickers=located.analysis_tickers,
+                structural_pointers=pulse_bundle.structural_pointers,
+                footprints=[footprints_by_tk[t] for t in located.analysis_tickers if t in footprints_by_tk],
+            )
+        if story_obj.story_arcs:
+            emergent_story_block = story_obj.render_for_synthesis()
+            story_map_dict = story_obj.to_dict()
+
+        proof_lines: list[str] = []
+        proof_badges: list[str] = []
+        merged_ws_vars: dict[str, float] = {}
+        for tk_, target_tk in enumerate(located.analysis_tickers[:2]):
+            fp_cur = footprints_by_tk.get(target_tk)
+            if fp_cur is None and ctx.evidence.fact_sets:
+                latest_fs = next(iter(ctx.evidence.fact_sets.values()), None)
+                if latest_fs is not None:
+                    fp_cur = extract_numeric_footprints(
+                        latest_fs,
+                        target_tk,
+                        industry=prof_industry_map.get(target_tk, ""),
+                        market_signals=pulse_bundle.company_signals.get(target_tk),
+                        macro_summary=pulse_bundle.macro_summary,
+                        market_regime=pulse_bundle.market_regime,
+                    )
+                    footprints_by_tk[target_tk] = fp_cur
+            if fp_cur is None:
+                continue
+
+            fp_cids: list[str] = []
+            for raw_tr in fp_cur.calc_traces:
+                reg_tr = await ctx.evidence.register_calculator_trace(raw_tr)
+                cid_tag = f"[{reg_tr['calc_id']}]"
+                fp_cids.append(cid_tag)
+                if cid_tag not in proof_badges:
+                    proof_badges.append(cid_tag)
+
+            badge_suffix = " " + " ".join(fp_cids) if fp_cids else ""
+            for fln in fp_cur.footprint_lines:
+                if any(
+                    kw in fln.lower()
+                    for kw in (
+                        "khối ngoại",
+                        "nội bộ",
+                        "cổ tức",
+                        "định vị lịch sử",
+                        "tiền ròng",
+                        "sạch nợ",
+                        "vốn lưu động",
+                        "trả tiền trước",
+                    )
+                ):
+                    proof_lines.append(f"{target_tk} · {fln}{badge_suffix}")
+            if fp_cur.macro_terrain_lines:
+                proof_lines.append(
+                    f"{target_tk} · Địa hình Vĩ mô tiếp xúc PIT: "
+                    + " | ".join(fp_cur.macro_terrain_lines)
+                    + badge_suffix
+                )
+
+            prior_ws_cur = ctx.session_ledger.story_workspaces.get(target_tk)
+            sandbox_vars = {
+                **(dict(prior_ws_cur.verified_variables) if prior_ws_cur is not None else {}),
+                **fp_cur.verified_variables,
+            }
+            cm_exec = StoryProofCodeMode(
+                ticker=target_tk,
+                variables=sandbox_vars,
+                calc_id_offset=len(ctx.evidence.calculator_traces),
+            )
+            steps_to_run = (
+                [*story_obj.codemode_steps, *cm_exec.build_auto_proof_steps()]
+                if tk_ == 0
+                else cm_exec.build_auto_proof_steps()
+            )
+            if steps_to_run:
+                try:
+                    cm_out = cm_exec.execute_script(steps_to_run)
+                    sandbox_vars.update(cm_out.values)
+                    for cm_tr in cm_out.calc_traces:
+                        reg_cm = await ctx.evidence.register_calculator_trace(cm_tr)
+                        real_cid = f"[{reg_cm['calc_id']}]"
+                        if real_cid not in proof_badges:
+                            proof_badges.append(real_cid)
+                        proof_lines.append(f"{cm_tr['description']}: {cm_tr['formatted']} {real_cid}")
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("CodeMode step skipped safely: %s", exc)
+            if tk_ == 0:
+                merged_ws_vars = sandbox_vars
+
+        if proof_lines:
+            exec_res.claim_cards.append(
+                ClaimVerdictCard(
+                    claim_id="K_PROOF",
+                    is_premise=False,
+                    statement="Đối chứng Hành vi Vốn, Địa hình Vĩ mô PIT & Kiểm chứng Code Mode phục vụ Câu chuyện",
+                    period=ctx.as_of_date.isoformat(),
+                    status="CONFIRMED",
+                    summary_lines=proof_lines[:10],
+                    badges=proof_badges[:12],
+                )
+            )
+
+        if emergent_story_block and located.analysis_tickers:
+            ws_new = SessionStoryWorkspace(
+                ticker=located.analysis_tickers[0],
+                as_of_date=ctx.as_of_date,
+                core_thesis=story_obj.core_thesis,
+                story_summary_block=emergent_story_block,
+                verified_variables=merged_ws_vars,
+            )
+            story_ws_dict = ws_new.to_dict()
+
     if on_stage is not None:
         await on_stage("retrieval", "done", "Đã hoàn tất thu thập bằng chứng & thẻ kết luận")
 
@@ -1089,7 +1402,7 @@ async def run_brief_centric_turn(
     if on_stage is not None:
         await on_stage("synthesis", "running", "Đang tổng hợp câu trả lời từ thẻ kết luận đã kiểm chứng...")
 
-    rem_synth = max(4.0, overall_deadline_mono - asyncio.get_running_loop().time())
+    rem_synth = max(12.0, overall_deadline_mono - asyncio.get_running_loop().time())
     answer_text, synth_usage, streamed_any, synth_timed_out = await synthesize_from_verdict_cards(
         query=query,
         brief=brief,
@@ -1099,6 +1412,7 @@ async def run_brief_centric_turn(
         history_messages=synth_history_msgs,
         pit_adjustments=val_out.pit_adjustments,
         attach_disclaimer=bool(route_decision.get("attach_investment_disclaimer")),
+        emergent_story_block=emergent_story_block,
         enable_thinking=True,
         on_reasoning_delta=_on_synth_reasoning,
         on_delta=_tracked_on_delta,
@@ -1145,4 +1459,7 @@ async def run_brief_centric_turn(
         brief=brief,
         verdict_cards=all_cards,
         rolling_summary=rolling_summary,
+        located_tickers=list(located.analysis_tickers),
+        story_map=story_map_dict,
+        story_workspace=story_ws_dict,
     )

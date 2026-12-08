@@ -134,7 +134,7 @@ services:
       - SAG_SAG_QDRANT_SCALAR_QUANTIZATION=${SAG_SAG_QDRANT_SCALAR_QUANTIZATION:-true}
       - SAG_LLM_PROVIDER=${SAG_LLM_PROVIDER:-openai}
       - SAG_LLM_BASE_URL=${SAG_LLM_BASE_URL:-https://api.deepinfra.com/v1/openai}
-      - SAG_LLM_MODEL=${SAG_LLM_MODEL:-deepseek-ai/DeepSeek-V4-Flash-0731}
+      - SAG_LLM_MODEL=${SAG_LLM_MODEL:-deepseek-ai/DeepSeek-V4-Flash}
       - SAG_LLM_API_KEY=${SAG_LLM_API_KEY:-${DEEPINFRA_API_KEY:-}}
       - SAG_EMBEDDING_BASE_URL=${SAG_EMBEDDING_BASE_URL:-https://api.deepinfra.com/v1/openai}
       - SAG_EMBEDDING_MODEL=${SAG_EMBEDDING_MODEL:-Qwen/Qwen3-Embedding-0.6B}

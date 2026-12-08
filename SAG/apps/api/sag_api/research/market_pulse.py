@@ -191,6 +191,10 @@ class ScopeBriefingBundle:
     full_universe_count: int = 0
     bellwether_tickers: list[str] = field(default_factory=list)
     structural_pointers: list[StructuralPointer] = field(default_factory=list)
+    subsidiary_lines: list[str] = field(default_factory=list)
+    macro_summary: dict[str, dict[str, Any]] = field(default_factory=dict)
+    market_regime: dict[str, Any] = field(default_factory=dict)
+    company_signals: dict[str, dict[str, Any]] = field(default_factory=dict)
     briefing_text: str = ""
     calc_traces: list[dict[str, Any]] = field(default_factory=list)
     screening_rows: list[dict[str, Any]] = field(default_factory=list)
@@ -292,7 +296,14 @@ async def load_pit_structural_pointers(
     if not norm_tks:
         return []
 
-    from sag_api.research.epistemic_foundation import select_company_story_spine, unit_epistemic_meta
+    from sag_api.research.epistemic_foundation import (
+        is_cover_page_slogan_noise,
+        is_unaligned_chart_dump_noise,
+        normalize_vn_interim_ytd_ocr,
+        scrub_fused_ballot_fragments,
+        select_company_story_spine,
+        unit_epistemic_meta,
+    )
 
     row_cap = 1400 if len(norm_tks) <= 2 else 600
     cutoff_dt = datetime(as_of_date.year, as_of_date.month, as_of_date.day, 23, 59, 59, tzinfo=UTC)
@@ -353,7 +364,7 @@ async def load_pit_structural_pointers(
         merged_ents: list[str] = []
         txt_parts: list[str] = []
         min_pg = max(1, int(prov.get("page_from") or 1))
-        for s_ku in sibs[:4]:
+        for s_ku in sibs[:5]:
             s_tier, _, _, _, _ = unit_epistemic_meta(s_ku)
             if s_tier == 0 and len(sibs) > 1:
                 continue
@@ -368,19 +379,25 @@ async def load_pit_structural_pointers(
             for ent in s_feats.get("entities") or ():
                 if ent and str(ent) not in merged_ents:
                     merged_ents.append(str(ent))
-            clean_part = re.sub(r"\s+", " ", str(s_ku.text or "")).strip()
-            if clean_part:
+            clean_part = scrub_fused_ballot_fragments(re.sub(r"\s+", " ", str(s_ku.text or "")).strip())
+            if (
+                clean_part
+                and not is_cover_page_slogan_noise(clean_part)
+                and not is_unaligned_chart_dump_noise(str(s_ku.text or ""))
+            ):
                 txt_parts.append(clean_part)
 
         if not merged_bids:
             merged_bids = [str(b) for b in (prov.get("evidence_block_ids") or ()) if b]
         if not txt_parts:
-            txt_parts = [re.sub(r"\s+", " ", str(ku.text or "")).strip()]
+            fallback_part = scrub_fused_ballot_fragments(re.sub(r"\s+", " ", str(ku.text or "")).strip())
+            txt_parts = [fallback_part] if fallback_part else []
 
         fy_int = int(fy) if isinstance(fy, int) or (isinstance(fy, str) and fy.isdigit()) else None
         fq_int = int(fq) if isinstance(fq, int) or (isinstance(fq, str) and fq.isdigit()) else None
         stamp = _format_slot_period_stamp(slot, fy_int, fq_int)
-        combined_excerpt = f"[{stamp}] " + " | ".join(txt_parts)
+        joined_txt = normalize_vn_interim_ytd_ocr(" | ".join(txt_parts), fiscal_year=fy_int, fiscal_quarter=fq_int)
+        combined_excerpt = f"[{stamp}] " + joined_txt
         sec_path = str(prov.get("section_path") or "").strip()
 
         return StructuralPointer(
@@ -394,19 +411,26 @@ async def load_pit_structural_pointers(
             section_path=sec_path,
             signals=raw_sigs or ("SEGMENT_MDNA",),
             entities=tuple(merged_ents[:8]),
-            excerpt=combined_excerpt[:360],
-            block_ids=tuple(merged_bids[:8]),
+            excerpt=combined_excerpt[:920],
+            block_ids=tuple(merged_bids[:10]),
         )
 
+    _slot_chrono_order = {
+        "BCTN_CORE": 1,
+        "BCTC_AUDITED": 2,
+        "AGM_TARGETS": 3,
+        "QUARTER_NOTES": 4,
+    }
     out: list[StructuralPointer] = []
     for tk in norm_tks:
-        tk_pool = units_by_tk.get(tk, [])
+        tk_pool = [
+            u
+            for u in units_by_tk.get(tk, [])
+            if not is_cover_page_slogan_noise(str(getattr(u, "text", "") or ""))
+            and not is_unaligned_chart_dump_noise(str(getattr(u, "text", "") or ""))
+        ]
         if want_sigs:
-            tk_pool = [
-                u
-                for u in tk_pool
-                if set((u.features_json or {}).get("structural_signals") or ()) & want_sigs
-            ]
+            tk_pool = [u for u in tk_pool if set((u.features_json or {}).get("structural_signals") or ()) & want_sigs]
         spine_units = select_company_story_spine(tk_pool, max_peaks=limit_per_ticker)
         if len(spine_units) < limit_per_ticker:
             seen_uids = {str(u.id) for u in spine_units}
@@ -419,26 +443,55 @@ async def load_pit_structural_pointers(
                     seen_uids.add(str(u.id))
                 if len(spine_units) >= limit_per_ticker:
                     break
-        for win_u in spine_units[:limit_per_ticker]:
-            out.append(_to_pointer(win_u, tk))
+        tk_ptrs = [_to_pointer(win_u, tk) for win_u in spine_units[:limit_per_ticker]]
+        tk_ptrs.sort(
+            key=lambda p: (
+                p.fiscal_year or 0,
+                _slot_chrono_order.get(p.sub_doc_slot, 5),
+                p.fiscal_quarter or 0,
+                p.page_from,
+            )
+        )
+        for ptr in tk_ptrs:
+            out.append(ptr)
             if len(out) >= max_total:
                 return out
     return out
 
 
+_KG_SUBHEADER_NOISE_RE = re.compile(
+    r"^(?:cong\s+ty\s+con|cong\s+ty\s+lien\s+ket|cong\s+ty\s+lien\s+doanh|don\s+vi\s+truc\s+thuoc)"
+    r"(?:\s+(?:truc\s+tiep|gian\s+tiep|khac|trong\s+nuoc|nuoc\s+ngoai))?\s*:?$",
+    re.IGNORECASE,
+)
+
+
+def is_kg_subheader_noise_label(label: str) -> bool:
+    """Return True when a KG node label is actually a Note-1 section subheader (`Công ty con trực tiếp:`)."""
+    raw = str(label or "").strip()
+    if not raw or raw.endswith(":"):
+        return True
+    return bool(_KG_SUBHEADER_NOISE_RE.match(_fold_ascii(raw)))
+
+
+def clean_corp_display_label(label: str) -> str:
+    """Strip leading Note-1 row numbering like `(9) ` from displayed subsidiary names."""
+    return re.sub(r"^\s*\(\d{1,3}\)\s*", "", str(label or "")).strip()
+
+
 def _canonical_corp_entity_key(label: str) -> str:
-    """Normalize corporate entity labels so punctuation/MTV/acronym variants collapse cleanly."""
+    """Normalize corporate entity labels so punctuation/OCR-spacing/MTV/acronym variants collapse cleanly."""
     s = re.sub(r"\([^)]*\)", " ", str(label or ""))
     s = s.replace("(*)", " ")
     folded = _fold_ascii(s)
     folded = re.sub(
-        r"^(?:cong\s+ty\s+tnhh\s+mot\s+thanh\s+vien|cong\s+ty\s+tnhh\s+mtv|cong\s+ty\s+tnhh|"
-        r"cong\s+ty\s+co\s+phan|ctcp|ngan\s+hang\s+tmcp|tap\s+doan)\s+",
+        r"^(?:cong\s*ty\s*tnhh\s*mot\s*thanh\s*vien|cong\s*ty\s*tnhh\s*mtv|cong\s*ty\s*tnhh|"
+        r"cong\s*ty\s*co\s*phan|ctcp|ngan\s*hang\s*tmcp|tap\s*doan)\s*",
         "",
         folded,
     )
-    folded = re.sub(r"[^a-z0-9]+", " ", folded).strip()
-    return folded or _fold_ascii(label)
+    compact = re.sub(r"[^a-z0-9]+", "", folded)
+    return compact or re.sub(r"[^a-z0-9]+", "", _fold_ascii(label))
 
 
 _MACRO_LABEL_VI: dict[str, str] = {
@@ -500,9 +553,7 @@ async def _load_pit_subsidiary_summary(
     if not edge_rows:
         return []
 
-    node_ids_needed = sorted(
-        {str(r[0]) for r in edge_rows} | {str(r[1]) for r in edge_rows}
-    )
+    node_ids_needed = sorted({str(r[0]) for r in edge_rows} | {str(r[1]) for r in edge_rows})
     node_rows = (
         await session.execute(
             select(KgNode.node_id, KgNode.label, KgNode.ticker).where(
@@ -515,14 +566,28 @@ async def _load_pit_subsidiary_summary(
     node_map = {str(nid): (str(lbl or nid), str(ntk or "").strip().upper()) for nid, lbl, ntk in node_rows}
 
     out_lines: list[str] = []
-    src_set = set(src_ids)
     for tk in norm_tks:
         tk_nid = f"TICKER:{tk}"
         corp_by_key: dict[str, tuple[tuple[int, int, float], str]] = {}
         peer_items: list[tuple[float, str]] = []
         seen_peers: set[str] = set()
+        related_group_codes: set[str] = set()
         macro_items: list[str] = []
         seen_macros: set[str] = set()
+
+        for s_id, d_id, _layer, rel, _w_val, _beta_val, _ev_json in edge_rows:
+            s_str, d_str = str(s_id), str(d_id)
+            if (s_str == tk_nid or d_str == tk_nid) and rel in (
+                "OWNS_SUBSIDIARY",
+                "ASSOCIATE_OF",
+                "CREDITOR_OF",
+                "RELATED_PARTY_GROUP",
+            ):
+                other_id = d_str if s_str == tk_nid else s_str
+                _, other_tk = node_map.get(other_id, (other_id, ""))
+                code = other_tk or (other_id.split(":", 1)[1] if other_id.startswith("TICKER:") else "")
+                if code:
+                    related_group_codes.add(code.upper())
 
         for s_id, d_id, _layer, rel, w_val, beta_val, ev_json in edge_rows:
             s_str, d_str = str(s_id), str(d_id)
@@ -531,7 +596,10 @@ async def _load_pit_subsidiary_summary(
             ev = ev_json if isinstance(ev_json, Mapping) else {}
             if rel in ("OWNS_SUBSIDIARY", "ASSOCIATE_OF", "CREDITOR_OF", "RELATED_PARTY_GROUP") and s_str == tk_nid:
                 dst_lbl, dst_tk = node_map.get(d_str, (d_str, ""))
-                ckey = _canonical_corp_entity_key(dst_lbl)
+                if dst_tk == tk or d_str == tk_nid or is_kg_subheader_noise_label(dst_lbl):
+                    continue
+                dst_lbl_clean = clean_corp_display_label(dst_lbl)
+                ckey = _canonical_corp_entity_key(dst_lbl_clean)
                 pct = ev.get("ownership_pct")
                 pct_f = float(pct) if isinstance(pct, (int, float)) else None
                 role_txt = (
@@ -541,19 +609,40 @@ async def _load_pit_subsidiary_summary(
                 )
                 tk_badge = f" [{dst_tk}]" if dst_tk and dst_tk != tk else ""
                 pct_txt = f" ({pct_f:.2f}%)" if pct_f is not None else ""
-                rendered = f"{role_txt}: {dst_lbl}{tk_badge}{pct_txt}"
+                rendered = f"{role_txt}: {dst_lbl_clean}{tk_badge}{pct_txt}"
+                is_regional_branch = int(
+                    any(kw in ckey for kw in ("mientrung", "miennam", "mienbac", "chinhanh", "hanoi", "danang"))
+                )
                 is_strategic_sector = int(
                     not any(
                         kw in ckey
-                        for kw in ("bao hiem", "chung khoan", "vien thong", "ban le", "duoc", "tai chinh")
+                        for kw in (
+                            "baohiem",
+                            "chungkhoan",
+                            "vienthong",
+                            "banle",
+                            "duoc",
+                            "taichinh",
+                            "erablue",
+                            "bachhoaxanh",
+                            "thegioididong",
+                            "dienmay",
+                            "ankhang",
+                            "longchau",
+                        )
                     )
                 )
-                is_assoc_or_listed = 0 if (rel == "ASSOCIATE_OF" or bool(dst_tk)) else 1
+                is_assoc_or_listed = (
+                    0 if (rel == "ASSOCIATE_OF" or bool(dst_tk) or (pct_f is not None and pct_f < 99.0)) else 1
+                )
                 eff_pct = pct_f if pct_f is not None else float(w_val or 0.0)
-                rank_key = (is_assoc_or_listed, is_strategic_sector, -eff_pct)
+                rank_key = (is_regional_branch, is_assoc_or_listed, is_strategic_sector, -eff_pct)
                 prev = corp_by_key.get(ckey)
-                # Prefer entry with explicit acronym in parentheses or higher information density
-                if prev is None or (("(" in dst_lbl and "(" not in prev[1]) or rank_key < prev[0]):
+                if (
+                    prev is None
+                    or rank_key < prev[0]
+                    or (rank_key == prev[0] and "(" in dst_lbl and "(" not in prev[1])
+                ):
                     corp_by_key[ckey] = (rank_key, rendered)
             elif rel == "TRUE_PEER_OF":
                 other_id = d_str if s_str == tk_nid else s_str
@@ -561,7 +650,7 @@ async def _load_pit_subsidiary_summary(
                     continue
                 p_lbl, p_tk = node_map.get(other_id, (other_id, ""))
                 p_code = p_tk or (other_id.split(":", 1)[1] if ":" in other_id else other_id)
-                if p_code not in seen_peers and p_code != tk:
+                if p_code not in seen_peers and p_code != tk and p_code.upper() not in related_group_codes:
                     seen_peers.add(p_code)
                     disp = f"{p_code} ({p_lbl})" if p_lbl and p_lbl != p_code else p_code
                     peer_items.append((float(w_val or 0.0), disp))
@@ -588,7 +677,6 @@ async def _load_pit_subsidiary_summary(
             )
         if macro_items:
             out_lines.append(f"{tk} · Độ nhạy vĩ mô trọng yếu -> " + "; ".join(macro_items[:3]))
-        del src_set
     return out_lines
 
 
@@ -717,7 +805,7 @@ async def build_scope_gated_briefing(
         scope_key = f"MKT:{lens_res.lens}"
 
     avail_sig = ",".join(sorted(ctx.available_tickers)[:30])
-    cache_key = (ctx.tenant_id, f"v3.2:{scope_key}", ctx.as_of_date.isoformat(), avail_sig)
+    cache_key = (ctx.tenant_id, f"v4.0:{scope_key}", ctx.as_of_date.isoformat(), avail_sig)
     cached = _PULSE_CACHE.get(cache_key)
     if cached is not None:
         _PULSE_CACHE.move_to_end(cache_key)
@@ -725,7 +813,7 @@ async def build_scope_gated_briefing(
 
     allowed = ctx.principal.allowed_project_ids
 
-    # ── LENS 1: COMPANY (Zero Market-Wide Anchoring Bias!) ────────────────────
+    # ── LENS 1: COMPANY (Chronological Story Canvas + PIT Macro & Capital Signals) ──
     if lens_res.lens == "COMPANY":
         tks = lens_res.matched_tickers
         if not tks:
@@ -734,6 +822,9 @@ async def build_scope_gated_briefing(
 
         pointers: list[StructuralPointer] = []
         sub_lines: list[str] = []
+        co_macro: dict[str, dict[str, Any]] = {}
+        co_regime: dict[str, Any] = {}
+        co_signals: dict[str, dict[str, Any]] = {}
         try:
             async with ctx.session_factory() as sess:
                 if isinstance(sess, AsyncSession):
@@ -743,8 +834,8 @@ async def build_scope_gated_briefing(
                         as_of_date=ctx.as_of_date,
                         tickers=tks,
                         allowed_project_ids=allowed,
-                        limit_per_ticker=7,
-                        max_total=14,
+                        limit_per_ticker=8,
+                        max_total=16,
                     )
                     sub_lines = await _load_pit_subsidiary_summary(
                         sess,
@@ -754,16 +845,49 @@ async def build_scope_gated_briefing(
         except Exception as exc:  # noqa: BLE001
             logger.debug("Company structural pointer lookup skipped: %s", exc)
 
+        if ctx.core_reader is not None:
+            try:
+                co_tape = await ctx.core_reader.fetch_pit_market_and_macro_tape(ctx.as_of_date, tickers=tks)
+                if isinstance(co_tape, Mapping):
+                    raw_mac = co_tape.get("macro") or co_tape.get("macro_indicators")
+                    if isinstance(raw_mac, Mapping):
+                        co_macro = {str(k): dict(v) for k, v in raw_mac.items() if isinstance(v, Mapping)}
+                    raw_reg = co_tape.get("regime") or co_tape.get("market_regime")
+                    if isinstance(raw_reg, Mapping):
+                        co_regime = dict(raw_reg)
+                    raw_csig = co_tape.get("company_signals")
+                    if isinstance(raw_csig, Mapping):
+                        co_signals = {str(k): dict(v) for k, v in raw_csig.items() if isinstance(v, Mapping)}
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Company PIT macro & capital signal tape skipped: %s", exc)
+
         lines: list[str] = []
         if sub_lines:
             lines.append("Bản đồ Hệ sinh thái Vốn, Đối thủ & Độ nhạy Vĩ mô PIT:")
             lines.extend(f"  • {sl}" for sl in sub_lines[:6])
+        if co_macro:
+            mac_bits: list[str] = []
+            for mk, mlbl in (
+                ("vninbr_interbank_rate", "VNINBR liên NH"),
+                ("lending_rate_12m_commercial", "Lãi vay 12T NHTM"),
+                ("usd_vnd_exchange", "USD/VND"),
+                ("cpi", "CPI YoY"),
+                ("oil_price_brent", "Dầu Brent"),
+            ):
+                me = co_macro.get(mk)
+                if isinstance(me, Mapping) and isinstance(me.get("latest"), (int, float)):
+                    u_s = str(me.get("unit") or "").strip()
+                    c3 = me.get("change_3m_pct")
+                    d_s = f" ({float(c3) * 100:+.1f}% 3M)" if isinstance(c3, (int, float)) else ""
+                    mac_bits.append(f"{mlbl}={float(me['latest']):,.2f}{u_s}{d_s}")
+            if mac_bits:
+                lines.append("Địa hình Vĩ mô PIT (dùng làm bối cảnh kiểm chứng câu chuyện): " + " | ".join(mac_bits))
         if pointers:
             lines.append(
-                "Trục Xương sống Câu chuyện Doanh nghiệp (Story Spine — các đỉnh Chiến lược, Thị trường, "
-                "Công nghệ, Sở hữu & Chất vấn ĐHĐCĐ cần khai thác sâu):"
+                "Mặt phẳng Văn bản Xuyên Thời Gian (Chronological Story Canvas — nối nhân–quả xuyên kỳ "
+                "từ Thực hiện năm trước -> Tranh luận ĐHĐCĐ -> Diễn biến Quý mới nhất):"
             )
-            for p in pointers[:10]:
+            for p in pointers[:12]:
                 sig_lbl = ", ".join(_SIGNAL_LABEL_VI.get(s, s) for s in p.signals[:2])
                 lines.append(f"  • [{p.ticker} · {p.sub_doc_slot} tr.{p.page_from} | {sig_lbl}] {p.excerpt}")
 
@@ -773,6 +897,10 @@ async def build_scope_gated_briefing(
             target_tickers=list(tks),
             bellwether_tickers=[t for t in tks if t in ctx.available_tickers],
             structural_pointers=pointers,
+            subsidiary_lines=sub_lines,
+            macro_summary=co_macro,
+            market_regime=co_regime,
+            company_signals=co_signals,
             briefing_text="\n".join(lines),
         )
         _store_pulse_cache(cache_key, bundle)

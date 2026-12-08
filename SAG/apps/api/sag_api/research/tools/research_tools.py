@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from sag_agent.tools import AgentTool, ToolContext, ToolRegistry, function_tool
@@ -67,9 +67,7 @@ def _format_table_as_compact_tsv(tbl: Mapping[str, Any], *, max_rows: int = 45) 
     ccy = str(tbl.get("currency") or "VND")
     pfrom = tbl.get("page_from", 1)
 
-    lines: list[str] = [
-        f"[TBL:{tid}] ({tk}) {title} | trang {pfrom} | {ccy} {unit_raw} | {status}".strip()
-    ]
+    lines: list[str] = [f"[TBL:{tid}] ({tk}) {title} | trang {pfrom} | {ccy} {unit_raw} | {status}".strip()]
     headers = tbl.get("headers") or []
     flat_hdrs = headers[0] if (headers and isinstance(headers[0], list)) else headers
     if flat_hdrs:
@@ -325,6 +323,16 @@ _SLOT_ALIASES: dict[str, tuple[str, ...]] = {
 }
 
 
+def format_cross_ref_origin_tag(*, sec_ticker: str, target_tickers: Sequence[str]) -> str:
+    """Build an unmistakable subject-isolation warning banner for CROSS_REF disclosures."""
+    ext_tk = (sec_ticker or "EXTERNAL").strip().upper()
+    tgt_txt = ", ".join(t.strip().upper() for t in target_tickers if t and t.strip()) or "mã mục tiêu"
+    return (
+        f"CROSS_REF — BÁO CÁO CỦA ĐƠN VỊ BÊN NGOÀI {ext_tk} NHẮC TỚI {tgt_txt}; "
+        f"KHÔNG PHẢI TÀI SẢN/BCTC CỦA {tgt_txt}"
+    )
+
+
 def normalize_disclosure_slots(raw_slots: Any) -> list[str]:
     """Expand disclosure slot/doc_type filters into canonical Qdrant `sub_doc_slot` values (fail-closed)."""
     if not raw_slots:
@@ -506,6 +514,32 @@ async def _execute_disclosure_search(
             },
         )
 
+    from sag_api.research.epistemic_foundation import (
+        is_cover_page_slogan_noise,
+        is_unaligned_chart_dump_noise,
+        normalize_vn_interim_ytd_ocr,
+        scrub_fused_ballot_fragments,
+    )
+
+    cleaned_raw_sections: list[Any] = []
+    for s_obj in raw_sections:
+        raw_c = str(getattr(s_obj, "content", "") or "")
+        if is_cover_page_slogan_noise(raw_c) or is_unaligned_chart_dump_noise(raw_c):
+            continue
+        scrubbed_c = scrub_fused_ballot_fragments(raw_c)
+        scrubbed_c = normalize_vn_interim_ytd_ocr(
+            scrubbed_c,
+            fiscal_year=getattr(s_obj, "fiscal_year", None),
+            fiscal_quarter=getattr(s_obj, "fiscal_quarter", None),
+        )
+        if scrubbed_c != raw_c:
+            try:
+                s_obj.content = scrubbed_c
+            except Exception:  # noqa: BLE001
+                pass
+        cleaned_raw_sections.append(s_obj)
+    raw_sections = cleaned_raw_sections
+
     rerank_query = dense_queries[0] if dense_queries else " ".join(vas_terms)
     rerank_out = await rerank_and_grade_sections(
         rerank_query,
@@ -517,13 +551,14 @@ async def _execute_disclosure_search(
         reranker=ctx.reranker,
     )
 
+    dedup_recorded_queries = list(dict.fromkeys(q.strip() for q in (dense_queries or vas_terms) if q and q.strip()))
     assigned = await ctx.evidence.register_sections(
         rerank_out.sections,
         canonical_blocks=collected_blocks,
         crag_grade=rerank_out.crag_grade,
         reranker_provider=rerank_out.reranker_provider,
         reranker_model=rerank_out.reranker_model,
-        queries=combined_queries,
+        queries=dedup_recorded_queries,
         hipporag_hops=hippo_hops,
     )
     elapsed_ms = int((time.perf_counter() - started) * 1000)
@@ -568,6 +603,11 @@ async def _execute_disclosure_search(
             table_hints.append(str(tid))
         origin = str(getattr(sec, "evidence_origin", "PRIMARY") or "PRIMARY")
         tk = str(getattr(sec, "ticker", "") or "")
+        origin_disp = (
+            format_cross_ref_origin_tag(sec_ticker=tk, target_tickers=target_tickers)
+            if origin.upper() == "CROSS_REF"
+            else origin
+        )
         slot = str(getattr(sec, "sub_doc_slot", "") or "")
         fy = getattr(sec, "fiscal_year", None)
         fq = getattr(sec, "fiscal_quarter", None)
@@ -578,7 +618,7 @@ async def _execute_disclosure_search(
         body = str(getattr(sec, "content", "") or "").strip()[:DISCLOSURE_CHUNK_CHAR_LIMIT]
         tbl_tag = f" | table_id={tid}" if tid else ""
         lines.append(
-            f"[{cid}] ({tk} | {origin} | {slot}{period_tag} | trang {page} | pub={pub}{tbl_tag}) {heading}\n{body}"
+            f"[{cid}] ({tk} | {origin_disp} | {slot}{period_tag} | trang {page} | pub={pub}{tbl_tag}) {heading}\n{body}"
         )
         selected_documents.append(
             {
@@ -889,11 +929,7 @@ async def hydrate_financial_tables_tool(
             "NOTES": ("thuyết minh", "chi tiết", "notes"),
         }.get(stmt_kind, ())
         if kind_kw:
-            kind_matched = [
-                t
-                for t in tables
-                if any(kw in str(t.get("title") or "").lower() for kw in kind_kw)
-            ]
+            kind_matched = [t for t in tables if any(kw in str(t.get("title") or "").lower() for kw in kind_kw)]
             if kind_matched:
                 tables = kind_matched
 
@@ -962,8 +998,7 @@ async def hydrate_financial_tables_tool(
             "macro_factor": {
                 "type": "string",
                 "description": (
-                    "Tên yếu tố vĩ mô cần tìm danh sách cổ phiếu nhạy cảm "
-                    "(ví dụ 'usd_vnd', 'interest_rate', 'brent')."
+                    "Tên yếu tố vĩ mô cần tìm danh sách cổ phiếu nhạy cảm (ví dụ 'usd_vnd', 'interest_rate', 'brent')."
                 ),
             },
             "direction": {
@@ -1002,7 +1037,12 @@ async def query_knowledge_graph_tool(
     async with ctx.session_factory() as isolated_session:
         store = ctx.kg_store_override or SQLAlchemyKGStore(isolated_session)
 
-        from sag_api.research.market_pulse import _MACRO_LABEL_VI, _canonical_corp_entity_key
+        from sag_api.research.market_pulse import (
+            _MACRO_LABEL_VI,
+            _canonical_corp_entity_key,
+            clean_corp_display_label,
+            is_kg_subheader_noise_label,
+        )
 
         for tk in target_tickers:
             sub = await store.get_subgraph_for_ticker(tk, ctx.as_of_date)
@@ -1027,25 +1067,85 @@ async def query_knowledge_graph_tool(
                     m_vi = _MACRO_LABEL_VI.get(m_key, lbl_h or m_key)
                     base = f"MACRO:{m_key} ({m_vi})" if m_vi != m_key else nid_raw
                 else:
-                    base = lbl_h or nid_raw
+                    base = clean_corp_display_label(lbl_h or nid_raw)
                 if pct_opt is not None:
                     return f"{base} (sở hữu {pct_opt:.2f}%)"
                 return base
 
             raw_edges = list(sub.get("edges") or ())
+            tk_nid_cur = f"TICKER:{tk}"
+            related_group_codes: set[str] = set()
+            for e_rel in raw_edges:
+                rel_t = str(e_rel.get("relation_type") or "")
+                if rel_t in {"OWNS_SUBSIDIARY", "ASSOCIATE_OF", "CREDITOR_OF", "RELATED_PARTY_GROUP"}:
+                    s_r = str(e_rel.get("src_node_id") or "")
+                    d_r = str(e_rel.get("dst_node_id") or "")
+                    if s_r == tk_nid_cur or d_r == tk_nid_cur:
+                        other_nid = d_r if s_r == tk_nid_cur else s_r
+                        _, other_tk_sym = node_lookup.get(other_nid, ("", ""))
+                        code_rel = other_tk_sym or (
+                            other_nid.split(":", 1)[1].strip().upper()
+                            if other_nid.upper().startswith("TICKER:")
+                            else ""
+                        )
+                        if code_rel:
+                            related_group_codes.add(code_rel.upper())
+
             by_layer: dict[str, list[dict[str, Any]]] = {"VALUE_CHAIN": [], "TRUE_PEER": [], "MACRO": []}
             seen_vc_keys: set[str] = set()
             for e_item in raw_edges:
                 l_raw = str(e_item.get("layer") or "VALUE_CHAIN")
                 l_key = l_raw if l_raw in by_layer else "VALUE_CHAIN"
-                if l_key == "VALUE_CHAIN":
-                    dst_raw = str(e_item.get("dst_node_id") or "")
-                    dst_lbl_h = node_lookup.get(dst_raw, (dst_raw, ""))[0]
+                s_nid = str(e_item.get("src_node_id") or "")
+                d_nid = str(e_item.get("dst_node_id") or "")
+                if l_key == "TRUE_PEER":
+                    other_peer_nid = d_nid if s_nid == tk_nid_cur else s_nid
+                    _, peer_tk_sym = node_lookup.get(other_peer_nid, ("", ""))
+                    peer_code = peer_tk_sym or (
+                        other_peer_nid.split(":", 1)[1].strip().upper()
+                        if other_peer_nid.upper().startswith("TICKER:")
+                        else ""
+                    )
+                    if peer_code.upper() in related_group_codes or peer_code.upper() == tk:
+                        continue
+                elif l_key == "VALUE_CHAIN":
+                    if d_nid == tk_nid_cur and s_nid == tk_nid_cur:
+                        continue
+                    dst_lbl_h = node_lookup.get(d_nid, (d_nid, ""))[0]
+                    if is_kg_subheader_noise_label(dst_lbl_h):
+                        continue
                     dedup_k = f"{e_item.get('relation_type')}:{_canonical_corp_entity_key(dst_lbl_h)}"
                     if dedup_k in seen_vc_keys:
                         continue
                     seen_vc_keys.add(dedup_k)
                 by_layer[l_key].append(e_item)
+
+            def _vc_rank_key(
+                edge_row: Mapping[str, Any],
+                *,
+                _n_lookup: Mapping[str, tuple[str, str]] = node_lookup,
+            ) -> tuple[int, int, float]:
+                d_raw = str(edge_row.get("dst_node_id") or "")
+                d_lbl, d_tk = _n_lookup.get(d_raw, (d_raw, ""))
+                ckey = _canonical_corp_entity_key(d_lbl)
+                is_reg_branch = int(
+                    any(kw in ckey for kw in ("mientrung", "miennam", "mienbac", "chinhanh", "hanoi", "danang"))
+                )
+                ev_m = edge_row.get("evidence_json") if isinstance(edge_row.get("evidence_json"), Mapping) else {}
+                pct_m = ev_m.get("ownership_pct")
+                is_strategic = (
+                    0
+                    if (
+                        bool(d_tk)
+                        or d_raw.upper().startswith("TICKER:")
+                        or str(edge_row.get("relation_type") or "") == "ASSOCIATE_OF"
+                        or (isinstance(pct_m, (int, float)) and float(pct_m) < 99.0)
+                    )
+                    else 1
+                )
+                return (is_reg_branch, is_strategic, -float(edge_row.get("weight") or 0.0))
+
+            by_layer["VALUE_CHAIN"].sort(key=_vc_rank_key)
 
             vc_q = max(2, (limit + 1) // 2)
             peer_q = max(1, limit // 3)
@@ -1067,6 +1167,7 @@ async def query_knowledge_graph_tool(
                         if len(balanced_edges) >= limit:
                             break
 
+            emitted_macro_pairs: set[tuple[str, str]] = set()
             for edge in balanced_edges[:limit]:
                 layer = str(edge.get("layer") or "VALUE_CHAIN")
                 layer_norm = layer if layer in {"MACRO", "VALUE_CHAIN", "TRUE_PEER"} else "VALUE_CHAIN"
@@ -1080,8 +1181,14 @@ async def query_knowledge_graph_tool(
                     ch_name == "AUDITED_NOTE" or (isinstance(raw_beta, (int, float)) and abs(float(raw_beta)) < 1e-9)
                 )
                 eff_beta = None if is_qual_macro else raw_beta
-                src_disp = _fmt_kg_endpoint(str(edge.get("src_node_id") or ""))
-                dst_disp = _fmt_kg_endpoint(str(edge.get("dst_node_id") or ""), pct_opt=own_pct)
+                s_id_raw = str(edge.get("src_node_id") or "")
+                d_id_raw = str(edge.get("dst_node_id") or "")
+                if layer_norm == "MACRO":
+                    m_fac_code = s_id_raw.split(":", 1)[1].strip() if ":" in s_id_raw else s_id_raw.strip()
+                    t_sym_code = d_id_raw.split(":", 1)[1].strip().upper() if ":" in d_id_raw else tk
+                    emitted_macro_pairs.add((m_fac_code, t_sym_code))
+                src_disp = _fmt_kg_endpoint(s_id_raw)
+                dst_disp = _fmt_kg_endpoint(d_id_raw, pct_opt=own_pct)
                 hop = {
                     "layer": layer_norm,
                     "src_label": src_disp,
@@ -1108,12 +1215,18 @@ async def query_knowledge_graph_tool(
                     f"{dst_disp}{qual_note} (eff={hop['effective_from']})"
                 )
             for snap in (sub.get("macro_snapshots") or ())[:limit]:
+                snap_mf = str(snap.get("macro_factor") or "").strip()
+                snap_tgt_raw = str(snap.get("target_id") or f"TICKER:{tk}").strip()
+                snap_tk = snap_tgt_raw.split(":", 1)[1].strip().upper() if ":" in snap_tgt_raw else tk
+                if (snap_mf, snap_tk) in emitted_macro_pairs:
+                    continue
+                emitted_macro_pairs.add((snap_mf, snap_tk))
                 tier = str(snap.get("verification_tier") or "QUANT_ONLY")
                 hop = {
                     "layer": "MACRO",
-                    "src_label": f"MACRO:{snap.get('macro_factor', '')}",
+                    "src_label": _fmt_kg_endpoint(f"MACRO:{snap_mf}"),
                     "relation_type": "MACRO_SENSITIVE_TO",
-                    "dst_label": str(snap.get("target_id") or f"TICKER:{tk}"),
+                    "dst_label": _fmt_kg_endpoint(snap_tgt_raw),
                     "beta": snap.get("beta"),
                     "p_value": snap.get("p_value"),
                     "fdr_q_value": snap.get("fdr_q_value"),
@@ -1214,8 +1327,7 @@ async def query_knowledge_graph_tool(
             "formula": {
                 "type": "string",
                 "description": (
-                    "Biểu thức công thức an toàn (ví dụ: 'yoy(rev_2025, rev_2024)' "
-                    "hoặc '(debt - cash) / equity')."
+                    "Biểu thức công thức an toàn (ví dụ: 'yoy(rev_2025, rev_2024)' hoặc '(debt - cash) / equity')."
                 ),
             },
             "inputs": {
@@ -1541,8 +1653,7 @@ async def recall_session_memory_tool(
                         )
                     ).all()
                     other_eids = [
-                        e.dst_entity_id if e.src_entity_id == cur_ent.entity_id else e.src_entity_id
-                        for e in link_edges
+                        e.dst_entity_id if e.src_entity_id == cur_ent.entity_id else e.src_entity_id for e in link_edges
                     ]
                     if other_eids:
                         other_ents = {
@@ -1672,9 +1783,7 @@ async def recall_session_memory_tool(
                 {
                     "scope": scope,
                     "as_of_date": ctx.as_of_date.isoformat(),
-                    "linked_sessions": [
-                        {**s, "badge": f"[SESS:{s['badge_id']}]"} for s in registered_sess
-                    ],
+                    "linked_sessions": [{**s, "badge": f"[SESS:{s['badge_id']}]"} for s in registered_sess],
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -1715,10 +1824,7 @@ async def recall_session_memory_tool(
                     "valid_from": row.valid_from.isoformat() if row.valid_from else None,
                     "valid_to": row.valid_to.isoformat() if row.valid_to else None,
                     "is_active": bool(
-                        row.valid_to
-                        and row.valid_to.year >= 9999
-                        and row.tx_to
-                        and row.tx_to.year >= 9999
+                        row.valid_to and row.valid_to.year >= 9999 and row.tx_to and row.tx_to.year >= 9999
                     ),
                     "supersedes_memory_id": row.supersedes_memory_id,
                     "staleness_status": row.staleness_status or "FRESH",
@@ -1769,9 +1875,7 @@ async def recall_session_memory_tool(
                 limit=limit,
             )
             ext_only = [
-                m
-                for m in [*sr.pinned_memories, *sr.recalled_memories]
-                if m.memory_type == "USER_EXTERNAL_HOLDING"
+                m for m in [*sr.pinned_memories, *sr.recalled_memories] if m.memory_type == "USER_EXTERNAL_HOLDING"
             ][:limit]
             if ext_only:
                 ext_holdings_registered = await ctx.evidence.register_memories(ext_only)
@@ -1794,9 +1898,7 @@ async def recall_session_memory_tool(
                 "is_backtest": is_bt,
                 "live_portfolio_disabled_reason": "PORTFOLIO_DISABLED_IN_BACKTEST" if is_bt else None,
                 "platform_portfolio": port_items,
-                "external_holdings": [
-                    {**m, "badge": f"[MEM:{m['badge_id']}]"} for m in ext_holdings_registered
-                ],
+                "external_holdings": [{**m, "badge": f"[MEM:{m['badge_id']}]"} for m in ext_holdings_registered],
             },
             ensure_ascii=False,
             indent=2,

@@ -92,8 +92,8 @@ MINI_READER_STATIC_SYSTEM_PROMPT = (
     "CHỦ THỂ lẫn ĐIỀU KIỆN / RỦI RO ĐÁNH ĐỔI cho ý (`claim`) và xuất ra ĐÚNG MỘT JSON (không viết văn bản ngoài JSON, "
     "không tự cộng trừ nhẩm).\n\n"
     "QUY TẮC BẮT BUỘC:\n"
-    "1. LĂNG KÍNH 2 MẶT CHUẨN BUY-SIDE (tối đa 7 dòng `findings`; đặt `\"status\": \"CONFIRMED\"` khi đoạn `[C#]` có "
-    "bằng chứng trực tiếp làm rõ cơ chế/câu hỏi, `\"REFUTED\"` khi số liệu bác bỏ thẳng giả định sai, `\"PARTIAL\"` "
+    '1. LĂNG KÍNH 2 MẶT CHUẨN BUY-SIDE (tối đa 7 dòng `findings`; đặt `"status": "CONFIRMED"` khi đoạn `[C#]` có '
+    'bằng chứng trực tiếp làm rõ cơ chế/câu hỏi, `"REFUTED"` khi số liệu bác bỏ thẳng giả định sai, `"PARTIAL"` '
     "khi mới rõ một vế): Với mỗi điểm dữ liệu đắt giá trong `[C#]`, hãy giữ trọn cả 2 mặt:\n"
     "   (a) Cỗ máy tạo tiền & Mạng lưới quan hệ: nhân sự chiến lược HĐQT/lãnh đạo bảo chứng, khách hàng/thị trường "
     "mở đường, công nghệ/sản phẩm giải bài toán cụ thể, chính sách định mức giá mới, và vai trò của công ty con/liên "
@@ -111,9 +111,12 @@ MINI_READER_STATIC_SYSTEM_PROMPT = (
     "`2.136.412 triệu đồng` thì giữ nguyên `2.136.412 triệu đồng [C#]`); và KHÔNG tự cộng khoản mục con vào số tổng.\n"
     '4. Nếu các đoạn `[C#]` không chứa thông tin trả lời cho ý này, đặt `"status": "NO_DATA"` và ghi rõ '
     "khoảng trống, KHÔNG suy đoán.\n"
-    "5. Điền `anomaly_followup_query` (chuỗi từ khóa VAS/chủ đề ngắn < 12 từ) khi đoạn `[C#]` nhắc tới "
-    "một mã thuyết minh khác, một văn bản/sự kiện chuyển giao vốn hoặc một biến động lớn chưa có lời "
-    "giải thích nguyên nhân trong các đoạn hiện tại; còn lại để `null`.\n\n"
+    "5. Điền `anomaly_followup_query` (chuỗi từ khóa kế toán VAS/thuyết minh ngắn < 12 từ) khi: (i) đoạn `[C#]` nhắc "
+    "tới một mã thuyết minh khác, một văn bản/sự kiện chuyển giao vốn hoặc biến động lớn chưa rõ nguyên nhân; HOẶC "
+    "(ii) đề bài hỏi về quy mô lợi nhuận/đóng góp công ty con hay liên doanh, phải thu khách hàng, hoặc cơ cấu bộ phận "
+    "mà các đoạn hiện tại mới chỉ nêu định tính ('đã có lãi', 'đóng góp lợi nhuận') chưa có con số thuyết minh BCTC "
+    "(ví dụ điền `'đầu tư vào công ty liên doanh liên kết lợi nhuận'`, `'phải thu ngắn hạn của khách hàng'`); còn lại "
+    "để `null`.\n\n"
     "CẤU TRÚC JSON ĐẦU RA:\n"
     "{\n"
     '  "status": "CONFIRMED | REFUTED | PARTIAL | NO_DATA",\n'
@@ -152,7 +155,7 @@ async def _collect_model_text(
     *,
     turn: int = 1,
 ) -> tuple[str, Usage]:
-    req = ModelRequest(messages=tuple(messages), tools=(), turn=turn)
+    req = ModelRequest(messages=tuple(messages), tools=(), turn=turn, metadata={"enable_thinking": False})
     parts: list[str] = []
     in_tok = out_tok = cached_tok = reas_tok = 0
     async for chunk in model.stream_turn(req, CancellationToken()):
@@ -210,10 +213,13 @@ class ClaimVerdictCard:
         }
 
     def render_for_synthesis(self) -> str:
+        from sag_api.research.story_architect import _scrub_unbadged_story_nums
+
         role_lbl = "TIỀN ĐỀ CẦN KIỂM TRA" if self.is_premise else "Ý PHÂN TÍCH"
         p_lbl = f" ({self.period})" if self.period else ""
         esc_lbl = " [Đã đào sâu thuyết minh vòng 2]" if self.escalated else ""
-        head = f"### [{self.claim_id}] {role_lbl}{p_lbl} — Trạng thái: {self.status}{esc_lbl}\nĐề bài: {self.statement}"
+        stmt_disp = _scrub_unbadged_story_nums(self.statement) if not self.is_premise else self.statement
+        head = f"### [{self.claim_id}] {role_lbl}{p_lbl} — Trạng thái: {self.status}{esc_lbl}\nĐề bài: {stmt_disp}"
         body = "\n".join(f"- {ln}" for ln in self.summary_lines) if self.summary_lines else "- Không có dữ liệu PIT."
         if self.verbatim_quotes:
             q_block = "\n".join(f"  > {q}" for q in self.verbatim_quotes[:4])
@@ -1753,6 +1759,123 @@ def _parse_doc_spec(doc_ev: str, default_period: str | None) -> tuple[list[str],
     return slots, years, quarters, cleaned_q
 
 
+_CROSS_REF_INTENT_RE = re.compile(
+    r"(?:tự\s+doanh.*nắm\s+giữ|công\s+ty\s+chứng\s+khoán.*nắm\s+giữ|tổ\s+chức.*nắm\s+giữ|"
+    r"ai\s+đang\s+nắm\s+giữ|đơn\s+vị\s+bên\s+ngoài.*nhắc\s+tới|báo\s+cáo\s+của\s+đối\s+tác|"
+    r"danh\s+mục\s+fvtpl.*nắm\s+giữ|cross[\s_]*ref)",
+    re.IGNORECASE | re.UNICODE,
+)
+
+
+def should_enable_disclosure_cross_ref(
+    *,
+    claim_statement: str,
+    doc_specs: Sequence[str],
+) -> bool:
+    """Enable CROSS_REF search ONLY when the claim explicitly asks for external holders/mentions (Defect F1)."""
+    blob = f"{claim_statement or ''} {' '.join(doc_specs or ())}"
+    return bool(_CROSS_REF_INTENT_RE.search(blob))
+
+
+_POINTER_AFFINITY_STOPWORDS = frozenset(
+    {
+        "cua",
+        "cho",
+        "trong",
+        "nam",
+        "quy",
+        "cong",
+        "cung",
+        "voi",
+        "nhung",
+        "cac",
+        "mot",
+        "nay",
+        "hien",
+        "tai",
+        "dang",
+        "theo",
+        "doc",
+        "agm",
+        "targets",
+        "bctn",
+        "core",
+        "bctc",
+        "audited",
+        "quarter",
+        "notes",
+    }
+)
+
+
+def select_affinity_pointers_for_claim(
+    pointers: Sequence[Any],
+    *,
+    want_tks: set[str],
+    slots_up: set[str],
+    claim_statement: str,
+    doc_specs: Sequence[str] = (),
+    seeded_pointer_ids: set[str] | None = None,
+    limit: int = 2,
+) -> list[Any]:
+    """Rank candidate `StructuralPointer`s by lexical affinity to this claim instead of first-come `[:2]`."""
+    stmt_low = (claim_statement or "").lower()
+    is_causal_or_story_claim = any(
+        k in stmt_low
+        for k in (
+            "động lực",
+            "biên",
+            "chiến lược",
+            "cạnh tranh",
+            "thị trường",
+            "hợp nhất",
+            "liên kết",
+            "liên doanh",
+            "công ty con",
+            "đhđcđ",
+            "cổ đông",
+            "lãnh đạo",
+            "rủi ro",
+            "tăng trưởng",
+            "đầu tư",
+            "quyền chọn",
+        )
+    )
+    query_blob = _norm_ascii(f"{claim_statement or ''} {' '.join(doc_specs or ())}")
+    q_tokens = {
+        tok
+        for tok in re.findall(r"[a-z0-9]{3,}", query_blob)
+        if tok not in _POINTER_AFFINITY_STOPWORDS
+    }
+    scored: list[tuple[tuple[int, int, int], Any]] = []
+    for idx, p in enumerate(pointers):
+        p_tk = str(getattr(p, "ticker", "") or "").upper()
+        p_uid = str(getattr(p, "unit_id", "") or "")
+        p_slot = str(getattr(p, "sub_doc_slot", "") or "").upper()
+        if p_tk not in want_tks:
+            continue
+        if seeded_pointer_ids is not None and p_uid in seeded_pointer_ids:
+            continue
+        if not (
+            not slots_up
+            or p_slot in slots_up
+            or (is_causal_or_story_claim and p_slot in ("AGM_TARGETS", "BCTN_CORE", "BCTC_AUDITED"))
+        ):
+            continue
+        p_ents = " ".join(str(e) for e in (getattr(p, "entities", ()) or ()))
+        p_blob = _norm_ascii(f"{getattr(p, 'section_path', '') or ''} {p_ents} {getattr(p, 'excerpt', '') or ''}")
+        p_tokens = set(re.findall(r"[a-z0-9]{3,}", p_blob))
+        overlap = len(q_tokens & p_tokens)
+        slot_bonus = 2 if p_slot in slots_up else 0
+        scored.append(((overlap * 3 + slot_bonus, overlap, -idx), p))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    picked = [item[1] for item in scored[: max(1, limit)]]
+    if seeded_pointer_ids is not None:
+        for p_seed in picked:
+            seeded_pointer_ids.add(str(p_seed.unit_id))
+    return picked
+
+
 async def _inject_pointer_seed_sections(
     *,
     ctx: ResearchToolContext,
@@ -1760,6 +1883,8 @@ async def _inject_pointer_seed_sections(
     slots_list: Sequence[str],
     claim_statement: str,
     pulse_bundle: Any,
+    doc_specs: Sequence[str] = (),
+    seeded_pointer_ids: set[str] | None = None,
 ) -> tuple[str, list[str]]:
     """Pointer-Guided Seed Injection (`0` LLM tokens, `100%` CanonicalBlock SHA-256 verified).
 
@@ -1779,36 +1904,15 @@ async def _inject_pointer_seed_sections(
 
     want_tks = {t.upper() for t in doc_tickers if t}
     slots_up = {s.upper() for s in slots_list if s}
-    stmt_low = (claim_statement or "").lower()
-    is_causal_or_story_claim = any(
-        k in stmt_low
-        for k in (
-            "động lực",
-            "biên",
-            "chiến lược",
-            "cạnh tranh",
-            "thị trường",
-            "hợp nhất",
-            "liên kết",
-            "công ty con",
-            "đhđcđ",
-            "cổ đông",
-            "lãnh đạo",
-            "rủi ro",
-            "tăng trưởng",
-            "đầu tư",
-        )
+    matched_ptrs = select_affinity_pointers_for_claim(
+        pulse_bundle.structural_pointers,
+        want_tks=want_tks,
+        slots_up=slots_up,
+        claim_statement=claim_statement,
+        doc_specs=doc_specs,
+        seeded_pointer_ids=seeded_pointer_ids,
+        limit=2,
     )
-    matched_ptrs = [
-        p
-        for p in pulse_bundle.structural_pointers
-        if p.ticker in want_tks
-        and (
-            not slots_up
-            or p.sub_doc_slot in slots_up
-            or (is_causal_or_story_claim and p.sub_doc_slot in ("AGM_TARGETS", "BCTN_CORE", "BCTC_AUDITED"))
-        )
-    ][:5]
     if not matched_ptrs:
         return "", []
 
@@ -1854,7 +1958,12 @@ async def _inject_pointer_seed_sections(
         if pd_val <= ctx.as_of_date:
             ver_doc_pub[str(vid)] = (str(did or ""), pd_val)
 
-    from sag_api.research.epistemic_foundation import is_residual_english_mirror
+    from sag_api.research.epistemic_foundation import (
+        is_residual_english_mirror,
+        is_unaligned_chart_dump_noise,
+        normalize_vn_interim_ytd_ocr,
+        scrub_fused_ballot_fragments,
+    )
     from sag_api.research.market_pulse import _format_slot_period_stamp
 
     new_secs: list[RetrievedResearchSection] = []
@@ -1875,15 +1984,21 @@ async def _inject_pointer_seed_sections(
                 for vb in blocks_map[p.document_version_id]
                 if vb.block_id in want_bids
                 and not (p.sub_doc_slot and is_residual_english_mirror(vb.normalized_text))
+                and not is_unaligned_chart_dump_noise(vb.normalized_text)
             ]
             if stitched_blks:
-                full_txt = "\n\n".join(vb.normalized_text.strip() for vb in stitched_blks)[:2800]
+                full_txt = "\n\n".join(vb.normalized_text.strip() for vb in stitched_blks)[:2400]
                 p_from_val = min(vb.page_from for vb in stitched_blks)
                 p_to_val = max(vb.page_to for vb in stitched_blks)
                 b_from = stitched_blks[0].block_id or b_from
                 b_to = stitched_blks[-1].block_id or b_to
-        if not full_txt:
+        if not full_txt or is_unaligned_chart_dump_noise(full_txt):
             continue
+        full_txt = normalize_vn_interim_ytd_ocr(
+            scrub_fused_ballot_fragments(full_txt),
+            fiscal_year=p.fiscal_year,
+            fiscal_quarter=p.fiscal_quarter,
+        )
         stamp = _format_slot_period_stamp(p.sub_doc_slot, p.fiscal_year, p.fiscal_quarter)
         hd_stamped = f"[{stamp}] {p.section_path}" if stamp and stamp not in p.section_path else p.section_path
         new_secs.append(
@@ -1934,6 +2049,7 @@ async def _run_doc_mini_reader(
     model: ModelProvider,
     reader_sem: asyncio.Semaphore,
     pulse_bundle: Any = None,
+    seeded_pointer_ids: set[str] | None = None,
     on_tool_call: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     on_tool_result: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     trace: TraceSink | None = None,
@@ -1956,7 +2072,10 @@ async def _run_doc_mini_reader(
     gathered_cids: list[str] = []
     snippet_blocks: list[str] = []
     tool_calls = 0
-    enable_xref = len(doc_tickers) <= 2
+    enable_xref = len(doc_tickers) <= 2 and should_enable_disclosure_cross_ref(
+        claim_statement=claim.statement,
+        doc_specs=doc_specs,
+    )
 
     async def _run_single_dspec(idx: int, dspec: str) -> tuple[str | None, list[str], dict[str, Any], int]:
         slots, years, quarters, q_txt = _parse_doc_spec(dspec, claim.period)
@@ -1979,11 +2098,12 @@ async def _run_doc_mini_reader(
                 }
             )
         t0 = time.perf_counter()
+        concise_dense_q = q_txt if len(q_txt.split()) >= 4 else f"{claim.statement[:100].strip()} {q_txt}".strip()
         res = await _execute_disclosure_search(
             tool_name="search_disclosures",
             ctx=ctx,
             raw_tickers=doc_tickers,
-            dense_queries=[f"{claim.statement} {q_txt}"],
+            dense_queries=[concise_dense_q],
             vas_terms=[q_txt],
             slots_filter=slots,
             years_filter=years,
@@ -1999,7 +2119,7 @@ async def _run_doc_mini_reader(
                 tool_name="search_disclosures",
                 ctx=ctx,
                 raw_tickers=doc_tickers,
-                dense_queries=[f"{claim.statement} {q_txt}"],
+                dense_queries=[concise_dense_q],
                 vas_terms=[q_txt],
                 slots_filter=slots,
                 years_filter=[],
@@ -2072,6 +2192,8 @@ async def _run_doc_mini_reader(
         slots_list=all_req_slots,
         claim_statement=claim.statement,
         pulse_bundle=pulse_bundle,
+        doc_specs=doc_specs,
+        seeded_pointer_ids=seeded_pointer_ids,
     )
     if seed_txt:
         snippet_blocks.append(seed_txt)
@@ -2097,10 +2219,10 @@ async def _run_doc_mini_reader(
                 if sl and sl not in seen_slots:
                     seen_slots.add(sl)
                     selected_nums.append(c_num)
-                if len(selected_nums) >= 5:
+                if len(selected_nums) >= 4:
                     break
         for c_num in all_nums:
-            if len(selected_nums) >= 5:
+            if len(selected_nums) >= 4:
                 break
             if c_num not in selected_nums:
                 selected_nums.append(c_num)
@@ -2114,15 +2236,47 @@ async def _run_doc_mini_reader(
                 pg_s = getattr(sec, "page_from", 1) or 1
                 raw_body = re.sub(r"\s+", " ", str(getattr(sec, "content", "") or "")).strip()
                 if raw_body:
-                    excerpts.append(f"[C{c_num}] ({tk_s} {slot_s} tr.{pg_s}): {raw_body[:1100]}")
+                    excerpts.append(f"[C{c_num}] ({tk_s} {slot_s} tr.{pg_s}): {raw_body[:900]}")
         return excerpts
 
+    from sag_api.research.tools.research_tools import format_cross_ref_origin_tag
+
+    dedup_reader_blocks: list[str] = []
+    seen_reader_nums: set[int] = set()
+    for badge_str in gathered_cids:
+        num_str = badge_str.strip("[]C")
+        if not (badge_str.startswith("[C") and num_str.isdigit()):
+            continue
+        c_idx = int(num_str)
+        if c_idx in seen_reader_nums or not (1 <= c_idx <= len(ctx.evidence.sections)):
+            continue
+        seen_reader_nums.add(c_idx)
+        sec_r = ctx.evidence.sections[c_idx - 1]
+        tk_r = str(getattr(sec_r, "ticker", "") or "")
+        orig_r = str(getattr(sec_r, "evidence_origin", "PRIMARY") or "PRIMARY")
+        orig_lbl = (
+            format_cross_ref_origin_tag(sec_ticker=tk_r, target_tickers=doc_tickers)
+            if orig_r.upper() == "CROSS_REF"
+            else orig_r
+        )
+        slot_r = str(getattr(sec_r, "sub_doc_slot", "") or "")
+        fy_r = getattr(sec_r, "fiscal_year", None)
+        fq_r = getattr(sec_r, "fiscal_quarter", None)
+        p_tag = f" | Q{fq_r}/{fy_r}" if (fy_r and fq_r and fq_r > 0) else (f" | FY{fy_r}" if fy_r else "")
+        pg_r = getattr(sec_r, "page_from", 1) or 1
+        hd_r = str(getattr(sec_r, "heading", "") or "").strip()
+        body_r = str(getattr(sec_r, "content", "") or "").strip()[:1600]
+        dedup_reader_blocks.append(f"[C{c_idx}] ({tk_r} | {orig_lbl} | {slot_r}{p_tag} | tr.{pg_r}) {hd_r}\n{body_r}")
+        if len(dedup_reader_blocks) >= 8:
+            break
+
+    reader_doc_payload = "\n\n".join(dedup_reader_blocks) if dedup_reader_blocks else "\n\n".join(snippet_blocks[:4])
     quant_hint = "\n".join(quant_context_lines[:3]) if quant_context_lines else "Không có số định lượng đi kèm."
     user_msg = (
         f"Ngày khóa sổ PIT: {ctx.as_of_date.isoformat()}\n"
         f"Ý cần kiểm chứng (`{claim.id}`): {claim.statement}\n"
         f"Ngữ cảnh số liệu BCTC chuẩn hóa đã biết:\n{quant_hint}\n\n"
-        f"Các đoạn tài liệu gốc vừa truy xuất:\n" + "\n\n".join(snippet_blocks)
+        f"Các đoạn tài liệu gốc vừa truy xuất:\n{reader_doc_payload}"
     )
     try:
         async with reader_sem:
@@ -2291,9 +2445,7 @@ async def execute_brief_claims(
 
         # 0) Automatic 3-Layer Relationship Graph Sweep (`0` LLM tokens) when no claim explicitly called `kg`!
         has_explicit_kg_spec = any(
-            ev == "kg" or ev.startswith("kg:")
-            for cl in [*brief.premises_to_check, *brief.claims]
-            for ev in cl.evidence
+            ev == "kg" or ev.startswith("kg:") for cl in [*brief.premises_to_check, *brief.claims] for ev in cl.evidence
         )
         if ctx.enable_kg and tickers and not has_explicit_kg_spec:
             eco_claim = next(
@@ -2509,6 +2661,7 @@ async def execute_brief_claims(
             auto_variance_claim_id = target_cl.id
 
     reader_sem = asyncio.Semaphore(MAX_MINI_READER_CONCURRENCY)
+    seeded_pointer_ids: set[str] = set()
     total_usage = Usage()
     total_tool_calls = 0
 
@@ -2610,6 +2763,7 @@ async def execute_brief_claims(
                 model=model,
                 reader_sem=reader_sem,
                 pulse_bundle=pulse_bundle,
+                seeded_pointer_ids=seeded_pointer_ids,
                 on_tool_call=on_tool_call,
                 on_tool_result=on_tool_result,
                 trace=trace,

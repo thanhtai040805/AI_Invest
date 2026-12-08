@@ -9,11 +9,36 @@ patching ``site-packages``.
 from __future__ import annotations
 
 import asyncio
+import os
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from sag_api.core.config import Settings
+
+# Force LiteLLM onto httpx.AsyncClient (native OS getaddrinfo) instead of aiohttp+aiodns,
+# preventing `aiodns.error.DNSError: (11, 'Could not contact DNS servers')` on Windows/WSL2.
+os.environ.setdefault("DISABLE_AIOHTTP_TRANSPORT", "True")
+
+_DEEPINFRA_HOST_BREAKER_UNTIL: float = 0.0
+
+
+def is_deepinfra_host_breaker_open() -> bool:
+    """Return True when `api.deepinfra.com` recently suffered a TCP/connect timeout."""
+    return time.monotonic() < _DEEPINFRA_HOST_BREAKER_UNTIL
+
+
+def trip_deepinfra_host_breaker(duration_seconds: float = 300.0) -> None:
+    """Open the process-wide DeepInfra host breaker so LLM, Embedding & Reranker fail over immediately."""
+    global _DEEPINFRA_HOST_BREAKER_UNTIL
+    _DEEPINFRA_HOST_BREAKER_UNTIL = max(_DEEPINFRA_HOST_BREAKER_UNTIL, time.monotonic() + max(1.0, duration_seconds))
+
+
+def reset_deepinfra_host_breaker() -> None:
+    """Reset the shared DeepInfra host breaker (used in unit tests)."""
+    global _DEEPINFRA_HOST_BREAKER_UNTIL
+    _DEEPINFRA_HOST_BREAKER_UNTIL = 0.0
 
 _COMPLETION_CALL_TYPES = {"completion", "acompletion"}
 _DEEPSEEK_V4_MODELS = {"deepseek-v4-flash", "deepseek-v4-pro"}
@@ -212,8 +237,16 @@ def apply_litellm_completion_policy(
             template_kwargs["enable_thinking"] = True
             extra_body["chat_template_kwargs"] = template_kwargs
             extra_body.pop("thinking", None)
+        elif "siliconflow" in base_url:
+            extra_body["enable_thinking"] = False
+            template_kwargs = dict(extra_body.get("chat_template_kwargs") or {})
+            template_kwargs["enable_thinking"] = False
+            extra_body["chat_template_kwargs"] = template_kwargs
+            extra_body.pop("thinking", None)
+            extra_body.pop("thinking_budget", None)
         else:
             extra_body["thinking"] = {"type": "disabled"}
+            extra_body.pop("thinking_budget", None)
         normalized["extra_body"] = extra_body
 
     if thinking is None and _needs_chat_template_disable_thinking(model):
@@ -251,6 +284,8 @@ def install_litellm_policy(settings: Settings) -> Any:
 
     import litellm
     from litellm.integrations.custom_logger import CustomLogger
+
+    litellm.disable_aiohttp_transport = True
 
     class MuseLiteLLMPolicy(CustomLogger):
         async def async_pre_call_deployment_hook(

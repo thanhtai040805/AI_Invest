@@ -188,11 +188,22 @@ def _safe_round(val: float, ndigits: float = 0) -> float:
     return _ensure_finite(round(v, n))
 
 
+def bound_range(val: float, low: float, high: float) -> float:
+    v = _ensure_finite(val, "val")
+    lo = _ensure_finite(low, "low")
+    hi = _ensure_finite(high, "high")
+    if lo > hi:
+        raise CalculatorError(f"bound_range requires low <= high (got {lo} > {hi})")
+    return _ensure_finite(min(max(v, lo), hi), "bound_range")
+
+
 SAFE_FUNCTIONS: dict[str, Callable[..., float]] = {
     "abs": lambda x: _ensure_finite(abs(_ensure_finite(x))),
     "min": _safe_min,
     "max": _safe_max,
     "round": _safe_round,
+    "bound_range": bound_range,
+    "clamp": bound_range,
     "sum": _safe_sum,
     "safe_div": safe_div,
     "cagr": cagr,
@@ -362,10 +373,7 @@ class FinancialCalculator:
 
         mixed_units = len(multipliers) > 1
         use_base_scale = normalize_to_base_units or mixed_units
-        env = {
-            k: (ci.value * ci.unit_multiplier if use_base_scale else ci.value)
-            for k, ci in coerced.items()
-        }
+        env = {k: (ci.value * ci.unit_multiplier if use_base_scale else ci.value) for k, ci in coerced.items()}
 
         try:
             tree = ast.parse(formula.strip(), mode="eval")

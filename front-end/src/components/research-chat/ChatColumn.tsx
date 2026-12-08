@@ -177,7 +177,7 @@ export function ChatColumn({
   const renderComposer = () => (
     <form
       onSubmit={handleSubmit}
-      className="flex items-end gap-3 min-h-[56px] rounded-[28px] border border-line/85 bg-[#f4f5f4]/80 px-5 py-2.5 shadow-[0_2px_16px_rgba(24,32,29,0.05)] focus-within:bg-surface focus-within:border-line-strong focus-within:shadow-[0_6px_26px_rgba(24,32,29,0.09)] transition-all"
+      className="flex items-end gap-3 min-h-[56px] rounded-[28px] border border-line/85 bg-soft/80 px-5 py-2.5 shadow-[0_2px_16px_rgba(24,32,29,0.05)] focus-within:bg-surface focus-within:border-line-strong focus-within:shadow-[0_6px_26px_rgba(24,32,29,0.09)] transition-all"
     >
       <textarea
         ref={textareaRef}
@@ -207,7 +207,7 @@ export function ChatColumn({
           disabled={!draft.trim()}
           aria-label="Gửi"
           title="Gửi câu hỏi"
-          className="h-9 w-9 rounded-full bg-ink text-paper flex items-center justify-center hover:opacity-90 disabled:bg-[#e4e7e5] disabled:text-disabled transition-all shrink-0 cursor-pointer disabled:cursor-default"
+          className="h-9 w-9 rounded-full bg-ink text-paper flex items-center justify-center hover:opacity-90 disabled:bg-raised disabled:text-disabled transition-all shrink-0 cursor-pointer disabled:cursor-default"
         >
           <ArrowUp className="h-[18px] w-[18px] stroke-[2.25]" aria-hidden="true" />
         </button>
@@ -250,7 +250,7 @@ export function ChatColumn({
                 if (msg.role === "user") {
                   return (
                     <div key={msg.id} className="flex justify-end">
-                      <div className="max-w-[82%] rounded-[22px] bg-[#f3f4f3] px-4 py-2.5 text-[14.5px] text-ink">
+                      <div className="max-w-[82%] rounded-[22px] bg-raised px-4 py-2.5 text-[14.5px] text-ink">
                         <div className="whitespace-pre-wrap leading-relaxed">{msg.content}</div>
                       </div>
                     </div>

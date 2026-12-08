@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
 from sag_agent.types import CancellationToken, ModelChunk, ModelProvider, ModelRequest, Usage
 from sag_api.core.principal_assertion import VerifiedPrincipal
 from sag_api.research.analytics.business_drivers import (
@@ -257,8 +256,7 @@ def _fpt_q3_2026_note6_tables() -> list[dict[str, Any]]:
             "page_from": 33,
             "title": "b. Đầu tư vào công ty liên doanh, liên kết",
             "section_path": (
-                "QUARTER_NOTES > THUYẾT MINH BÁO CÁO TÀI CHÍNH HỢP NHẤT > "
-                "b. Đầu tư vào công ty liên doanh, liên kết"
+                "QUARTER_NOTES > THUYẾT MINH BÁO CÁO TÀI CHÍNH HỢP NHẤT > b. Đầu tư vào công ty liên doanh, liên kết"
             ),
             "currency": "VND",
             "unit_raw": "VND",
@@ -283,8 +281,7 @@ def _fpt_q3_2026_note6_tables() -> list[dict[str, Any]]:
                 [
                     {
                         "raw_text": (
-                            "Phần lợi nhuận của Tập đoàn trong kết quả kinh doanh "
-                            "của công ty liên doanh, liên kết"
+                            "Phần lợi nhuận của Tập đoàn trong kết quả kinh doanh của công ty liên doanh, liên kết"
                         ),
                         "numeric_value": None,
                     },
@@ -513,7 +510,11 @@ def test_l2_synthesis_history_strips_prior_badges_and_tables_preventing_c11_echo
             "user_concern": "Phân tích chi tiết FPT Q3/2026",
         },
     ]
-    ledger = build_financial_zeromem_ledger(raw_history, request_as_of_date=date(2026, 11, 27))
+    ledger = build_financial_zeromem_ledger(
+        raw_history,
+        request_as_of_date=date(2026, 11, 27),
+        reference_today=date(2026, 11, 27),
+    )
     # Stage 1 planner still gets full verbatim conversation prefix
     planner_msgs, _, _ = build_conversation_prefix_messages(ledger)
     assert any("[C11]" in m.content for m in planner_msgs if m.role == "assistant")

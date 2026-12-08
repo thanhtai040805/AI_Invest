@@ -28,6 +28,7 @@ class ChatHistoryMessage(BaseModel):
     needs_clarification: bool | None = None
     clarifying_question: str | None = Field(default=None, max_length=800)
     session_rolling_summary: str | None = Field(default=None, max_length=16000)
+    story_workspace: dict[str, Any] | None = None
 
 
 class PortfolioPositionSnapshot(BaseModel):
@@ -239,6 +240,8 @@ class ResearchChatMetadata(BaseModel):
     tool_traces: list[dict[str, Any]] = Field(default_factory=list)
     activity_log: list[dict[str, Any]] = Field(default_factory=list)
     research_brief: dict[str, Any] | None = None
+    story_map: dict[str, Any] | None = None
+    story_workspace: dict[str, Any] | None = None
     verdict_cards: list[dict[str, Any]] = Field(default_factory=list)
     calculator_traces: list[CalculatorTraceItem] = Field(default_factory=list)
     graph_hops: list[GraphHopItem] = Field(default_factory=list)

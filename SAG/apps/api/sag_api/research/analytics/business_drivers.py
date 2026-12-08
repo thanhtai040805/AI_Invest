@@ -104,8 +104,7 @@ def _infer_segment_multiplier(
             ytd = sum(
                 r.fact.value
                 for q_i in range(1, fq + 1)
-                if (r := fs.get(ticker, "revenue_net", "Q", fy, q_i)).status is LookupStatus.OK
-                and r.fact is not None
+                if (r := fs.get(ticker, "revenue_net", "Q", fy, q_i)).status is LookupStatus.OK and r.fact is not None
             )
             if ytd > 0:
                 ref_vals.append(ytd)
@@ -166,11 +165,7 @@ def _parse_verified_segment_table(table: Mapping[str, Any]) -> dict[str, Any] | 
     if total_idx is None or total_idx < 2:
         return None
 
-    data_indices = [
-        idx
-        for idx in range(total_idx)
-        if not _META_COL_RE.match(val_headers[idx])
-    ]
+    data_indices = [idx for idx in range(total_idx) if not _META_COL_RE.match(val_headers[idx])]
     seg_indices = [idx for idx in data_indices if not _ELIM_COL_RE.search(val_headers[idx])]
     if len(seg_indices) < 2:
         return None
@@ -251,11 +246,7 @@ def extract_segment_drivers(
 ) -> list[dict[str, Any]]:
     """Extract horizontally-verified segment revenue, margin, YoY growth & scope-shift drivers (0 LLM)."""
     tk = ticker.strip().upper()
-    candidates = [
-        t
-        for t in tables
-        if str(t.get("project_id") or tk).strip().upper() == tk
-    ]
+    candidates = [t for t in tables if str(t.get("project_id") or tk).strip().upper() == tk]
     candidates.sort(
         key=lambda t: (
             -(int(t.get("fiscal_year") or 0)),
@@ -458,6 +449,42 @@ def extract_segment_drivers(
     return drivers
 
 
+def _reconcile_note_table_multiplier(
+    table: Mapping[str, Any],
+    raw_anchor: float | None,
+    fs: FactSet | None,
+    ticker: str,
+    ref_items: Sequence[str],
+) -> float:
+    """Reconcile note-table `unit_multiplier` against `FactSet` full-VND balances to prevent 10^6x blowups."""
+    mult = float(table.get("unit_multiplier") or 1.0)
+    if raw_anchor is None or abs(raw_anchor) <= 0:
+        return mult
+    av = abs(float(raw_anchor))
+    if fs is not None and ticker in fs.templates:
+        fy = table.get("fiscal_year")
+        fq = int(table.get("fiscal_quarter") or 0)
+        for item_id in ref_items:
+            ref_v: float | None = None
+            if isinstance(fy, int) and fq > 0:
+                q_res = fs.get(ticker, item_id, "Q", fy, fq)
+                if q_res.status is LookupStatus.OK and q_res.fact is not None and q_res.fact.value > 0:
+                    ref_v = q_res.fact.value
+            if ref_v is None and isinstance(fy, int):
+                fy_res = fs.get(ticker, item_id, "FY", fy, 0)
+                if fy_res.status is LookupStatus.OK and fy_res.fact is not None and fy_res.fact.value > 0:
+                    ref_v = fy_res.fact.value
+            if ref_v is not None and ref_v > 0:
+                for cand_m in (1.0, 1e3, 1e6, 1e9):
+                    ratio = (av * cand_m) / ref_v
+                    if 0.35 <= ratio <= 2.8:
+                        return cand_m
+    # Hard magnitude guard: no listed VN issuer has a single note item >= 5e16 VND (50 triệu tỷ VND)
+    if av >= 5e10 and mult >= 1e6:
+        return 1.0
+    return mult
+
+
 def extract_balance_sheet_note_breakdowns(
     fs: FactSet | None,
     tables: Sequence[Mapping[str, Any]],
@@ -465,11 +492,7 @@ def extract_balance_sheet_note_breakdowns(
 ) -> list[dict[str, Any]]:
     """Unpack verified note breakdowns for ST Financial Investments, FX Term Deposits & Associates (0 LLM)."""
     tk = ticker.strip().upper()
-    candidates = [
-        t
-        for t in tables
-        if str(t.get("project_id") or tk).strip().upper() == tk
-    ]
+    candidates = [t for t in tables if str(t.get("project_id") or tk).strip().upper() == tk]
     candidates.sort(
         key=lambda t: (
             -(int(t.get("fiscal_year") or 0)),
@@ -482,9 +505,7 @@ def extract_balance_sheet_note_breakdowns(
 
     top_fy = candidates[0].get("fiscal_year")
     top_fq = candidates[0].get("fiscal_quarter")
-    latest_tables = [
-        t for t in candidates if t.get("fiscal_year") == top_fy and t.get("fiscal_quarter") == top_fq
-    ]
+    latest_tables = [t for t in candidates if t.get("fiscal_year") == top_fy and t.get("fiscal_quarter") == top_fq]
 
     out: list[dict[str, Any]] = []
     seen_kinds: set[str] = set()
@@ -497,7 +518,6 @@ def extract_balance_sheet_note_breakdowns(
         rows = _parse_rows(tbl)
         if not rows or len(headers) < 2:
             continue
-        mult = float(tbl.get("unit_multiplier") or 1.0)
         val_headers = headers[1:]
 
         # 1) Short-Term Financial Investments breakdown (Note 6: Term deposits share of ST investments)
@@ -521,8 +541,9 @@ def extract_balance_sheet_note_breakdowns(
                     term_dep = float(v)
             if st_tot and term_dep and 0 < term_dep <= st_tot * 1.02:
                 seen_kinds.add("st_investments")
-                st_vnd = st_tot * mult
-                td_vnd = term_dep * mult
+                mult_st = _reconcile_note_table_multiplier(tbl, st_tot, fs, tk, ("st_investments", "total_assets"))
+                st_vnd = st_tot * mult_st
+                td_vnd = term_dep * mult_st
                 td_share = td_vnd / st_vnd
                 out.append(
                     {
@@ -571,11 +592,14 @@ def extract_balance_sheet_note_breakdowns(
                         ccy_rows.append((clean_ccy, float(v)))
                 if ccy_rows and tot_row_val and abs(sum(x[1] for x in ccy_rows) - tot_row_val) / tot_row_val <= 0.005:
                     seen_kinds.add("fx_deposits")
-                    tot_vnd = tot_row_val * mult
+                    mult_fx = _reconcile_note_table_multiplier(
+                        tbl, tot_row_val, fs, tk, ("st_investments", "cash_and_equivalents")
+                    )
+                    tot_vnd = tot_row_val * mult_fx
                     c_inputs: dict[str, dict[str, Any]] = {"total_term_deposits_vnd": {"value": tot_vnd, "unit": "VND"}}
                     c_parts: list[str] = []
                     for ccy, cv in ccy_rows:
-                        cv_vnd = cv * mult
+                        cv_vnd = cv * mult_fx
                         c_share = cv_vnd / tot_vnd
                         c_inputs[f"ccy_{ccy}_vnd"] = {"value": cv_vnd, "unit": "VND"}
                         c_inputs[f"ccy_{ccy}_share"] = {"value": c_share, "unit": "RATIO"}
@@ -604,20 +628,25 @@ def extract_balance_sheet_note_breakdowns(
 
         # 3) Investment in Associates / Joint Ventures roll-forward (surfaces FTEL / M&A scope changes!)
         if "associates_roll" not in seen_kinds and "cong ty lien doanh, lien ket" in n_meta:
-            end_bal: float | None = None
-            assoc_share_profit: float | None = None
-            scope_addition: tuple[str, float] | None = None
+            raw_end_bal: float | None = None
+            raw_assoc_profit: float | None = None
+            raw_scope_add: tuple[str, float] | None = None
             for lbl, nums in rows:
                 v = nums[0] if nums else None
                 if v is None:
                     continue
                 nl = _norm_ascii(lbl)
                 if "so du cuoi ky" in nl or "cuoi ky" == nl:
-                    end_bal = float(v) * mult
+                    raw_end_bal = float(v)
                 elif "phan loi nhuan" in nl or "ket qua kinh doanh cua cong ty lien" in nl:
-                    assoc_share_profit = float(v) * mult
+                    raw_assoc_profit = float(v)
                 elif "thay doi phuong phap hop nhat" in nl or "chuyen tu cong ty con" in nl:
-                    scope_addition = (lbl.strip(), float(v) * mult)
+                    raw_scope_add = (lbl.strip(), float(v))
+            anchor_assoc = raw_end_bal or (raw_scope_add[1] if raw_scope_add else raw_assoc_profit)
+            mult_as = _reconcile_note_table_multiplier(tbl, anchor_assoc, fs, tk, ("total_assets",))
+            end_bal = raw_end_bal * mult_as if raw_end_bal is not None else None
+            assoc_share_profit = raw_assoc_profit * mult_as if raw_assoc_profit is not None else None
+            scope_addition = (raw_scope_add[0], raw_scope_add[1] * mult_as) if raw_scope_add is not None else None
             if scope_addition is not None or (end_bal and assoc_share_profit):
                 seen_kinds.add("associates_roll")
                 a_inputs: dict[str, dict[str, Any]] = {}

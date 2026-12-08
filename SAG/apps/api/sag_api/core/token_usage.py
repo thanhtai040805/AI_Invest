@@ -639,12 +639,63 @@ def wrap_embedding_client_with_cache_and_metering(emb: Any, *, default_model: st
             or "429" in msg
         )
 
+    from sag_api.core.config import settings as _app_settings
+    from sag_api.core.litellm_policy import is_deepinfra_host_breaker_open, trip_deepinfra_host_breaker
+
+    _eff_emb_base = str(_app_settings.effective_embedding_base_url or "").casefold()
+    _sf_emb_key = str(_app_settings.siliconflow_api_key or "").strip()
+    _sf_emb_base = str(_app_settings.siliconflow_base_url or "https://api.siliconflow.com/v1").rstrip("/")
+    _has_sf_emb_failover = bool("deepinfra" in _eff_emb_base and _sf_emb_key)
+
+    async def _siliconflow_embed_texts(texts: list[str]) -> list[list[float]]:
+        import httpx
+
+        sf_mod = str(emb_model or "Qwen/Qwen3-Embedding-0.6B").strip()
+        if sf_mod.lower().endswith("-batch"):
+            sf_mod = sf_mod[:-6]
+        if "/" not in sf_mod:
+            sf_mod = "Qwen/Qwen3-Embedding-0.6B"
+        async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=3.5)) as client:
+            resp = await client.post(
+                f"{_sf_emb_base}/embeddings",
+                headers={"Authorization": f"Bearer {_sf_emb_key}", "Content-Type": "application/json"},
+                json={"model": sf_mod, "input": texts},
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+        data_items = sorted(payload.get("data") or (), key=lambda d: int(d.get("index", 0)))
+        vecs = [list(item.get("embedding") or ()) for item in data_items]
+        record_embedding_usage(
+            model=f"siliconflow/{sf_mod}",
+            usage=extract_embedding_usage(payload.get("usage"), texts),
+        )
+        return vecs
+
     async def _call_with_jitter_backoff(fn, *args):
+        is_batch = bool(args and isinstance(args[0], list))
+        if _has_sf_emb_failover and is_deepinfra_host_breaker_open():
+            if is_batch:
+                return await _siliconflow_embed_texts(list(args[0]))
+            vecs = await _siliconflow_embed_texts([str(args[0])])
+            return vecs[0] if vecs else []
+
         max_retries = 3
         for attempt in range(max_retries + 1):
             try:
+                if _has_sf_emb_failover and attempt == 0:
+                    return await asyncio.wait_for(fn(*args), timeout=5.5)
                 return await fn(*args)
             except Exception as err:
+                is_to = isinstance(err, TimeoutError) or any(
+                    t in type(err).__name__.casefold() or t in str(err).casefold()
+                    for t in ("timeout", "connection", "timed out")
+                )
+                if _has_sf_emb_failover and is_to:
+                    trip_deepinfra_host_breaker(300.0)
+                    if is_batch:
+                        return await _siliconflow_embed_texts(list(args[0]))
+                    vecs = await _siliconflow_embed_texts([str(args[0])])
+                    return vecs[0] if vecs else []
                 if attempt >= max_retries or not _is_retryable_embedding_error(err):
                     raise
                 cap = min(6.0, 0.5 * (2 ** attempt))

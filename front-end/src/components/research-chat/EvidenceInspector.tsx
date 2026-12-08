@@ -137,7 +137,7 @@ export function EvidenceInspector({
       </div>
 
       {/* Tab Body */}
-      <div className="flex-1 overflow-y-auto p-4 bg-[#f9faf9]">
+      <div className="flex-1 overflow-y-auto p-4 bg-paper/75">
         {effectiveTab === "quotes" && (
           <InspectorQuotesTab citations={citations} focus={focus} />
         )}

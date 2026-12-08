@@ -1095,9 +1095,16 @@ def extract_corporate_structure_from_tables(
             if not row_cells or name_col >= len(row_cells):
                 continue
             raw_name = normalize_ws(repair_pdf_font_quirks(row_cells[name_col]))
-            if len(raw_name) < 6 or len(raw_name) > 180:
+            raw_name = re.sub(r"^\s*\(\d{1,3}\)\s*", "", raw_name).strip()
+            if len(raw_name) < 6 or len(raw_name) > 180 or raw_name.endswith(":"):
                 continue
             low_name = raw_name.lower()
+            if re.match(
+                r"^(?:công\s+ty\s+con|công\s+ty\s+liên\s+kết|công\s+ty\s+liên\s+doanh|đơn\s+vị\s+trực\s+thuộc)"
+                r"(?:\s+(?:trực\s+tiếp|gián\s+tiếp|khác|trong\s+nước|nước\s+ngoài))?\s*:?$",
+                low_name,
+            ):
+                continue
             if any(
                 low_name.startswith(p)
                 for p in ("cộng", "tổng", "trong đó", "số lượng", "stt", "a.", "b.", "i.", "ii.")

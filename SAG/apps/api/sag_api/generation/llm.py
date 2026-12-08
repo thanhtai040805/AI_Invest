@@ -11,8 +11,11 @@ import asyncio
 import inspect
 import json
 import random
+import time
 from collections.abc import AsyncIterator, Mapping
 from typing import Any
+
+import httpx
 
 from sag_agent import CancellationToken, ModelChunk, ModelRequest, Usage
 from sag_agent import ToolCall as RuntimeToolCall
@@ -27,7 +30,9 @@ from sag_api.core.errors import (
 from sag_api.core.litellm_policy import (
     _with_json_object,
     apply_litellm_completion_policy,
+    is_deepinfra_host_breaker_open,
     should_downgrade_json_schema,
+    trip_deepinfra_host_breaker,
 )
 from sag_api.core.logging import get_logger
 from sag_api.core.token_usage import extract_chat_usage, record_llm_usage
@@ -39,9 +44,10 @@ Message = dict[str, Any]
 
 async def _litellm_completion(**kwargs: Any) -> Any:
     """Import lazily so an unconfigured server can still start without provider work."""
-    from litellm import acompletion
+    import litellm
 
-    return await acompletion(**kwargs)
+    litellm.disable_aiohttp_transport = True
+    return await litellm.acompletion(**kwargs)
 
 
 def _attr(value: Any, name: str, default: Any = None) -> Any:
@@ -148,6 +154,8 @@ def _is_busy_rate_limit_error(err: Exception) -> bool:
         in {
             "RateLimitError",
             "ServiceUnavailableError",
+            "InternalServerError",
+            "BadGatewayError",
             "APIConnectionError",
             "Timeout",
             "APITimeoutError",
@@ -155,17 +163,51 @@ def _is_busy_rate_limit_error(err: Exception) -> bool:
             "ConnectTimeout",
             "GatewayTimeoutError",
         }
-        or status in {408, 429, 502, 503, 504}
+        or status in {408, 429, 500, 502, 503, 504}
         or "model busy" in msg
         or "rate limit" in msg
         or "timed out" in msg
         or "readtimeout" in msg
+        or "connection error" in msg
+        or "connection reset" in msg
+        or "server disconnected" in msg
+        or "remoteprotocolerror" in msg
+        or "incomplete chunked read" in msg
+        or "peer closed" in msg
+        or "could not contact dns" in msg
+    )
+
+
+def _is_host_or_transport_failure(err: Exception) -> bool:
+    name_cf = type(err).__name__.casefold()
+    status = getattr(err, "status_code", None)
+    msg = str(err).casefold()
+    return (
+        "timeout" in name_cf
+        or "connection" in name_cf
+        or name_cf in {"internalservererror", "badgatewayerror", "serviceunavailableerror", "gatewaytimeouterror"}
+        or status in {408, 500, 502, 503, 504}
+        or any(
+            cue in msg
+            for cue in (
+                "timed out",
+                "readtimeout",
+                "connection error",
+                "connection reset",
+                "server disconnected",
+                "remoteprotocolerror",
+                "incomplete chunked read",
+                "peer closed",
+                "could not contact dns",
+            )
+        )
     )
 
 
 class LLMClient:
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
+        self._primary_circuit_open_until: float = 0.0
 
     @property
     def configured(self) -> bool:
@@ -185,8 +227,10 @@ class LLMClient:
         response_format: dict[str, Any] | None = None,
         extra_body: Mapping[str, Any] | None = None,
         model_override: str | None = None,
+        api_base_override: str | None = None,
+        api_key_override: str | None = None,
         failover_managed: bool = False,
-        timeout_cap_seconds: float | None = None,
+        timeout_cap_seconds: float | httpx.Timeout | None = None,
     ) -> Any:
         effective_model = self._settings.routed_llm_model
         if model_override and model_override.strip():
@@ -195,12 +239,15 @@ class LLMClient:
                 effective_model = f"openai/{raw_override}"
             else:
                 effective_model = raw_override
-        req_timeout = self._settings.llm_timeout_ms / 1000
+        req_timeout: float | httpx.Timeout = self._settings.llm_timeout_ms / 1000
         if timeout_cap_seconds is not None:
-            req_timeout = min(req_timeout, timeout_cap_seconds)
+            if isinstance(timeout_cap_seconds, httpx.Timeout):
+                req_timeout = timeout_cap_seconds
+            else:
+                req_timeout = min(float(req_timeout), float(timeout_cap_seconds))
         request: dict[str, Any] = {
             "model": effective_model,
-            "api_key": self._settings.llm_api_key,
+            "api_key": api_key_override or self._settings.llm_api_key,
             "timeout": req_timeout,
             "num_retries": 0 if failover_managed else self._settings.llm_max_retries,
             "messages": messages,
@@ -218,8 +265,9 @@ class LLMClient:
             merged_eb = dict(self._settings.llm_extra_body) if self._settings.llm_extra_body else {}
             merged_eb.update(extra_body)
             request["extra_body"] = merged_eb
-        if self._settings.llm_base_url:
-            request["api_base"] = self._settings.llm_base_url
+        eff_base = api_base_override or self._settings.llm_base_url
+        if eff_base:
+            request["api_base"] = eff_base
         normalized = apply_litellm_completion_policy(self._settings, request)
         try:
             return await _litellm_completion(**normalized)
@@ -227,9 +275,7 @@ class LLMClient:
             if stream and "stream_options" in normalized and "stream_options" in str(err).casefold():
                 fallback_request = dict(request)
                 fallback_request["stream_options"] = None
-                return await _litellm_completion(
-                    **apply_litellm_completion_policy(self._settings, fallback_request)
-                )
+                return await _litellm_completion(**apply_litellm_completion_policy(self._settings, fallback_request))
             if not stream and should_downgrade_json_schema(err, normalized, self._settings):
                 json_obj_req = _with_json_object(normalized)
                 try:
@@ -267,8 +313,33 @@ class LLMClient:
         primary_label = (model_override or self._settings.llm_model).strip()
         route_key = model_override or self._settings.routed_llm_model
         fallbacks = _fallback_models_for_busy_error(route_key, self._settings.llm_base_url)
-        attempt_cap = 25.0 if fallbacks else None
+        sf_key = (self._settings.siliconflow_api_key or "").strip()
+        sf_base = (self._settings.siliconflow_base_url or "https://api.siliconflow.com/v1").strip()
+        is_deepinfra_primary = bool(
+            self._settings.llm_base_url and "deepinfra" in self._settings.llm_base_url.casefold()
+        )
+        has_sf_cross_failover = bool(is_deepinfra_primary and sf_key)
+        attempt_cap: float | httpx.Timeout | None = (
+            httpx.Timeout(35.0, connect=5.5) if has_sf_cross_failover else (25.0 if fallbacks else None)
+        )
         last_err: Exception | None = None
+
+        now_mono = time.monotonic()
+        if has_sf_cross_failover and (now_mono < self._primary_circuit_open_until or is_deepinfra_host_breaker_open()):
+            res = await self._create_completion(
+                messages,
+                stream=stream,
+                tools=tools,
+                tool_choice=tool_choice,
+                response_format=response_format,
+                extra_body=extra_body,
+                model_override="deepseek-ai/DeepSeek-V4-Flash",
+                api_base_override=sf_base,
+                api_key_override=sf_key,
+                failover_managed=True,
+                timeout_cap_seconds=55.0,
+            )
+            return res, "siliconflow/deepseek-ai/DeepSeek-V4-Flash"
 
         for attempt in range(_BUSY_PRIMARY_JITTER_RETRIES + 1):
             try:
@@ -288,8 +359,31 @@ class LLMClient:
                 last_err = err
                 if not _is_busy_rate_limit_error(err):
                     raise
-                is_timeout = "timeout" in type(err).__name__.casefold() or "timed out" in str(err).casefold()
-                if fallbacks and is_timeout:
+                is_transport_or_5xx = _is_host_or_transport_failure(err)
+                if has_sf_cross_failover and is_transport_or_5xx:
+                    # Trip shared 300s circuit breaker so LLM, Embedding & Reranker all fail over immediately
+                    self._primary_circuit_open_until = time.monotonic() + 300.0
+                    trip_deepinfra_host_breaker(300.0)
+                    log.warning(
+                        "Primary LLM host %s failed (%s); opening 300s breaker -> SiliconFlow DeepSeek-V4-Flash",
+                        self._settings.llm_base_url,
+                        type(err).__name__,
+                    )
+                    res = await self._create_completion(
+                        messages,
+                        stream=stream,
+                        tools=tools,
+                        tool_choice=tool_choice,
+                        response_format=response_format,
+                        extra_body=extra_body,
+                        model_override="deepseek-ai/DeepSeek-V4-Flash",
+                        api_base_override=sf_base,
+                        api_key_override=sf_key,
+                        failover_managed=True,
+                        timeout_cap_seconds=55.0,
+                    )
+                    return res, "siliconflow/deepseek-ai/DeepSeek-V4-Flash"
+                if fallbacks and is_transport_or_5xx:
                     # On read/connect timeout when healthy fallback models exist, fail over immediately
                     break
                 if attempt < _BUSY_PRIMARY_JITTER_RETRIES:
@@ -330,6 +424,23 @@ class LLMClient:
                 if _is_busy_rate_limit_error(fb_err):
                     await asyncio.sleep(_busy_backoff_delay(0))
                 continue
+        if has_sf_cross_failover:
+            self._primary_circuit_open_until = time.monotonic() + 300.0
+            trip_deepinfra_host_breaker(300.0)
+            res = await self._create_completion(
+                messages,
+                stream=stream,
+                tools=tools,
+                tool_choice=tool_choice,
+                response_format=response_format,
+                extra_body=extra_body,
+                model_override="deepseek-ai/DeepSeek-V4-Flash",
+                api_base_override=sf_base,
+                api_key_override=sf_key,
+                failover_managed=True,
+                timeout_cap_seconds=55.0,
+            )
+            return res, "siliconflow/deepseek-ai/DeepSeek-V4-Flash"
         raise last_err
 
     @staticmethod
@@ -370,6 +481,11 @@ class LLMClient:
             tmpl_kw = dict(req_extra_body.get("chat_template_kwargs") or {})
             tmpl_kw["enable_thinking"] = True
             req_extra_body["chat_template_kwargs"] = tmpl_kw
+            t_budget = request.metadata.get("thinking_budget")
+            if isinstance(t_budget, int) and t_budget > 0:
+                req_extra_body["thinking_budget"] = t_budget
+        elif request.metadata.get("enable_thinking") is False:
+            req_extra_body["enable_thinking"] = False
         try:
             stream, active_model = await self._create_completion_with_failover(
                 serialized_messages,
@@ -381,66 +497,106 @@ class LLMClient:
         except Exception as first_err:  # noqa: BLE001
             log.warning("LLM 轮次流式调用失败：%s", first_err)
             raise _classify_llm_error(first_err, stage=ErrorStage.GENERATE) from first_err
+        stream_attempt = 0
         try:
-            async for chunk in stream:
-                cancellation.raise_if_cancelled()
-                raw_usage = _attr(chunk, "usage")
-                if raw_usage is not None:
-                    latest_raw_usage = raw_usage
-                    prompt_details = _attr(raw_usage, "prompt_tokens_details")
-                    completion_details = _attr(raw_usage, "completion_tokens_details")
-                    cached_tok = int(
-                        _attr(prompt_details, "cached_tokens", 0)
-                        or _attr(raw_usage, "prompt_cache_hit_tokens", 0)
-                        or _attr(raw_usage, "cached_tokens", 0)
-                        or 0
-                    )
-                    yield ModelChunk(
-                        usage=Usage(
-                            input_tokens=int(_attr(raw_usage, "prompt_tokens", 0) or 0),
-                            output_tokens=int(_attr(raw_usage, "completion_tokens", 0) or 0),
-                            cached_tokens=cached_tok,
-                            reasoning_tokens=int(
-                                _attr(completion_details, "reasoning_tokens", 0)
-                                or _attr(raw_usage, "reasoning_tokens", 0)
+            while True:
+                try:
+                    async for chunk in stream:
+                        cancellation.raise_if_cancelled()
+                        raw_usage = _attr(chunk, "usage")
+                        if raw_usage is not None:
+                            latest_raw_usage = raw_usage
+                            prompt_details = _attr(raw_usage, "prompt_tokens_details")
+                            completion_details = _attr(raw_usage, "completion_tokens_details")
+                            cached_tok = int(
+                                _attr(prompt_details, "cached_tokens", 0)
+                                or _attr(raw_usage, "prompt_cache_hit_tokens", 0)
+                                or _attr(raw_usage, "cached_tokens", 0)
                                 or 0
-                            ),
-                        )
-                    )
-                choices = _attr(chunk, "choices", []) or []
-                if not choices:
-                    continue
-                choice = choices[0]
-                finish_reason = _attr(choice, "finish_reason") or finish_reason
-                delta = _attr(choice, "delta", {})
-                reasoning_tok = _attr(delta, "reasoning_content") or _attr(delta, "reasoning")
-                if reasoning_tok:
-                    yield ModelChunk(reasoning_delta=str(reasoning_tok))
-                token = _attr(delta, "content")
-                if token:
-                    collected_parts.append(token)
-                    yield ModelChunk(text_delta=token)
-                raw_tool_deltas = _attr(delta, "tool_calls") or []
-                if raw_tool_deltas and not pending_tool_notified:
-                    pending_tool_notified = True
-                    yield ModelChunk(has_pending_tool_call=True)
-                for fallback_index, tool_delta in enumerate(raw_tool_deltas):
-                    index = _attr(tool_delta, "index")
-                    index = fallback_index if index is None else int(index)
-                    part = tool_parts.setdefault(index, {"id": "", "name": "", "arguments": ""})
-                    tool_id = _attr(tool_delta, "id")
-                    if tool_id:
-                        part["id"] += str(tool_id)
-                    function = _attr(tool_delta, "function")
-                    if function is not None:
-                        name = _attr(function, "name")
-                        arguments = _attr(function, "arguments")
-                        if name:
-                            part["name"] += str(name)
-                        if arguments:
-                            part["arguments"] += (
-                                arguments if isinstance(arguments, str) else json.dumps(arguments, ensure_ascii=False)
                             )
+                            yield ModelChunk(
+                                usage=Usage(
+                                    input_tokens=int(_attr(raw_usage, "prompt_tokens", 0) or 0),
+                                    output_tokens=int(_attr(raw_usage, "completion_tokens", 0) or 0),
+                                    cached_tokens=cached_tok,
+                                    reasoning_tokens=int(
+                                        _attr(completion_details, "reasoning_tokens", 0)
+                                        or _attr(raw_usage, "reasoning_tokens", 0)
+                                        or 0
+                                    ),
+                                )
+                            )
+                        choices = _attr(chunk, "choices", []) or []
+                        if not choices:
+                            continue
+                        choice = choices[0]
+                        finish_reason = _attr(choice, "finish_reason") or finish_reason
+                        delta = _attr(choice, "delta", {})
+                        reasoning_tok = _attr(delta, "reasoning_content") or _attr(delta, "reasoning")
+                        if reasoning_tok:
+                            yield ModelChunk(reasoning_delta=str(reasoning_tok))
+                        token = _attr(delta, "content")
+                        if token:
+                            collected_parts.append(token)
+                            yield ModelChunk(text_delta=token)
+                        raw_tool_deltas = _attr(delta, "tool_calls") or []
+                        if raw_tool_deltas and not pending_tool_notified:
+                            pending_tool_notified = True
+                            yield ModelChunk(has_pending_tool_call=True)
+                        for fallback_index, tool_delta in enumerate(raw_tool_deltas):
+                            index = _attr(tool_delta, "index")
+                            index = fallback_index if index is None else int(index)
+                            part = tool_parts.setdefault(index, {"id": "", "name": "", "arguments": ""})
+                            tool_id = _attr(tool_delta, "id")
+                            if tool_id:
+                                part["id"] += str(tool_id)
+                            function = _attr(tool_delta, "function")
+                            if function is not None:
+                                name = _attr(function, "name")
+                                arguments = _attr(function, "arguments")
+                                if name:
+                                    part["name"] += str(name)
+                                if arguments:
+                                    part["arguments"] += (
+                                        arguments
+                                        if isinstance(arguments, str)
+                                        else json.dumps(arguments, ensure_ascii=False)
+                                    )
+                    break
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    sf_key = (self._settings.siliconflow_api_key or "").strip()
+                    can_recover_pre_content = (
+                        stream_attempt == 0
+                        and not collected_parts
+                        and not tool_parts
+                        and bool(sf_key)
+                        and not active_model.startswith("siliconflow/")
+                        and _is_busy_rate_limit_error(e)
+                    )
+                    if can_recover_pre_content:
+                        stream_attempt += 1
+                        try:
+                            await self._close_stream(stream)
+                        except Exception:  # noqa: BLE001
+                            pass
+                        self._primary_circuit_open_until = time.monotonic() + 300.0
+                        trip_deepinfra_host_breaker(300.0)
+                        log.warning(
+                            "Primary stream %s dropped pre-answer (%s); recovering seamlessly via SiliconFlow",
+                            active_model,
+                            e,
+                        )
+                        stream, active_model = await self._create_completion_with_failover(
+                            serialized_messages,
+                            tools=list(request.tools) or None,
+                            tool_choice=request.tool_choice if request.tools else None,
+                            extra_body=req_extra_body or None,
+                            stream=True,
+                        )
+                        continue
+                    raise
 
             if latest_raw_usage is not None or collected_parts or tool_parts:
                 tool_completion_text = "".join(collected_parts) + "".join(

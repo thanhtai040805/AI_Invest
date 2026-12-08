@@ -457,6 +457,9 @@ function projectHistoryEntry(msg: {
   if (typeof meta.session_rolling_summary === 'string' && meta.session_rolling_summary.trim()) {
     base.session_rolling_summary = meta.session_rolling_summary.trim().slice(0, 12_000);
   }
+  if (meta.story_workspace && typeof meta.story_workspace === 'object' && !Array.isArray(meta.story_workspace)) {
+    base.story_workspace = meta.story_workspace as Record<string, unknown>;
+  }
   return base;
 }
 

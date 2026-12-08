@@ -466,7 +466,7 @@ export function ResearchChatWorkspace() {
       {sidebarOpen && (
         <aside
           aria-label="Lịch sử hội thoại nghiên cứu"
-          className="w-[244px] shrink-0 border-r border-line/55 bg-[#f9faf9] flex flex-col overflow-hidden"
+          className="w-[244px] shrink-0 border-r border-line/55 bg-paper/75 flex flex-col overflow-hidden"
         >
           <div className="h-12 px-2.5 flex items-center justify-between gap-1 shrink-0">
             <button
@@ -510,7 +510,7 @@ export function ResearchChatWorkspace() {
                     <div
                       key={s.id}
                       className={`group rounded-[9px] transition-colors ${
-                        isActive ? "bg-[#e9ecea] text-ink" : "text-ink/85 hover:bg-soft/80"
+                        isActive ? "bg-raised text-ink" : "text-ink/85 hover:bg-soft/80"
                       }`}
                     >
                       <div className="flex items-center gap-1 px-2.5 h-9">

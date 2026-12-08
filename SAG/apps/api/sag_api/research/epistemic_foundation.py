@@ -333,9 +333,7 @@ def build_document_discourse_contexts(
         comb_ascii = f"{sec_ascii} > {txt_ascii}"
 
         # 1) Update Q&A Zone state
-        if _QA_ZONE_EXIT_ASCII_RE.search(sec_ascii) or (
-            in_qa_zone and _BALLOT_OR_QUORUM_ASCII_RE.search(txt_ascii)
-        ):
+        if _QA_ZONE_EXIT_ASCII_RE.search(sec_ascii) or (in_qa_zone and _BALLOT_OR_QUORUM_ASCII_RE.search(txt_ascii)):
             in_qa_zone = False
             in_answer_phase = False
         elif _QA_ZONE_ENTER_ASCII_RE.search(sec_ascii) or _QUESTION_START_ASCII_RE.search(txt_ascii):
@@ -476,9 +474,7 @@ def compute_epistemic_profile(
         }
 
     # Pure boilerplate segment/activity definitions & Note 2/3 VAS accounting-policy textbook rules
-    is_specific_mna_event = bool(
-        re.search(r"(?:1906|bo\s+cong\s+an|\bscic\b|\d+[.,]?\d*\s*ty\b)", txt_ascii)
-    )
+    is_specific_mna_event = bool(re.search(r"(?:1906|bo\s+cong\s+an|\bscic\b|\d+[.,]?\d*\s*ty\b)", txt_ascii))
     if not is_specific_mna_event and (
         (_PURE_ACCOUNTING_DEF_ASCII_RE.match(txt_ascii) and not _CAUSAL_MECHANISM_CUES_ASCII_RE.search(txt_ascii))
         or _ACCOUNTING_POLICY_SECTION_ASCII_RE.search(sec_ascii)
@@ -811,3 +807,99 @@ def select_company_story_spine(
         slot_counts[w_slot] = slot_counts.get(w_slot, 0) + 1
 
     return chosen
+
+
+# Linear-time regexes (bounded quantifiers, ReDoS-safe) stripping fused ballot tally headers/prefixes
+_FUSED_BALLOT_PREFIX_RE = re.compile(
+    r"^(?:\s*(?:-\s*)?(?:Tổng\s+số\s+phiếu|Số\s+phiếu)\s+"
+    r"(?:biểu\s+quyết\s+|tham\s+gia\s+biểu\s+quyết\s*|không\s+tham\s+gia\s+biểu\s+quyết\s*)?"
+    r"(?:hợp\s+lệ|không\s+hợp\s+lệ|tán\s+thành|không\s+tán\s+thành|không\s+có\s+ý\s+kiến)?"
+    r"\s*:\s*[\d.,]+\s*phiếu(?:\s*\([^)]{1,40}\))?\s*[.;,-]?\s*)+",
+    re.IGNORECASE | re.UNICODE,
+)
+_BARE_REPORT_COVER_SLOGAN_RE = re.compile(
+    r"^BÁO\s+CÁO\s+TÀI\s+CHÍNH\s+[•\-]\s+Mang\s+lại\s+cho\s+nhân\s+viên",
+    re.IGNORECASE | re.UNICODE,
+)
+
+
+def scrub_fused_ballot_fragments(text: str) -> str:
+    """Strip MinerU multi-column vote-tally prefixes fused onto executive AGM answers (linear-time)."""
+    if not text:
+        return ""
+    cleaned = _FUSED_BALLOT_PREFIX_RE.sub("", text).strip()
+    return cleaned if cleaned else text.strip()
+
+
+def is_cover_page_slogan_noise(text: str) -> bool:
+    """Detect non-evidential cover-page mission slogans accidentally tagged under BCTC headers."""
+    return bool(text and _BARE_REPORT_COVER_SLOGAN_RE.search(text.strip()))
+
+
+_BARE_CHART_PCT_LINE_RE = re.compile(r"^[+-]?\d{1,3}(?:[.,]\d{1,2})?\s*%$")
+_CHINH_THANG_OCR_RE = re.compile(r"\b(kỳ\s+kế\s+toán\s+|cho\s+kỳ\s+)chính\s+tháng\b", re.IGNORECASE | re.UNICODE)
+_SINGLE_QUARTER_COL_RE = re.compile(
+    r"(?:quý\s+(?:i|ii|iii|iv|1|2|3|4)\s*::|cho\s+kỳ\s+kế\s+toán\s+ba\s+tháng|quý\s+[1-4]\s+năm)",
+    re.IGNORECASE | re.UNICODE,
+)
+
+
+def is_unaligned_chart_dump_noise(text: str) -> bool:
+    """Detect MinerU scrambled multi-pie/bar chart dumps where bare `%` lines are detached from labels.
+
+    Example (MWG BCTN p.24): 8 short category labels (`THEO CHUỖI`, `THEO NGÀNH`, `Bách Hóa Xanh`...)
+    followed by 8 consecutive bare percentage lines (`43,8%`, `30%`, `5,8%`, `26%`...) with no pipe-table
+    structure, causing sequential 1-to-1 mispairing (`BHX -> 5,8%`).
+    """
+    if not text or "|" in text:
+        return False
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if len(lines) < 7:
+        return False
+    max_consec_pct = 0
+    cur_consec_pct = 0
+    total_pct_lines = 0
+    non_pct_label_lines = 0
+    for ln in lines:
+        if _BARE_CHART_PCT_LINE_RE.match(ln):
+            cur_consec_pct += 1
+            total_pct_lines += 1
+            if cur_consec_pct > max_consec_pct:
+                max_consec_pct = cur_consec_pct
+        else:
+            cur_consec_pct = 0
+            if len(ln) <= 75 and "%" not in ln:
+                non_pct_label_lines += 1
+    return max_consec_pct >= 4 and total_pct_lines >= 4 and non_pct_label_lines >= 4
+
+
+def normalize_vn_interim_ytd_ocr(
+    text: str,
+    *,
+    fiscal_year: int | None = None,
+    fiscal_quarter: int | None = None,
+) -> str:
+    """Repair MinerU's `'chính tháng'` (`'chín tháng'` = 9M YTD) OCR typo and stamp YTD cumulative scope."""
+    if not text:
+        return ""
+    out = _CHINH_THANG_OCR_RE.sub(lambda m: f"{m.group(1)}chín tháng", text)
+    norm_low = norm_vn_ascii(out)
+    fq = int(fiscal_quarter or 0)
+    fy = int(fiscal_year or 0)
+    if fq in (2, 3) and fy >= 2000:
+        has_ytd_cue = (
+            "chin thang ket thuc" in norm_low
+            or "ky ke toan chin thang" in norm_low
+            or "sau thang ket thuc" in norm_low
+            or "ky ke toan sau thang" in norm_low
+            or ("luy ke tu dau nam" in norm_low and not _SINGLE_QUARTER_COL_RE.search(out))
+        )
+        if has_ytd_cue and not _SINGLE_QUARTER_COL_RE.search(out) and "LƯU Ý KỲ SỐ LIỆU:" not in out:
+            months = 9 if fq == 3 else 6
+            ytd_tag = f"{months}T/{fy}"
+            guard = (
+                f"[LƯU Ý KỲ SỐ LIỆU: SỐ LŨY KẾ {months} THÁNG ĐẦU NĂM ({ytd_tag}) "
+                f"— KHÔNG PHẢI 1 QUÝ RIÊNG LẺ Q{fq}/{fy}]\n"
+            )
+            out = guard + out
+    return out

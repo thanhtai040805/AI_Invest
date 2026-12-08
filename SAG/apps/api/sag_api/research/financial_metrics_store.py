@@ -116,9 +116,7 @@ RATIO_METRIC_COLS: frozenset[str] = frozenset(
     }
 )
 
-ALLOWED_SCREEN_METRICS: frozenset[str] = (
-    VALUATION_METRIC_COLS | MONETARY_METRIC_COLS | RATIO_METRIC_COLS
-)
+ALLOWED_SCREEN_METRICS: frozenset[str] = VALUATION_METRIC_COLS | MONETARY_METRIC_COLS | RATIO_METRIC_COLS
 
 _ALL_SNAPSHOT_METRIC_FIELDS: tuple[str, ...] = tuple(sorted(ALLOWED_SCREEN_METRICS))
 
@@ -543,8 +541,7 @@ class CoreMetricsReaderProtocol(Protocol):
     async def fetch_issuer_profiles(
         self,
         tickers: Sequence[str] | None = None,
-    ) -> list[dict[str, Any]]:
-        ...
+    ) -> list[dict[str, Any]]: ...
 
     async def fetch_pit_financial_ratios(
         self,
@@ -552,8 +549,7 @@ class CoreMetricsReaderProtocol(Protocol):
         *,
         tickers: Sequence[str] | None = None,
         lookback_years: int = 7,
-    ) -> list[dict[str, Any]]:
-        ...
+    ) -> list[dict[str, Any]]: ...
 
     async def fetch_pit_financial_statements(
         self,
@@ -563,24 +559,21 @@ class CoreMetricsReaderProtocol(Protocol):
         lookback_years: int = 5,
         prefer_annual: bool = True,
         statement_types: Sequence[str] = ("BS", "IS", "CF"),
-    ) -> list[dict[str, Any]]:
-        ...
+    ) -> list[dict[str, Any]]: ...
 
     async def fetch_pit_market_caps(
         self,
         as_of_date: date,
         *,
         tickers: Sequence[str] | None = None,
-    ) -> dict[str, float]:
-        ...
+    ) -> dict[str, float]: ...
 
     async def fetch_pit_market_and_macro_tape(
         self,
         as_of_date: date,
         *,
         tickers: Sequence[str] | None = None,
-    ) -> dict[str, Any]:
-        ...
+    ) -> dict[str, Any]: ...
 
 
 class AsyncPGCoreMetricsReader:
@@ -737,11 +730,7 @@ class AsyncPGCoreMetricsReader:
         raw_sts = {str(s).strip() for s in statement_types if str(s).strip()}
         expanded_sts = sorted({s.upper() for s in raw_sts} | {s.lower() for s in raw_sts})
         min_date = as_of_date - timedelta(days=365 * max(1, lookback_years) + 30)
-        freq_clause = (
-            "frequency = 'yearly'"
-            if prefer_annual
-            else "frequency IN ('yearly', 'quarterly')"
-        )
+        freq_clause = "frequency = 'yearly'" if prefer_annual else "frequency IN ('yearly', 'quarterly')"
         pool = await self._get_pool()
         sql = f"""
             SELECT UPPER(TRIM(symbol)) AS symbol,
@@ -943,10 +932,10 @@ class AsyncPGCoreMetricsReader:
         tickers: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         """Fetch strictly PIT-gated (`<= as_of_date`) VN-Index, liquidity, breadth, foreign flow, regime & macro."""
-        del tickers
+        norm_tks = [str(t).strip().upper() for t in (tickers or ()) if t and str(t).strip()]
         pool = await self._get_pool()
-        min_px_date = as_of_date - timedelta(days=140)
-        min_macro_date = as_of_date - timedelta(days=120)
+        min_px_date = as_of_date - timedelta(days=380 if norm_tks else 140)
+        min_macro_date = as_of_date - timedelta(days=430)
 
         vni_sql = """
             SELECT date, close_unadj, close_adj, volume_total, adtv20_continuous
@@ -955,7 +944,7 @@ class AsyncPGCoreMetricsReader:
               AND date <= $1
               AND date >= $2
             ORDER BY date DESC
-            LIMIT 70
+            LIMIT 260
         """
         breadth_and_sec_sql = """
             WITH recent_dates AS (
@@ -1030,22 +1019,35 @@ class AsyncPGCoreMetricsReader:
             LIMIT 1
         """
         macro_sql = """
-            SELECT indicator_name, indicator_date, value, unit
+            SELECT indicator_name, indicator_date, value, unit, source
             FROM macro_indicators
             WHERE indicator_date <= $1
               AND indicator_date >= $2
               AND indicator_name = ANY($3::text[])
               AND value IS NOT NULL
+              AND COALESCE(LOWER(TRIM(source)), '') NOT IN ('stress_test', 'fallback')
             ORDER BY indicator_name ASC, indicator_date DESC
         """
         macro_keys = [
             "usd_vnd_exchange",
             "vninbr_interbank_rate",
             "vnintr_interest_rate",
+            "refinancing_rate",
+            "discount_rate",
+            "lending_rate_12m_big4",
+            "lending_rate_12m_commercial",
+            "cpi",
             "oil_price_brent",
             "usd_10y_yield",
+            "usd_index",
             "gold_price_vnd",
         ]
+
+        tk_px_rows: list[Any] = []
+        tk_ff_rows: list[Any] = []
+        tk_ca_rows: list[Any] = []
+        tk_ins_rows: list[Any] = []
+        tk_rat_rows: list[Any] = []
 
         async with pool.acquire() as conn:
             vni_rows = await conn.fetch(vni_sql, as_of_date, min_px_date)
@@ -1053,6 +1055,119 @@ class AsyncPGCoreMetricsReader:
             ff_rows = await conn.fetch(foreign_sql, as_of_date, min_px_date)
             reg_row = await conn.fetchrow(regime_sql, as_of_date)
             mac_rows = await conn.fetch(macro_sql, as_of_date, min_macro_date, macro_keys)
+            if norm_tks:
+                tk_px_rows = await conn.fetch(
+                    """
+                    SELECT UPPER(TRIM(ticker)) AS ticker, date, close_adj, close_unadj, adtv20_continuous
+                    FROM market_data_daily
+                    WHERE UPPER(TRIM(ticker)) = ANY($1::text[])
+                      AND date <= $2 AND date >= $3
+                    ORDER BY date ASC
+                    """,
+                    norm_tks,
+                    as_of_date,
+                    as_of_date - timedelta(days=375),
+                )
+                tk_ff_rows = await conn.fetch(
+                    """
+                    WITH f_d AS (
+                        SELECT DISTINCT trade_date
+                        FROM foreign_flow
+                        WHERE trade_date <= $2 AND trade_date >= $3
+                        ORDER BY trade_date DESC
+                        LIMIT 60
+                    ),
+                    rk AS (
+                        SELECT trade_date, ROW_NUMBER() OVER (ORDER BY trade_date DESC) AS rn FROM f_d
+                    ),
+                    agg AS (
+                        SELECT UPPER(TRIM(ff.symbol)) AS ticker,
+                               SUM(CASE WHEN rk.rn <= 5 THEN COALESCE(ff.net_value, 0) ELSE 0 END) AS net_5d_vnd,
+                               SUM(CASE WHEN rk.rn <= 20 THEN COALESCE(ff.net_value, 0) ELSE 0 END) AS net_20d_vnd,
+                               SUM(COALESCE(ff.net_value, 0)) AS net_60d_vnd
+                        FROM foreign_flow ff
+                        JOIN rk ON rk.trade_date = ff.trade_date
+                        WHERE UPPER(TRIM(ff.symbol)) = ANY($1::text[])
+                        GROUP BY 1
+                    ),
+                    latest_ff AS (
+                        SELECT DISTINCT ON (UPPER(TRIM(symbol)))
+                               UPPER(TRIM(symbol)) AS ticker,
+                               ownership_pct,
+                               room_remaining
+                        FROM foreign_flow
+                        WHERE UPPER(TRIM(symbol)) = ANY($1::text[])
+                          AND trade_date <= $2
+                        ORDER BY UPPER(TRIM(symbol)), trade_date DESC
+                    )
+                    SELECT COALESCE(agg.ticker, latest_ff.ticker) AS ticker,
+                           agg.net_5d_vnd,
+                           agg.net_20d_vnd,
+                           agg.net_60d_vnd,
+                           latest_ff.ownership_pct,
+                           latest_ff.room_remaining
+                    FROM agg
+                    FULL OUTER JOIN latest_ff ON latest_ff.ticker = agg.ticker
+                    """,
+                    norm_tks,
+                    as_of_date,
+                    as_of_date - timedelta(days=140),
+                )
+                tk_ca_rows = await conn.fetch(
+                    """
+                    SELECT UPPER(TRIM(symbol)) AS ticker, action_date, action_type, value, ratio, note
+                    FROM corporate_actions
+                    WHERE UPPER(TRIM(symbol)) = ANY($1::text[])
+                      AND action_date <= $2 AND action_date >= $3
+                    ORDER BY action_date DESC
+                    """,
+                    norm_tks,
+                    as_of_date,
+                    as_of_date - timedelta(days=740),
+                )
+                tk_ins_rows = await conn.fetch(
+                    """
+                    SELECT UPPER(TRIM(symbol)) AS ticker,
+                           SUM(CASE WHEN UPPER(TRIM(trade_type)) = 'BUY' THEN COALESCE(quantity, 0)
+                                    WHEN UPPER(TRIM(trade_type)) = 'SELL' THEN -COALESCE(quantity, 0)
+                                    ELSE 0 END) AS net_shares,
+                           COUNT(*) FILTER (
+                               WHERE UPPER(TRIM(trade_type)) = 'BUY' AND COALESCE(quantity, 0) > 0
+                           ) AS buy_count,
+                           COUNT(*) FILTER (
+                               WHERE UPPER(TRIM(trade_type)) = 'SELL' AND COALESCE(quantity, 0) > 0
+                           ) AS sell_count
+                    FROM insider_trades
+                    WHERE UPPER(TRIM(symbol)) = ANY($1::text[])
+                      AND trade_date <= $2 AND trade_date >= $3
+                    GROUP BY 1
+                    """,
+                    norm_tks,
+                    as_of_date,
+                    as_of_date - timedelta(days=185),
+                )
+                tk_rat_rows = await conn.fetch(
+                    """
+                    SELECT UPPER(TRIM(symbol)) AS ticker, ratio_date, pe, pb
+                    FROM financial_ratios
+                    WHERE UPPER(TRIM(symbol)) = ANY($1::text[])
+                      AND LOWER(TRIM(frequency)) = 'quarterly'
+                      AND ratio_date <= $2 AND ratio_date >= $3
+                      AND COALESCE(
+                            CASE
+                                WHEN published_date >= ratio_date + INTERVAL '10 days'
+                                 AND published_date <= ratio_date + INTERVAL '180 days'
+                                THEN published_date
+                                ELSE ratio_date + INTERVAL '45 days'
+                            END,
+                            ratio_date + INTERVAL '45 days'
+                          ) <= $2
+                    ORDER BY ratio_date DESC
+                    """,
+                    norm_tks,
+                    as_of_date,
+                    as_of_date - timedelta(days=1850),
+                )
 
         out: dict[str, Any] = {}
         if vni_rows:
@@ -1105,9 +1220,7 @@ class AsyncPGCoreMetricsReader:
         if adv or dec:
             out["advancers"] = adv
             out["decliners"] = dec
-        out["sector_ret_1m"] = {
-            sc: sorted(vals)[len(vals) // 2] for sc, vals in sec_rets_map.items() if vals
-        }
+        out["sector_ret_1m"] = {sc: sorted(vals)[len(vals) // 2] for sc, vals in sec_rets_map.items() if vals}
 
         f5_total = 0.0
         f20_total = 0.0
@@ -1133,29 +1246,283 @@ class AsyncPGCoreMetricsReader:
                 "breadth_above_ma50_pct": _finite_float(reg_row.get("breadth_above_ma50_pct")),
             }
 
-        mac_grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for r in mac_rows:
-            mac_grouped[str(r["indicator_name"])].append(dict(r))
-        mac_out: dict[str, dict[str, Any]] = {}
-        for mk, mlist in mac_grouped.items():
-            latest_val = _finite_float(mlist[0].get("value"))
-            latest_d = mlist[0].get("indicator_date")
-            if latest_val is None or latest_d is None:
-                continue
-            ref_idx = min(len(mlist) - 1, 20)
-            prev_val = _finite_float(mlist[ref_idx].get("value")) if len(mlist) >= 2 else None
-            chg_1m = ((latest_val - prev_val) / abs(prev_val)) if (prev_val and abs(prev_val) > 1e-9) else None
-            mac_out[mk] = {
-                "latest": latest_val,
-                "date": latest_d,
-                "change_1m_pct": chg_1m,
-                "unit": str(mlist[0].get("unit") or ""),
-            }
-        out["macro"] = mac_out
+        out["macro"] = compute_sanitized_macro_summary(mac_rows, as_of_date=as_of_date)
+        if norm_tks:
+            out["company_signals"] = _compute_company_pit_signals(
+                norm_tks,
+                as_of_date=as_of_date,
+                vni_rows=vni_rows,
+                tk_px_rows=tk_px_rows,
+                tk_ff_rows=tk_ff_rows,
+                tk_ca_rows=tk_ca_rows,
+                tk_ins_rows=tk_ins_rows,
+                tk_rat_rows=tk_rat_rows,
+            )
         return out
 
 
-# ── Core PG Statement JSONB & Ratio Normalization Helpers ───────────────────
+_EXCLUDED_MACRO_SOURCES: frozenset[str] = frozenset({"stress_test", "fallback", "mock", "synthetic"})
+
+
+def _find_calendar_horizon_value(
+    obs_desc: Sequence[tuple[date, float]],
+    target_date: date,
+    *,
+    min_days_back: int,
+    max_days_back: int,
+    anchor_date: date,
+) -> float | None:
+    best_val: float | None = None
+    best_dist = 10**9
+    for d_obs, val in obs_desc:
+        age = (anchor_date - d_obs).days
+        if age < min_days_back or age > max_days_back:
+            continue
+        dist = abs((target_date - d_obs).days)
+        if dist < best_dist:
+            best_dist = dist
+            best_val = val
+    return best_val
+
+
+def compute_sanitized_macro_summary(
+    mac_rows: Sequence[Mapping[str, Any]],
+    *,
+    as_of_date: date,
+) -> dict[str, dict[str, Any]]:
+    """Sanitize `macro_indicators` rows (`<= as_of_date`, drop `stress_test/fallback`) & compute calendar horizons."""
+    by_key_date: dict[tuple[str, date], tuple[int, float, str, str]] = {}
+    for r in mac_rows:
+        mk = str(r.get("indicator_name") or "").strip()
+        raw_d = r.get("indicator_date")
+        obs_d = _coerce_date(raw_d)
+        val = _finite_float(r.get("value"))
+        if not mk or obs_d is None or obs_d > as_of_date or val is None:
+            continue
+        src_raw = str(r.get("source") or "").strip()
+        src_low = src_raw.lower()
+        if src_low in _EXCLUDED_MACRO_SOURCES:
+            continue
+        unit_s = str(r.get("unit") or "").strip()
+        # Prefer explicit institutional/market sources over blank source tags on same-day ties
+        prio = 0 if src_raw else 1
+        kd = (mk, obs_d)
+        prev_entry = by_key_date.get(kd)
+        if prev_entry is None or prio < prev_entry[0]:
+            by_key_date[kd] = (prio, val, unit_s, src_raw)
+
+    grouped: dict[str, list[tuple[date, float, str, str]]] = defaultdict(list)
+    for (mk, obs_d), (_prio, val, unit_s, src_raw) in by_key_date.items():
+        grouped[mk].append((obs_d, val, unit_s, src_raw))
+
+    mac_out: dict[str, dict[str, Any]] = {}
+    for mk, items in grouped.items():
+        items.sort(key=lambda t: t[0], reverse=True)
+        latest_d, latest_val, latest_unit, latest_src = items[0]
+        obs_pairs = [(d, v) for d, v, _, _ in items]
+
+        def _rel_chg(ref_v: float | None, *, _cur: float = latest_val) -> float | None:
+            if ref_v is None or abs(ref_v) <= 1e-9:
+                return None
+            return (_cur - ref_v) / abs(ref_v)
+
+        v_1m = _find_calendar_horizon_value(
+            obs_pairs[1:],
+            latest_d - timedelta(days=30),
+            min_days_back=16,
+            max_days_back=48,
+            anchor_date=latest_d,
+        )
+        v_3m = _find_calendar_horizon_value(
+            obs_pairs[1:],
+            latest_d - timedelta(days=90),
+            min_days_back=60,
+            max_days_back=130,
+            anchor_date=latest_d,
+        )
+        v_1y = _find_calendar_horizon_value(
+            obs_pairs[1:],
+            latest_d - timedelta(days=365),
+            min_days_back=300,
+            max_days_back=430,
+            anchor_date=latest_d,
+        )
+        mac_out[mk] = {
+            "latest": latest_val,
+            "date": latest_d,
+            "change_1m_pct": _rel_chg(v_1m),
+            "change_3m_pct": _rel_chg(v_3m),
+            "change_1y_pct": _rel_chg(v_1y),
+            "unit": latest_unit,
+            "source": latest_src,
+        }
+    return mac_out
+
+
+def _compute_company_pit_signals(
+    norm_tks: Sequence[str],
+    *,
+    as_of_date: date,
+    vni_rows: Sequence[Mapping[str, Any]],
+    tk_px_rows: Sequence[Mapping[str, Any]],
+    tk_ff_rows: Sequence[Mapping[str, Any]],
+    tk_ca_rows: Sequence[Mapping[str, Any]],
+    tk_ins_rows: Sequence[Mapping[str, Any]],
+    tk_rat_rows: Sequence[Mapping[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Compute per-ticker PIT market risk (`beta`, `vol`, `max_dd`), foreign/insider flows, dividends & 5Y bands."""
+    vni_by_d: dict[date, float] = {}
+    for vr in vni_rows:
+        vd = _coerce_date(vr.get("date"))
+        vc = _finite_float(vr.get("close_adj")) or _finite_float(vr.get("close_unadj"))
+        if vd is not None and vc and vc > 0:
+            vni_by_d[vd] = vc
+
+    px_by_tk: dict[str, list[tuple[date, float, float | None, float | None]]] = defaultdict(list)
+    for pr in tk_px_rows:
+        tk = str(pr.get("ticker") or "").strip().upper()
+        pd_obs = _coerce_date(pr.get("date"))
+        c_adj = _finite_float(pr.get("close_adj")) or _finite_float(pr.get("close_unadj"))
+        c_unadj = _finite_float(pr.get("close_unadj")) or c_adj
+        adtv20 = _finite_float(pr.get("adtv20_continuous"))
+        if tk and pd_obs is not None and c_adj and c_adj > 0:
+            px_by_tk[tk].append((pd_obs, c_adj, c_unadj, adtv20))
+
+    ff_by_tk: dict[str, dict[str, Any]] = {}
+    for fr in tk_ff_rows:
+        tk = str(fr.get("ticker") or "").strip().upper()
+        if tk:
+            ff_by_tk[tk] = dict(fr)
+
+    ca_by_tk: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for cr in tk_ca_rows:
+        tk = str(cr.get("ticker") or "").strip().upper()
+        if tk:
+            ca_by_tk[tk].append(cr)
+
+    ins_by_tk: dict[str, dict[str, Any]] = {}
+    for ir in tk_ins_rows:
+        tk = str(ir.get("ticker") or "").strip().upper()
+        if tk:
+            ins_by_tk[tk] = dict(ir)
+
+    rat_by_tk: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for rr in tk_rat_rows:
+        tk = str(rr.get("ticker") or "").strip().upper()
+        if tk:
+            rat_by_tk[tk].append(rr)
+
+    signals: dict[str, dict[str, Any]] = {}
+    cutoff_12m = as_of_date - timedelta(days=370)
+    for tk in norm_tks:
+        sig: dict[str, Any] = {}
+        plist = sorted(px_by_tk.get(tk, []), key=lambda x: x[0])
+        if plist:
+            latest_px_unadj = plist[-1][2]
+            latest_adtv_vol = plist[-1][3]
+            # DNSE `market_data_daily.close_unadj` is in thousands VND (e.g. 135.2 -> 135,200 VND)
+            px_vnd = (
+                (latest_px_unadj * 1000.0 if latest_px_unadj < 2000.0 else latest_px_unadj) if latest_px_unadj else None
+            )
+            if px_vnd and px_vnd > 0:
+                sig["latest_price_vnd"] = px_vnd
+                if latest_adtv_vol and latest_adtv_vol > 0:
+                    sig["adtv20_vnd"] = latest_adtv_vol * px_vnd
+            if len(plist) >= 30:
+                rets: list[float] = []
+                paired_s: list[float] = []
+                paired_m: list[float] = []
+                peak = plist[0][1]
+                max_dd = 0.0
+                for idx in range(1, len(plist)):
+                    d_prev, p_prev, _, _ = plist[idx - 1]
+                    d_cur, p_cur, _, _ = plist[idx]
+                    if p_cur > peak:
+                        peak = p_cur
+                    if peak > 0:
+                        dd = (p_cur - peak) / peak
+                        if dd < max_dd:
+                            max_dd = dd
+                    if p_prev > 0:
+                        r_s = (p_cur - p_prev) / p_prev
+                        rets.append(r_s)
+                        m_prev = vni_by_d.get(d_prev)
+                        m_cur = vni_by_d.get(d_cur)
+                        if m_prev and m_cur and m_prev > 0:
+                            paired_s.append(r_s)
+                            paired_m.append((m_cur - m_prev) / m_prev)
+                if len(rets) >= 20:
+                    mean_r = sum(rets) / len(rets)
+                    var_r = sum((x - mean_r) ** 2 for x in rets) / max(1, len(rets) - 1)
+                    sig["volatility_1y"] = math.sqrt(var_r) * math.sqrt(252.0)
+                    sig["max_drawdown_1y"] = max_dd
+                if len(paired_s) >= 20:
+                    ms = sum(paired_s) / len(paired_s)
+                    mm = sum(paired_m) / len(paired_m)
+                    var_m = sum((x - mm) ** 2 for x in paired_m)
+                    if var_m > 1e-9:
+                        cov_sm = sum((xs - ms) * (xm - mm) for xs, xm in zip(paired_s, paired_m, strict=False))
+                        sig["beta_1y"] = cov_sm / var_m
+
+        ff = ff_by_tk.get(tk)
+        if ff:
+            for fk in ("net_5d_vnd", "net_20d_vnd", "net_60d_vnd", "ownership_pct", "room_remaining"):
+                fv = _finite_float(ff.get(fk))
+                if fv is not None:
+                    sig[f"foreign_{fk}"] = fv
+
+        ins = ins_by_tk.get(tk)
+        if ins:
+            net_sh = _finite_float(ins.get("net_shares"))
+            buy_n = int(ins.get("buy_count") or 0)
+            sell_n = int(ins.get("sell_count") or 0)
+            if buy_n or sell_n or (net_sh is not None and abs(net_sh) > 0):
+                sig["insider_net_shares_6m"] = net_sh or 0.0
+                sig["insider_buy_events_6m"] = buy_n
+                sig["insider_sell_events_6m"] = sell_n
+
+        ca_list = ca_by_tk.get(tk, [])
+        if ca_list:
+            cash_12m = 0.0
+            stock_div_2y = 0.0
+            notes: list[str] = []
+            for cr in ca_list:
+                ad = _coerce_date(cr.get("action_date"))
+                atype = str(cr.get("action_type") or "").upper()
+                aval = _finite_float(cr.get("value"))
+                arat = _finite_float(cr.get("ratio"))
+                anote = str(cr.get("note") or "").strip()
+                if atype == "DIVIDEND" and aval and aval > 0 and ad and ad >= cutoff_12m:
+                    cash_12m += aval
+                    if anote and len(notes) < 2:
+                        notes.append(f"{ad.isoformat()}: {anote}")
+                elif atype in {"STOCK_DIVIDEND", "BONUS"} and arat and arat > 0:
+                    stock_div_2y += arat
+            if cash_12m > 0:
+                sig["cash_dividend_12m_vnd"] = cash_12m
+                if sig.get("latest_price_vnd") and sig["latest_price_vnd"] > 0:
+                    sig["cash_dividend_yield_12m"] = cash_12m / float(sig["latest_price_vnd"])
+            if stock_div_2y > 0:
+                sig["stock_dilution_ratio_2y"] = stock_div_2y
+            if notes:
+                sig["dividend_notes"] = notes
+
+        rlist = rat_by_tk.get(tk, [])
+        if len(rlist) >= 6:
+            pes = sorted(v for rr in rlist if (v := _finite_float(rr.get("pe"))) is not None and 0 < v < 150)
+            pbs = sorted(v for rr in rlist if (v := _finite_float(rr.get("pb"))) is not None and 0 < v < 30)
+            cur_pe = _finite_float(rlist[0].get("pe"))
+            cur_pb = _finite_float(rlist[0].get("pb"))
+            if cur_pe and cur_pe > 0 and len(pes) >= 6:
+                sig["pe_5y_pctile"] = sum(1 for x in pes if x <= cur_pe) / len(pes)
+                sig["pe_5y_median"] = pes[len(pes) // 2]
+            if cur_pb and cur_pb > 0 and len(pbs) >= 6:
+                sig["pb_5y_pctile"] = sum(1 for x in pbs if x <= cur_pb) / len(pbs)
+                sig["pb_5y_median"] = pbs[len(pbs) // 2]
+
+        if sig:
+            signals[tk] = sig
+    return signals
 
 
 def _parse_jsonb_mapping(raw: Any) -> Mapping[str, Any]:
@@ -1237,13 +1604,7 @@ def _enrich_snapshot_ratios(rec: dict[str, Any]) -> None:
     if rec.get("liabilities_to_equity") is None and liab is not None and eq is not None and eq > 0:
         rec["liabilities_to_equity"] = _safe_calc(calc_debt_to_equity, liab, eq)
 
-    if (
-        rec.get("net_debt_to_equity") is None
-        and debt is not None
-        and cash_st is not None
-        and eq is not None
-        and eq > 0
-    ):
+    if rec.get("net_debt_to_equity") is None and debt is not None and cash_st is not None and eq is not None and eq > 0:
         rec["net_debt_to_equity"] = _safe_calc(calc_safe_div, debt - cash_st, eq)
 
     if rec.get("current_ratio") is None and ca is not None and cl is not None and cl > 0:
@@ -1259,10 +1620,7 @@ def _enrich_snapshot_ratios(rec: dict[str, Any]) -> None:
 def _effective_pit_pub_date(period_date: date, raw_pub: Any, *, default_lag_days: int) -> date:
     """Enforce realistic 10..180-day PIT publication lag; reject 0-day backfill dates."""
     pub_d = _coerce_date(raw_pub)
-    if (
-        pub_d is not None
-        and (period_date + timedelta(days=10)) <= pub_d <= (period_date + timedelta(days=180))
-    ):
+    if pub_d is not None and (period_date + timedelta(days=10)) <= pub_d <= (period_date + timedelta(days=180)):
         return pub_d
     return period_date + timedelta(days=default_lag_days)
 
@@ -1372,8 +1730,8 @@ def _extract_core_statement_metrics(
                 rec[field_key] = cleaned
 
         if "_cash_only" in helper_vals or "_st_investments" in helper_vals:
-            rec["cash_and_st_investments"] = (
-                helper_vals.get("_cash_only", 0.0) + helper_vals.get("_st_investments", 0.0)
+            rec["cash_and_st_investments"] = helper_vals.get("_cash_only", 0.0) + helper_vals.get(
+                "_st_investments", 0.0
             )
         if rec.get("net_income") is None and rec.get("net_income_parent") is not None:
             rec["net_income"] = rec["net_income_parent"]
@@ -1459,9 +1817,7 @@ def _extract_core_statement_metrics(
                 and rec["net_revenue"] > 0
                 and base_3y["net_revenue"] > 0
             ):
-                rec["revenue_cagr_3y"] = _safe_calc(
-                    calc_cagr, rec["net_revenue"], base_3y["net_revenue"], 3.0
-                )
+                rec["revenue_cagr_3y"] = _safe_calc(calc_cagr, rec["net_revenue"], base_3y["net_revenue"], 3.0)
 
     return out
 
@@ -1554,9 +1910,7 @@ def _normalize_core_ratio_rows(
             roe_raw = None
             roa_raw = None
 
-        row_is_percent = any(
-            v is not None and abs(v) > 1.2 for v in (gm_raw, nm_raw, roe_raw)
-        )
+        row_is_percent = any(v is not None and abs(v) > 1.2 for v in (gm_raw, nm_raw, roe_raw))
 
         gross_margin = _scale_ratio_value_with_invariants(
             gm_raw,
@@ -1643,17 +1997,11 @@ def _normalize_row(row: Any) -> tuple[str, list[float | None]] | None:
     if isinstance(row, Mapping):
         label = str(row.get("label") or "").strip()
         vals = row.get("values") or []
-        return label, [
-            _finite_float(v.get("numeric_value") if isinstance(v, Mapping) else v)
-            for v in vals
-        ]
+        return label, [_finite_float(v.get("numeric_value") if isinstance(v, Mapping) else v) for v in vals]
     if isinstance(row, list) and len(row) >= 2:
         first = row[0]
         label = str(first.get("raw_text") if isinstance(first, Mapping) else first).strip()
-        vals = [
-            _finite_float(c.get("numeric_value") if isinstance(c, Mapping) else c)
-            for c in row[1:]
-        ]
+        vals = [_finite_float(c.get("numeric_value") if isinstance(c, Mapping) else c) for c in row[1:]]
         return label, vals
     return None
 
@@ -1842,9 +2190,7 @@ def extract_metrics_from_verified_tables(
                 existing = helper_vals.get(field_key) if field_key.startswith("_") else rec.get(field_key)
                 if existing is not None:
                     continue
-                matched = _match_row_field(
-                    field_key, inc_terms, exc_terms, parsed_rows, col_idx=curr_idx
-                )
+                matched = _match_row_field(field_key, inc_terms, exc_terms, parsed_rows, col_idx=curr_idx)
                 if matched is None:
                     continue
                 row_label, raw_val = matched
@@ -1886,8 +2232,8 @@ def extract_metrics_from_verified_tables(
                 headline_page_from = p_from
 
         if "_cash_only" in helper_vals or "_st_investments" in helper_vals:
-            rec["cash_and_st_investments"] = (
-                helper_vals.get("_cash_only", 0.0) + helper_vals.get("_st_investments", 0.0)
+            rec["cash_and_st_investments"] = helper_vals.get("_cash_only", 0.0) + helper_vals.get(
+                "_st_investments", 0.0
             )
             cash_prov = rec["provenance_json"].get("cash_only") or rec["provenance_json"].get("st_investments")
             if cash_prov:
@@ -1952,9 +2298,7 @@ def extract_metrics_from_verified_tables(
                 and snap["net_revenue"] > 0
                 and base_3y["net_revenue"] > 0
             ):
-                snap["revenue_cagr_3y"] = _safe_calc(
-                    calc_cagr, snap["net_revenue"], base_3y["net_revenue"], 3.0
-                )
+                snap["revenue_cagr_3y"] = _safe_calc(calc_cagr, snap["net_revenue"], base_3y["net_revenue"], 3.0)
 
     return snapshots
 
@@ -2179,9 +2523,7 @@ async def load_org_catalog(
             profile_by_ticker[tk] = prof
 
     all_profile_tickers = (
-        sorted(sag_tickers | set(profile_by_ticker.keys()))
-        if include_core_universe
-        else sorted(sag_tickers)
+        sorted(sag_tickers | set(profile_by_ticker.keys())) if include_core_universe else sorted(sag_tickers)
     )
 
     profiles: list[dict[str, Any]] = []
@@ -2433,9 +2775,7 @@ async def screen_universe_metrics(
     req_tickers: set[str] | None = None
     if tickers is not None:
         req_tickers = {
-            t.strip().upper()
-            for t in tickers
-            if t and t.strip() and ("*" in allowed or t.strip().upper() in allowed)
+            t.strip().upper() for t in tickers if t and t.strip() and ("*" in allowed or t.strip().upper() in allowed)
         }
 
     if scope == "sag_ingested":
@@ -2601,9 +2941,7 @@ async def screen_universe_metrics(
 
     # Lightweight PIT SAG coverage check (zero JSONB loaded) + smart PDF overlay
     sag_cand_list = (
-        sorted(sag_tickers & set(candidate_tickers))
-        if candidate_tickers is not None
-        else sorted(sag_tickers)
+        sorted(sag_tickers & set(candidate_tickers)) if candidate_tickers is not None else sorted(sag_tickers)
     )
     sag_max_fy = await _load_sag_verified_max_years(
         session,
@@ -2620,10 +2958,7 @@ async def screen_universe_metrics(
             for sym, pdf_fy in sag_max_fy.items()
             if (sym not in core_best_by_tk)
             or (pdf_fy > int(core_best_by_tk[sym].get("fiscal_year") or 0))
-            or (
-                need_statements
-                and all(core_best_by_tk[sym].get(col) is None for col in MONETARY_METRIC_COLS)
-            )
+            or (need_statements and all(core_best_by_tk[sym].get(col) is None for col in MONETARY_METRIC_COLS))
         )
 
     merged_by_tk: dict[str, dict[str, Any]] = dict(core_best_by_tk)
@@ -2715,15 +3050,14 @@ async def screen_universe_metrics(
         return [], 0, "Không có doanh nghiệp nào khớp phạm vi ngành/mã tại thời điểm PIT."
 
     filtered_pairs = [
-        (rec, prof)
-        for rec, prof in eligible_pairs
-        if not active_filters or _passes_filters(rec, active_filters)
+        (rec, prof) for rec, prof in eligible_pairs if not active_filters or _passes_filters(rec, active_filters)
     ]
     if not filtered_pairs:
         return [], total_eligible, f"0/{total_eligible} doanh nghiệp thỏa mãn điều kiện lọc định lượng."
 
     is_desc = str(sort_dir or "desc").lower() != "asc"
     if eff_sort and not use_default_quality_screen:
+
         def _sort_key(pair: tuple[dict[str, Any], dict[str, Any] | None]) -> tuple[int, float, str]:
             r = pair[0]
             v = _finite_float(r.get(eff_sort))
@@ -2733,14 +3067,12 @@ async def screen_universe_metrics(
 
         ordered = sorted(filtered_pairs, key=_sort_key)
         out_rows = [
-            _format_screen_row(r, p, has_sag_docs=str(r["ticker"]) in sag_tickers)
-            for r, p in ordered[: max(1, limit)]
+            _format_screen_row(r, p, has_sag_docs=str(r["ticker"]) in sag_tickers) for r, p in ordered[: max(1, limit)]
         ]
         dir_label = "giảm dần" if is_desc else "tăng dần"
         src_note = "Core PG Read-Only + PDF" if core_available else "SAG VERIFIED PDF"
-        desc_text = (
-            f"Sàng lọc PIT ({src_note}) trên {total_eligible} mã theo `{eff_sort}` ({dir_label})"
-            + (f" với {len(active_filters)} bộ lọc" if active_filters else "")
+        desc_text = f"Sàng lọc PIT ({src_note}) trên {total_eligible} mã theo `{eff_sort}` ({dir_label})" + (
+            f" với {len(active_filters)} bộ lọc" if active_filters else ""
         )
         return out_rows, len(filtered_pairs), desc_text
 
@@ -2788,9 +3120,7 @@ async def screen_universe_metrics(
         avg_pct = (sum(s_map.values()) / float(len(s_map))) if s_map else 0.0
         tie_sort = _finite_float(r.get(eff_sort)) if eff_sort else None
         tie_rank = (-tie_sort if is_desc else tie_sort) if tie_sort is not None else float("inf")
-        scored_items.append(
-            ((-round(avg_pct, 6), -len(s_map), tie_rank, sym), r, p, round(avg_pct * 100.0, 2))
-        )
+        scored_items.append(((-round(avg_pct, 6), -len(s_map), tie_rank, sym), r, p, round(avg_pct * 100.0, 2)))
 
     scored_items.sort(key=lambda item: item[0])
     out_rows = []
