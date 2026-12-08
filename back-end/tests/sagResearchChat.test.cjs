@@ -700,6 +700,7 @@ test('Express routes validate inputs and handle sessions, feedback, eval-summary
 });
 
 test('aiLimiter exempts GET /research-chat/* routes while still rate-limiting POST routes', async () => {
+  const EventEmitter = require('node:events');
   const invokeLimiter = (method, path, originalUrl, ip) =>
     new Promise((resolve) => {
       const req = {
@@ -707,10 +708,11 @@ test('aiLimiter exempts GET /research-chat/* routes while still rate-limiting PO
         path,
         originalUrl,
         ip,
+        socket: { remoteAddress: ip },
         headers: {},
         app: { get: () => false },
       };
-      const res = {
+      const res = Object.assign(new EventEmitter(), {
         statusCode: 200,
         headers: {},
         setHeader(k, v) {
@@ -721,27 +723,32 @@ test('aiLimiter exempts GET /research-chat/* routes while still rate-limiting PO
           return this;
         },
         send(body) {
+          this.emit('finish');
           resolve({ blocked: true, statusCode: this.statusCode, body });
         },
         json(body) {
+          this.emit('finish');
           resolve({ blocked: true, statusCode: this.statusCode, body });
         },
-      };
-      aiLimiter(req, res, () => resolve({ blocked: false }));
+      });
+      aiLimiter(req, res, () => {
+        res.emit('finish');
+        resolve({ blocked: false });
+      });
     });
 
-  // 15 GETs on /research-chat/sessions must never be blocked
+  // 15 GETs on /research-chat/sessions must never be blocked and consume 0 GCRA burst tokens
   for (let i = 0; i < 15; i += 1) {
     const out = await invokeLimiter('GET', '/research-chat/sessions', '/api/v1/ai/research-chat/sessions', '10.0.0.1');
     assert.equal(out.blocked, false);
   }
 
-  // 11th POST on /research-chat/stream from a fresh IP must be blocked (max=10)
-  for (let i = 0; i < 10; i += 1) {
-    const out = await invokeLimiter('POST', '/research-chat/stream', '/api/v1/ai/research-chat/stream', '10.0.0.2');
+  // Full 4-token instantaneous GCRA burst remains intact on 10.0.0.1; 5th instantaneous POST is blocked with 429
+  for (let i = 0; i < 4; i += 1) {
+    const out = await invokeLimiter('POST', '/research-chat/stream', '/api/v1/ai/research-chat/stream', '10.0.0.1');
     assert.equal(out.blocked, false);
   }
-  const blockedOut = await invokeLimiter('POST', '/research-chat/stream', '/api/v1/ai/research-chat/stream', '10.0.0.2');
+  const blockedOut = await invokeLimiter('POST', '/research-chat/stream', '/api/v1/ai/research-chat/stream', '10.0.0.1');
   assert.equal(blockedOut.blocked, true);
   assert.equal(blockedOut.statusCode, 429);
 });
@@ -1674,19 +1681,20 @@ test('Wave 2 hardening: strict date validation, Prisma.Decimal snapshot, Gate G3
     (err) => err instanceof SagGatewayError && err.statusCode === 404 && err.code === 'SESSION_NOT_FOUND',
   );
 
-  // 5. aiLimiter exempts lightweight memory CRUD & session DELETE while keeping POST /stream capped at 10/min
+  // 5. aiLimiter exempts lightweight memory CRUD & session DELETE while keeping POST /stream capped by GCRA (10/min, burst 4)
+  const EventEmitter = require('node:events');
   const invokeLimiter = (method, path, originalUrl, ip) =>
     new Promise((resolve) => {
-      const req = { method, path, originalUrl, ip, headers: {}, app: { get: () => false } };
-      const res = {
+      const req = { method, path, originalUrl, ip, socket: { remoteAddress: ip }, headers: {}, app: { get: () => false } };
+      const res = Object.assign(new EventEmitter(), {
         statusCode: 200,
         headers: {},
         setHeader(k, v) { this.headers[k.toLowerCase()] = v; },
         status(code) { this.statusCode = code; return this; },
-        send(body) { resolve({ blocked: true, statusCode: this.statusCode, body }); },
-        json(body) { resolve({ blocked: true, statusCode: this.statusCode, body }); },
-      };
-      aiLimiter(req, res, () => resolve({ blocked: false }));
+        send(body) { this.emit('finish'); resolve({ blocked: true, statusCode: this.statusCode, body }); },
+        json(body) { this.emit('finish'); resolve({ blocked: true, statusCode: this.statusCode, body }); },
+      });
+      aiLimiter(req, res, () => { res.emit('finish'); resolve({ blocked: false }); });
     });
 
   for (let i = 0; i < 15; i += 1) {
@@ -1699,8 +1707,8 @@ test('Wave 2 hardening: strict date validation, Prisma.Decimal snapshot, Gate G3
     assert.equal(clearOut.blocked, false);
     assert.equal(delSessOut.blocked, false);
   }
-  // Stream on the same IP still has its full 10/min budget and blocks on 11th request
-  for (let i = 0; i < 10; i += 1) {
+  // Stream on the same IP still has its full 4-token instantaneous GCRA burst and blocks on 5th burst request
+  for (let i = 0; i < 4; i += 1) {
     const sOut = await invokeLimiter('POST', '/research-chat/stream', '/api/v1/ai/research-chat/stream', '10.0.0.99');
     assert.equal(sOut.blocked, false);
   }
