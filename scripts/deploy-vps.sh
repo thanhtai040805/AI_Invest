@@ -13,6 +13,7 @@ compose_files=(
   --project-name aiinvest
   --project-directory "$app_dir"
   --env-file "$app_dir/.env"
+  --profile research
   -f "$release_dir/docker-compose.yml"
   -f "$release_dir/docker-compose.prod-vps.yml"
 )
@@ -31,7 +32,29 @@ mkdir -p "$state_dir"
 exec 9>/run/lock/aiinvest-deploy.lock
 flock -n 9 || { echo "Another AIInvest deployment is running" >&2; exit 2; }
 
+deployed_sha=""
+if [[ -f "$state_dir/current" ]]; then
+  deployed_sha="$(<"$state_dir/current")"
+  [[ "$deployed_sha" =~ ^[0-9a-f]{40}$ ]] || deployed_sha=""
+fi
+prior_saved_sha=""
+if [[ -f "$state_dir/previous" ]]; then
+  prior_saved_sha="$(<"$state_dir/previous")"
+  [[ "$prior_saved_sha" =~ ^[0-9a-f]{40}$ ]] || prior_saved_sha=""
+fi
+
 mkdir -p "$deploy_dir/releases"
+# Prune obsolete detached release worktrees (retain current, previous, and target release).
+for old_wt in "$deploy_dir"/releases/*; do
+  [[ -d "$old_wt" ]] || continue
+  wt_name="$(basename "$old_wt")"
+  [[ "$wt_name" =~ ^[0-9a-f]{40}$ ]] || continue
+  if [[ "$wt_name" != "$release_sha" && "$wt_name" != "$deployed_sha" && "$wt_name" != "$prior_saved_sha" ]]; then
+    git -C "$app_dir" worktree remove --force "$old_wt" 2>/dev/null || rm -rf "$old_wt"
+  fi
+done
+git -C "$app_dir" worktree prune 2>/dev/null || true
+
 git -C "$app_dir" fetch --no-tags origin "$release_sha"
 if [[ ! -d "$release_dir" ]]; then
   git -C "$app_dir" worktree add --detach "$release_dir" "$release_sha"
@@ -53,6 +76,22 @@ for migration in "$release_dir"/back-end/prisma/migrations/*/; do
 done
 
 if ((${#pending_migrations[@]})); then
+  # Rotate older automated migration dumps (keep the 2 newest automated dumps; never touch manual dumps).
+  if [[ -d "$backup_dir" ]]; then
+    auto_dumps=()
+    while IFS= read -r dump_path; do
+      [[ -n "$dump_path" ]] || continue
+      dump_base="$(basename "$dump_path")"
+      if [[ "$dump_base" =~ ^aiinvest-[0-9a-f]{40}\.dump$ ]]; then
+        auto_dumps+=("$dump_path")
+      fi
+    done < <(ls -1t "$backup_dir"/aiinvest-*.dump 2>/dev/null || true)
+    if ((${#auto_dumps[@]} > 2)); then
+      echo "Rotating older automated pre-migration backups: ${auto_dumps[*]:2}"
+      rm -f "${auto_dumps[@]:2}"
+    fi
+  fi
+
   db_bytes="$(compose exec -T postgres psql -U postgres -d aiinvest -Atqc \
     "SELECT pg_database_size('aiinvest')")"
   free_bytes="$(df --output=avail -B1 "$app_dir" | tail -n 1 | tr -d ' ')"
@@ -78,19 +117,17 @@ if ((${#pending_migrations[@]})); then
   trap - EXIT
 fi
 
-compose pull migrate ai-engine backend frontend nginx
+compose pull migrate sag-api ai-engine backend frontend nginx
+# Ensure isolated SAG persistence containers are up without reconciling live core Postgres/Redis/RabbitMQ.
+compose up -d --no-deps --no-build sag-postgres sag-qdrant
 # Apply database migrations, then update only stateless app services. In
 # particular, do not reconcile Redis here: its existing data volume is live.
 compose run --rm --no-deps migrate
-compose up -d --no-deps --no-build --pull never --wait --wait-timeout 240 ai-engine backend frontend nginx
+compose up -d --no-deps --no-build --pull never --wait --wait-timeout 240 sag-api ai-engine backend frontend nginx
+compose exec -T sag-api curl -fsS http://localhost:8000/api/v1/system/health >/dev/null
 curl --retry 12 --retry-delay 5 --retry-connrefused --max-time 15 -fsSI https://aiinvest.cloud/ >/dev/null
 curl --retry 12 --retry-delay 5 --retry-connrefused --max-time 15 -fsS https://aiinvest.cloud/api/health >/dev/null
 
-deployed_sha=""
-if [[ -f "$state_dir/current" ]]; then
-  deployed_sha="$(<"$state_dir/current")"
-  [[ "$deployed_sha" =~ ^[0-9a-f]{40}$ ]] || deployed_sha=""
-fi
 printf '%s\n' "$release_sha" >"$state_dir/current"
 chmod 600 "$state_dir/current"
 
@@ -112,10 +149,12 @@ fi
 
 app_repositories=(
   ghcr.io/thanhtai040805/aiinvest-backend
+  ghcr.io/thanhtai040805/aiinvest-sag-api
   ghcr.io/thanhtai040805/aiinvest-ai-engine
   ghcr.io/thanhtai040805/aiinvest-frontend
   ghcr.io/thanhtai040805/aiinvest-nginx
   aiinvest-backend
+  aiinvest-sag-api
   aiinvest-ai-engine
   aiinvest-frontend
   aiinvest-nginx
