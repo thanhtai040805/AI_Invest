@@ -1,6 +1,13 @@
 import crypto from 'crypto';
 import { config } from '../../config';
-import { buildVietQrEmvcoPayload, extractOrderCodeFromTransferContent } from './billing.math';
+import { extractOrderCodeFromTransferContent } from './billing.math';
+
+export interface PayOsCredentialsConfig {
+  baseUrl: string;
+  clientId: string;
+  apiKey: string;
+  checksumKey: string;
+}
 
 export interface CreateVietQrRequest {
   orderCode: string;
@@ -11,18 +18,17 @@ export interface CreateVietQrRequest {
 }
 
 export interface CreateVietQrResult {
-  gatewayProvider: 'PAYOS' | 'SEPAY' | 'DIRECT_EMVCO';
-  gatewayPaymentId: string | null;
+  gatewayProvider: 'PAYOS';
+  gatewayPaymentId: string;
   bankBin: string;
   bankName: string;
   bankAccountNumber: string;
   bankAccountName: string;
   emvcoQrPayload: string;
-  degradedFromPrimary: boolean;
 }
 
 export interface NormalizedWebhookPayment {
-  provider: 'PAYOS' | 'SEPAY';
+  provider: 'PAYOS';
   gatewayTxId: string;
   orderCode: string | null;
   amountVnd: number;
@@ -30,13 +36,58 @@ export interface NormalizedWebhookPayment {
   rawPayload: Record<string, unknown>;
 }
 
+export interface ActivePullTransactionItem {
+  gatewayTxId: string;
+  amountVnd: number;
+  rawTransferContent: string;
+}
+
 export interface ActivePullTransactionResult {
   foundPaid: boolean;
-  provider: 'PAYOS' | 'SEPAY';
+  provider: 'PAYOS';
   gatewayTxId?: string;
   amountVnd?: number;
   rawTransferContent?: string;
+  transactions?: ActivePullTransactionItem[];
   rawPayload?: Record<string, unknown>;
+}
+
+const NAPAS_BIN_TO_BANK_NAME: Record<string, string> = {
+  '970422': 'MB Bank',
+  '970426': 'MSB',
+  '970416': 'ACB',
+  '970418': 'BIDV',
+  '970448': 'OCB',
+  '970452': 'KienlongBank',
+  '970446': 'Co-opBank',
+  '970436': 'Vietcombank',
+  '970415': 'VietinBank',
+  '970407': 'Techcombank',
+  '970432': 'VPBank',
+  '970423': 'TPBank',
+  '970403': 'Sacombank',
+  '970437': 'HDBank',
+  '970441': 'VIB',
+  '970443': 'SHB',
+  '970440': 'SeABank',
+  '970449': 'LPBank',
+  '970431': 'Eximbank',
+  '970428': 'Nam A Bank',
+  '970425': 'ABBANK',
+  '970405': 'Agribank',
+  '546034': 'Cake by VPBank',
+  '963388': 'Timo',
+};
+
+export function resolveBankNameFromBin(
+  bin: string | null | undefined,
+  fallbackName = 'Ngân hàng thụ hưởng',
+): string {
+  const clean = String(bin ?? '').trim();
+  if (clean && NAPAS_BIN_TO_BANK_NAME[clean]) {
+    return NAPAS_BIN_TO_BANK_NAME[clean];
+  }
+  return fallbackName;
 }
 
 function timingSafeHexOrStringEqual(a: string, b: string): boolean {
@@ -49,7 +100,10 @@ function timingSafeHexOrStringEqual(a: string, b: string): boolean {
 /**
  * PayOS canonical signature string: alphabetical keys `key1=val1&key2=val2...`
  */
-export function computePayOsDataSignature(data: Record<string, unknown>, checksumKey: string): string {
+export function computePayOsDataSignature(
+  data: Record<string, unknown>,
+  checksumKey: string,
+): string {
   const sortedKeys = Object.keys(data).sort();
   const queryParts = sortedKeys.map((key) => {
     let val = data[key];
@@ -90,70 +144,53 @@ export function computePayOsCreateSignature(
   return crypto.createHmac('sha256', checksumKey).update(raw).digest('hex');
 }
 
+export class PayOsGatewayError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+export class BillingWebhookAuthError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
 export class VietQrGatewayManager {
   private readonly fetchImpl: typeof fetch;
-  private consecutivePrimaryFailures = 0;
-  private circuitOpenedUntilMs = 0;
+  private readonly payosConfig: PayOsCredentialsConfig;
 
-  constructor(fetchImpl: typeof fetch = fetch) {
+  constructor(
+    fetchImpl: typeof fetch = fetch,
+    payosConfig: PayOsCredentialsConfig = config.billing.payos,
+  ) {
     this.fetchImpl = fetchImpl;
+    this.payosConfig = payosConfig;
   }
 
-  private buildLocalEmvcoFallback(
-    req: CreateVietQrRequest,
-    providerLabel: 'SEPAY' | 'DIRECT_EMVCO',
-    degradedFromPrimary: boolean,
-  ): CreateVietQrResult {
-    const bankBin = config.billing.bankBin;
-    const bankName = config.billing.bankName;
-    const bankAccountNumber = config.billing.bankAccountNo;
-    const bankAccountName = config.billing.bankAccountName;
-    const emvcoQrPayload = buildVietQrEmvcoPayload({
-      bankBin,
-      accountNumber: bankAccountNumber,
-      amountVnd: req.amountVnd,
-      transferContent: req.orderCode,
-    });
-    return {
-      gatewayProvider: providerLabel,
-      gatewayPaymentId: null,
-      bankBin,
-      bankName,
-      bankAccountNumber,
-      bankAccountName,
-      emvcoQrPayload,
-      degradedFromPrimary,
-    };
+  private assertPayOsConfigured(): void {
+    if (
+      !this.payosConfig.clientId ||
+      !this.payosConfig.apiKey ||
+      !this.payosConfig.checksumKey
+    ) {
+      throw new PayOsGatewayError(
+        'PAYOS_NOT_CONFIGURED',
+        'Cổng thanh toán PayOS chưa được cấu hình đủ PAYOS_CLIENT_ID, PAYOS_API_KEY và PAYOS_CHECKSUM_KEY.',
+      );
+    }
   }
 
   async createVietQrOrder(req: CreateVietQrRequest): Promise<CreateVietQrResult> {
-    const configured = config.billing.gatewayProvider;
-    const payosReady = Boolean(
-      config.billing.payos.clientId &&
-        config.billing.payos.apiKey &&
-        config.billing.payos.checksumKey,
-    );
+    this.assertPayOsConfigured();
 
-    if (configured === 'SEPAY') {
-      return this.buildLocalEmvcoFallback(req, 'SEPAY', false);
-    }
-
-    if (configured !== 'PAYOS' || !payosReady) {
-      return this.buildLocalEmvcoFallback(
-        req,
-        config.billing.sepay.webhookSecret || config.billing.sepay.apiToken ? 'SEPAY' : 'DIRECT_EMVCO',
-        false,
-      );
-    }
-
-    // Circuit Breaker check for PayOS primary gateway
-    if (Date.now() < this.circuitOpenedUntilMs) {
-      console.warn('[BillingGateway] PayOS circuit open — failing over to instant local EMVCo VietQR');
-      return this.buildLocalEmvcoFallback(req, 'SEPAY', true);
-    }
-
-    const cancelUrl = `${config.corsOrigin.split(',')[0]}/billing?cancelled=1`;
-    const returnUrl = `${config.corsOrigin.split(',')[0]}/billing?paid=1`;
+    const origin = config.corsOrigin.split(',')[0].trim();
+    const cancelUrl = `${origin}/billing?cancelled=1`;
+    const returnUrl = `${origin}/billing?paid=1`;
     const description = req.orderCode.slice(0, 25);
     const signature = computePayOsCreateSignature(
       {
@@ -163,18 +200,18 @@ export class VietQrGatewayManager {
         orderCode: req.numericOrderRef,
         returnUrl,
       },
-      config.billing.payos.checksumKey,
+      this.payosConfig.checksumKey,
     );
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3200);
+    const timer = setTimeout(() => controller.abort(), 5000);
     try {
-      const res = await this.fetchImpl(`${config.billing.payos.baseUrl}/v2/payment-requests`, {
+      const res = await this.fetchImpl(`${this.payosConfig.baseUrl}/v2/payment-requests`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-client-id': config.billing.payos.clientId,
-          'x-api-key': config.billing.payos.apiKey,
+          'x-client-id': this.payosConfig.clientId,
+          'x-api-key': this.payosConfig.apiKey,
         },
         body: JSON.stringify({
           orderCode: req.numericOrderRef,
@@ -189,11 +226,15 @@ export class VietQrGatewayManager {
       });
 
       if (!res.ok) {
-        throw new Error(`PayOS HTTP ${res.status}`);
+        throw new PayOsGatewayError(
+          'PAYOS_HTTP_ERROR',
+          `PayOS trả về HTTP ${res.status} khi tạo mã VietQR.`,
+        );
       }
 
       const json = (await res.json()) as {
         code?: string;
+        desc?: string;
         data?: {
           paymentLinkId?: string;
           qrCode?: string;
@@ -203,31 +244,29 @@ export class VietQrGatewayManager {
         };
       };
 
-      if (json.code !== '00' || !json.data?.qrCode) {
-        throw new Error(`PayOS rejected link creation (${json.code ?? 'UNKNOWN'})`);
+      if (json.code !== '00' || !json.data?.qrCode || !json.data?.accountNumber) {
+        throw new PayOsGatewayError(
+          'PAYOS_REJECTED',
+          `PayOS từ chối khởi tạo giao dịch (${json.code ?? 'UNKNOWN'}${json.desc ? `: ${json.desc}` : ''}).`,
+        );
       }
 
-      this.consecutivePrimaryFailures = 0;
+      const resolvedBin = (json.data.bin ?? '').trim();
       return {
         gatewayProvider: 'PAYOS',
         gatewayPaymentId: json.data.paymentLinkId ?? String(req.numericOrderRef),
-        bankBin: json.data.bin || config.billing.bankBin,
-        bankName: config.billing.bankName,
-        bankAccountNumber: json.data.accountNumber || config.billing.bankAccountNo,
-        bankAccountName: json.data.accountName || config.billing.bankAccountName,
+        bankBin: resolvedBin,
+        bankName: resolveBankNameFromBin(resolvedBin),
+        bankAccountNumber: json.data.accountNumber.trim(),
+        bankAccountName: (json.data.accountName ?? '').trim(),
         emvcoQrPayload: json.data.qrCode,
-        degradedFromPrimary: false,
       };
     } catch (err) {
-      this.consecutivePrimaryFailures += 1;
-      if (this.consecutivePrimaryFailures >= 3) {
-        this.circuitOpenedUntilMs = Date.now() + 60_000;
-      }
-      console.warn(
-        '[BillingGateway] PayOS link failed, degrading gracefully to local EMVCo VietQR:',
-        (err as Error).message,
+      if (err instanceof PayOsGatewayError) throw err;
+      throw new PayOsGatewayError(
+        'PAYOS_NETWORK_ERROR',
+        `Không thể kết nối tới cổng thanh toán PayOS: ${(err as Error).message}`,
       );
-      return this.buildLocalEmvcoFallback(req, 'SEPAY', true);
     } finally {
       clearTimeout(timer);
     }
@@ -237,7 +276,7 @@ export class VietQrGatewayManager {
     body: Record<string, unknown>,
     checksumKeyOverride?: string,
   ): NormalizedWebhookPayment {
-    const checksumKey = checksumKeyOverride ?? config.billing.payos.checksumKey;
+    const checksumKey = checksumKeyOverride ?? this.payosConfig.checksumKey;
     if (!checksumKey) {
       throw new BillingWebhookAuthError('PAYOS_NOT_CONFIGURED', 'PayOS checksum key is not configured');
     }
@@ -252,7 +291,10 @@ export class VietQrGatewayManager {
 
     const expectedSig = computePayOsDataSignature(data, checksumKey).toLowerCase();
     if (!timingSafeHexOrStringEqual(providedSig, expectedSig)) {
-      throw new BillingWebhookAuthError('INVALID_PAYOS_SIGNATURE', 'PayOS HMAC-SHA256 signature mismatch');
+      throw new BillingWebhookAuthError(
+        'INVALID_PAYOS_SIGNATURE',
+        'PayOS HMAC-SHA256 signature mismatch',
+      );
     }
 
     const amountVnd = Math.max(0, Math.round(Number(data.amount ?? 0)));
@@ -272,269 +314,89 @@ export class VietQrGatewayManager {
     };
   }
 
-  verifyAndParseSePayWebhook(params: {
-    headers: Record<string, string | string[] | undefined>;
-    rawBody?: Buffer;
-    body: Record<string, unknown>;
-    secretOverride?: string;
-  }): NormalizedWebhookPayment {
-    const secret = params.secretOverride ?? config.billing.sepay.webhookSecret;
-    if (!secret) {
-      throw new BillingWebhookAuthError('SEPAY_NOT_CONFIGURED', 'SePay webhook secret is not configured');
-    }
-
-    const authHeader = String(params.headers.authorization ?? params.headers['x-sepay-apikey'] ?? '').trim();
-    const hmacHeader = String(params.headers['x-sepay-signature'] ?? '').trim().toLowerCase();
-
-    let authenticated = false;
-    if (authHeader) {
-      const extractedKey = authHeader.replace(/^Apikey\s+/i, '').replace(/^Bearer\s+/i, '').trim();
-      authenticated = timingSafeHexOrStringEqual(extractedKey, secret);
-    } else if (hmacHeader && params.rawBody) {
-      const expectedHmac = crypto.createHmac('sha256', secret).update(params.rawBody).digest('hex').toLowerCase();
-      authenticated = timingSafeHexOrStringEqual(hmacHeader, expectedHmac);
-    }
-
-    if (!authenticated) {
-      throw new BillingWebhookAuthError('INVALID_SEPAY_SIGNATURE', 'SePay webhook authentication failed');
-    }
-
-    const transferType = String(params.body.transferType ?? 'in').toLowerCase();
-    if (transferType !== 'in') {
-      throw new BillingWebhookIgnoredError('OUTBOUND_TRANSFER_IGNORED');
-    }
-
-    const txId = String(params.body.id ?? params.body.referenceCode ?? '').trim();
-    if (!txId) {
-      throw new BillingWebhookAuthError('MISSING_SEPAY_TX_ID', 'Missing SePay transaction id');
-    }
-
-    const amountVnd = Math.max(0, Math.round(Number(params.body.transferAmount ?? params.body.amount ?? 0)));
-    const content = String(params.body.content ?? params.body.description ?? '');
-    const codeField = typeof params.body.code === 'string' ? params.body.code : '';
-
-    return {
-      provider: 'SEPAY',
-      gatewayTxId: txId,
-      orderCode:
-        extractOrderCodeFromTransferContent(content) ?? extractOrderCodeFromTransferContent(codeField),
-      amountVnd,
-      rawTransferContent: content || codeField,
-      rawPayload: params.body,
-    };
-  }
-
   /**
-   * Active Pull Reconciliation (Spec v2.1 Case #2):
-   * Queries PayOS or SePay directly when customer clicks "Tôi đã chuyển khoản" or via background worker,
-   * succeeding even when inbound webhooks are delayed or completely down.
+   * Active Pull Reconciliation against PayOS API:
+   * Queries PayOS directly during automatic polling or when the customer clicks "Tôi đã chuyển khoản",
+   * ensuring instant unlock even when inbound webhooks are delayed or unavailable (e.g., localhost).
    */
   async pullTransactionForOrder(params: {
     orderCode: string;
-    gatewayProvider: string;
     gatewayPaymentId: string | null;
-    expectedAmountVnd: number;
   }): Promise<ActivePullTransactionResult> {
     if (
-      params.gatewayProvider === 'PAYOS' &&
-      params.gatewayPaymentId &&
-      config.billing.payos.clientId &&
-      config.billing.payos.apiKey
+      !params.gatewayPaymentId ||
+      !this.payosConfig.clientId ||
+      !this.payosConfig.apiKey
     ) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3000);
-      try {
-        const res = await this.fetchImpl(
-          `${config.billing.payos.baseUrl}/v2/payment-requests/${encodeURIComponent(params.gatewayPaymentId)}`,
-          {
-            method: 'GET',
-            headers: {
-              'x-client-id': config.billing.payos.clientId,
-              'x-api-key': config.billing.payos.apiKey,
-            },
-            signal: controller.signal,
-          },
-        );
-        if (res.ok) {
-          const json = (await res.json()) as {
-            code?: string;
-            data?: {
-              id?: string;
-              status?: string;
-              amountPaid?: number;
-              transactions?: Array<{ reference?: string; amount?: number; description?: string }>;
-            };
-          };
-          if (json.code === '00' && json.data && (json.data.amountPaid ?? 0) > 0) {
-            const firstTx = json.data.transactions?.[0];
-            return {
-              foundPaid: true,
-              provider: 'PAYOS',
-              gatewayTxId: firstTx?.reference || `payos-pull-${params.gatewayPaymentId}`,
-              amountVnd: Math.round(Number(firstTx?.amount ?? json.data.amountPaid ?? 0)),
-              rawTransferContent: firstTx?.description || params.orderCode,
-              rawPayload: json as unknown as Record<string, unknown>,
-            };
-          }
-        }
-      } catch {
-        // Non-fatal on active pull
-      } finally {
-        clearTimeout(timer);
-      }
+      return { foundPaid: false, provider: 'PAYOS' };
     }
 
-    if (config.billing.sepay.apiToken) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3000);
-      try {
-        const url = `${config.billing.sepay.baseUrl}/transactions/list?account_number=${encodeURIComponent(
-          config.billing.bankAccountNo,
-        )}&limit=25`;
-        const res = await this.fetchImpl(url, {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    try {
+      const res = await this.fetchImpl(
+        `${this.payosConfig.baseUrl}/v2/payment-requests/${encodeURIComponent(params.gatewayPaymentId)}`,
+        {
           method: 'GET',
           headers: {
-            Authorization: `Bearer ${config.billing.sepay.apiToken}`,
+            'x-client-id': this.payosConfig.clientId,
+            'x-api-key': this.payosConfig.apiKey,
           },
           signal: controller.signal,
-        });
-        if (res.ok) {
-          const json = (await res.json()) as {
-            transactions?: Array<{
-              id?: string | number;
-              amount_in?: string | number;
-              transaction_content?: string;
-              reference_number?: string;
-            }>;
-          };
-          const matched = (json.transactions ?? []).find((tx) => {
-            const code = extractOrderCodeFromTransferContent(tx.transaction_content ?? '');
-            return code === params.orderCode && Number(tx.amount_in ?? 0) > 0;
-          });
-          if (matched) {
-            return {
-              foundPaid: true,
-              provider: 'SEPAY',
-              gatewayTxId: String(matched.id ?? matched.reference_number ?? `sepay-pull-${params.orderCode}`),
-              amountVnd: Math.round(Number(matched.amount_in ?? 0)),
-              rawTransferContent: matched.transaction_content ?? params.orderCode,
-              rawPayload: matched as unknown as Record<string, unknown>,
-            };
-          }
-        }
-      } catch {
-        // Non-fatal on active pull
-      } finally {
-        clearTimeout(timer);
+        },
+      );
+      if (!res.ok) {
+        return { foundPaid: false, provider: 'PAYOS' };
       }
-    }
 
-    return { foundPaid: false, provider: params.gatewayProvider === 'PAYOS' ? 'PAYOS' : 'SEPAY' };
-  }
-}
-
-export class BillingWebhookAuthError extends Error {
-  readonly code: string;
-  constructor(code: string, message: string) {
-    super(message);
-    this.code = code;
-  }
-}
-
-export class BillingWebhookIgnoredError extends Error {
-  readonly code: string;
-  constructor(code: string) {
-    super(code);
-    this.code = code;
-  }
-}
-
-interface CachedRegionWeather {
-  isRainy: boolean;
-  temperatureC: number | null;
-  fetchedAtMs: number;
-}
-
-const REGION_COORDS: Record<'TP.HCM' | 'Hà Nội', { lat: number; lon: number }> = {
-  'TP.HCM': { lat: 10.8231, lon: 106.6297 },
-  'Hà Nội': { lat: 21.0285, lon: 105.8542 },
-};
-
-const WEATHER_TTL_MS = 30 * 60_000;
-
-/**
- * Zero-Latency RAM Weather Cache for Optical Liquid-Glass CTA:
- * Never blocks user HTTP requests (refreshes asynchronously in background, 0ms added latency).
- */
-export class AtmosphereWeatherCache {
-  private readonly cache = new Map<'TP.HCM' | 'Hà Nội', CachedRegionWeather>();
-  private readonly inFlight = new Set<'TP.HCM' | 'Hà Nội'>();
-  private readonly fetchImpl: typeof fetch;
-
-  constructor(fetchImpl: typeof fetch = fetch) {
-    this.fetchImpl = fetchImpl;
-  }
-
-  inferRegionFromHeaders(headers: Record<string, string | string[] | undefined>): 'TP.HCM' | 'Hà Nội' {
-    const cityRaw = String(headers['cf-ipcity'] ?? headers['x-vercel-ip-city'] ?? headers['x-geo-city'] ?? '')
-      .trim()
-      .toLowerCase();
-    if (
-      cityRaw.includes('hanoi') ||
-      cityRaw.includes('ha noi') ||
-      cityRaw.includes('hai phong') ||
-      cityRaw.includes('quang ninh') ||
-      cityRaw.includes('bac ninh')
-    ) {
-      return 'Hà Nội';
-    }
-    return 'TP.HCM';
-  }
-
-  getSnapshot(region: 'TP.HCM' | 'Hà Nội'): { isRainy: boolean; temperatureC: number | null } {
-    const entry = this.cache.get(region);
-    const nowMs = Date.now();
-    if (!entry || nowMs - entry.fetchedAtMs > WEATHER_TTL_MS) {
-      void this.refreshInBackground(region);
-    }
-    return entry
-      ? { isRainy: entry.isRainy, temperatureC: entry.temperatureC }
-      : { isRainy: false, temperatureC: null };
-  }
-
-  private async refreshInBackground(region: 'TP.HCM' | 'Hà Nội'): Promise<void> {
-    if (this.inFlight.has(region)) return;
-    this.inFlight.add(region);
-    const coords = REGION_COORDS[region];
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2200);
-    try {
-      const url = `https://api.open-meteo.com/v1/forecast?latitude=${coords.lat}&longitude=${coords.lon}&current=temperature_2m,weather_code`;
-      const res = await this.fetchImpl(url, { signal: controller.signal });
-      if (res.ok) {
-        const json = (await res.json()) as {
-          current?: { temperature_2m?: number; weather_code?: number };
+      const json = (await res.json()) as {
+        code?: string;
+        data?: {
+          id?: string;
+          status?: string;
+          amountPaid?: number;
+          transactions?: Array<{ reference?: string; amount?: number; description?: string }>;
         };
-        const code = Number(json.current?.weather_code ?? 0);
-        // WMO codes 51..67 (drizzle/rain), 80..82 (rain showers), 95..99 (thunderstorm)
-        const isRainy = (code >= 51 && code <= 67) || (code >= 80 && code <= 82) || (code >= 95 && code <= 99);
-        const temp =
-          typeof json.current?.temperature_2m === 'number'
-            ? Math.round(json.current.temperature_2m * 10) / 10
-            : null;
-        this.cache.set(region, {
-          isRainy,
-          temperatureC: temp,
-          fetchedAtMs: Date.now(),
-        });
+      };
+
+      if (json.code === '00' && json.data && (json.data.amountPaid ?? 0) > 0) {
+        const rawTxs = (json.data.transactions ?? [])
+          .filter((tx) => Number(tx.amount ?? 0) > 0)
+          .map((tx, idx) => ({
+            gatewayTxId:
+              (tx.reference ?? '').trim() || `payos-pull-${params.gatewayPaymentId}-${idx + 1}`,
+            amountVnd: Math.round(Number(tx.amount ?? 0)),
+            rawTransferContent: (tx.description ?? '').trim() || params.orderCode,
+          }));
+
+        const transactions =
+          rawTxs.length > 0
+            ? rawTxs
+            : [
+                {
+                  gatewayTxId: `payos-pull-${params.gatewayPaymentId}`,
+                  amountVnd: Math.round(Number(json.data.amountPaid ?? 0)),
+                  rawTransferContent: params.orderCode,
+                },
+              ];
+
+        const latest = transactions[transactions.length - 1];
+        return {
+          foundPaid: true,
+          provider: 'PAYOS',
+          gatewayTxId: latest.gatewayTxId,
+          amountVnd: latest.amountVnd,
+          rawTransferContent: latest.rawTransferContent,
+          transactions,
+          rawPayload: json as unknown as Record<string, unknown>,
+        };
       }
     } catch {
-      // Silent background refresh failure — CTA seamlessly renders time-of-day sky scenes
+      // Non-fatal on active pull; next poll cycle retries cleanly
     } finally {
       clearTimeout(timer);
-      this.inFlight.delete(region);
     }
+
+    return { foundPaid: false, provider: 'PAYOS' };
   }
 }
-
-export const atmosphereWeatherCache = new AtmosphereWeatherCache();

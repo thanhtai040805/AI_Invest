@@ -4,18 +4,6 @@ import { getSocket } from "../socket"
 
 export type PlanCode = "FREE" | "PRO" | "PREMIUM"
 
-export type CtaSceneKey =
-  | "GOLDEN_MORNING_SKY"
-  | "CERULEAN_NOON_SKY"
-  | "AMBER_SUNSET_SKY"
-  | "VELVET_STARLIGHT_NIGHT"
-  | "MISTY_RAIN_GLASS"
-  | "FESTIVE_ROYAL_GLASS"
-  | "MINERAL_FROST_GLASS"
-  | "CHAMPAGNE_DUSK_GLASS"
-  | "OBSIDIAN_AURA_GLASS"
-  | "EMERALD_ACCUMULATION_GLASS"
-
 export interface TokenMeterSnapshot {
   planCode: PlanCode | string
   planDisplayName: string
@@ -29,16 +17,6 @@ export interface TokenMeterSnapshot {
   cacheSavingsPct: number
   turnCount: number
   subscriptionEndsAtIso: string | null
-}
-
-export interface CtaAtmosphere {
-  sceneKey: CtaSceneKey
-  season: "SPRING" | "SUMMER" | "AUTUMN" | "WINTER"
-  regionLabel: "TP.HCM" | "Hà Nội"
-  isRainy: boolean
-  temperatureC: number | null
-  headlineVi: string
-  sublineVi: string
 }
 
 export interface BillingCatalogPlan {
@@ -83,7 +61,6 @@ export interface PendingSurplusOrder {
 
 export interface BillingCatalogResponse {
   plans: BillingCatalogPlan[]
-  atmosphere: CtaAtmosphere
   tokenMeter: TokenMeterSnapshot | null
   activeSubscription: ActiveSubscriptionInfo | null
   pendingSurplusOrders: PendingSurplusOrder[]
@@ -147,7 +124,6 @@ export interface BillingOrderItem {
   createdAtIso: string
   quote?: CheckoutQuote
   tokenMeter?: TokenMeterSnapshot
-  degradedGatewayFallback?: boolean
 }
 
 const BILLING_SYNC_EVENT = "aiinvest:billing-meter-sync"

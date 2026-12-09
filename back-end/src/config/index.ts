@@ -1,6 +1,9 @@
 import dotenv from 'dotenv';
+import path from 'path';
 
 dotenv.config();
+// Non-overriding fallback to repo-root .env so shared local keys (e.g. PAYOS_*) work from either location.
+dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 
 function requireEnv(key: string, fallback?: string): string {
   const value = process.env[key] ?? fallback;
@@ -51,11 +54,6 @@ export const config = {
     ),
   },
   billing: {
-    gatewayProvider: (process.env.BILLING_GATEWAY_PROVIDER || 'DIRECT_EMVCO').trim().toUpperCase(),
-    bankBin: (process.env.BILLING_VIETQR_BANK_BIN || '970422').trim(),
-    bankName: (process.env.BILLING_VIETQR_BANK_NAME || 'MB Bank').trim(),
-    bankAccountNo: (process.env.BILLING_VIETQR_ACCOUNT_NO || '888868689999').trim(),
-    bankAccountName: (process.env.BILLING_VIETQR_ACCOUNT_NAME || 'CONG TY AIINVEST').trim(),
     usdVndRate: Math.max(20000, parseInt(process.env.BILLING_USD_VND_RATE ?? '26500', 10) || 26500),
     orderTtlMinutes: Math.max(5, parseInt(process.env.BILLING_ORDER_TTL_MINUTES ?? '15', 10) || 15),
     payos: {
@@ -63,11 +61,6 @@ export const config = {
       clientId: (process.env.PAYOS_CLIENT_ID || '').trim(),
       apiKey: (process.env.PAYOS_API_KEY || '').trim(),
       checksumKey: (process.env.PAYOS_CHECKSUM_KEY || '').trim(),
-    },
-    sepay: {
-      baseUrl: (process.env.SEPAY_BASE_URL || 'https://my.sepay.vn/userapi').replace(/\/+$/, ''),
-      apiToken: (process.env.SEPAY_API_TOKEN || '').trim(),
-      webhookSecret: (process.env.SEPAY_WEBHOOK_SECRET || '').trim(),
     },
   },
   dnse: {

@@ -684,7 +684,6 @@ export function ResearchChatWorkspace() {
           onBadgeClick={handleBadgeClick}
           onSelectLinkedSession={handleSelectLinkedSession}
           tokenMeter={tokenMeter}
-          atmosphere={billingCatalog?.atmosphere ?? null}
           freePlan={billingCatalog?.plans.find((p) => p.code === "FREE") ?? null}
           proPlan={billingCatalog?.plans.find((p) => p.code === "PRO") ?? null}
           premiumPlan={billingCatalog?.plans.find((p) => p.code === "PREMIUM") ?? null}

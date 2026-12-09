@@ -17,13 +17,48 @@ const {
   evaluatePricingAndCoupon,
   extractOrderCodeFromTransferContent,
   generateCrockfordOrderCode,
-  resolveCtaAtmosphere,
   resolveIctWeekWindow,
 } = require('../dist/modules/billing/billing.math');
 const {
   VietQrGatewayManager,
   computePayOsDataSignature,
+  resolveBankNameFromBin,
 } = require('../dist/modules/billing/vietqrGateways');
+
+function createStubPayOsGateway(checksumKey = 'test-payos-hmac-secret-32bytes-key') {
+  let seq = 1;
+  const fakeFetch = async (_url, init) => {
+    const body = init?.body ? JSON.parse(String(init.body)) : {};
+    const orderCode = String(body.description || `AIISTUB${seq}`);
+    const amountVnd = Number(body.amount || 75000);
+    const paymentLinkId = `payos-link-${seq++}`;
+    const qrCode = buildVietQrEmvcoPayload({
+      bankBin: '970426',
+      accountNumber: '96886693117242',
+      amountVnd,
+      transferContent: orderCode,
+    });
+    return new Response(
+      JSON.stringify({
+        code: '00',
+        data: {
+          paymentLinkId,
+          qrCode,
+          bin: '970426',
+          accountNumber: '96886693117242',
+          accountName: 'PHAN THANH TAI',
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  };
+  return new VietQrGatewayManager(fakeFetch, {
+    baseUrl: 'https://api-merchant.payos.vn',
+    clientId: 'test-client-id',
+    apiKey: 'test-api-key',
+    checksumKey,
+  });
+}
 const { BillingService } = require('../dist/modules/billing/billing.service');
 const { createBillingRouter } = require('../dist/modules/billing/billing.routes');
 const { SagResearchChatService } = require('../dist/services/sagResearchChat.service');
@@ -522,6 +557,11 @@ test('L1: EMVCo Napas247 VietQR generator produces valid TLV tags and exact CRC-
   assert.ok(qr.includes('0810AIIK7M9P2X'));
   const withoutCrc = qr.slice(0, -4);
   assert.equal(qr.slice(-4), crc16CcittFalse(withoutCrc));
+
+  // NAPAS BIN -> bank name mapping prevents PayOS MSB/ACB links from showing default "MB Bank"
+  assert.equal(resolveBankNameFromBin('970426', 'MB Bank'), 'MSB');
+  assert.equal(resolveBankNameFromBin('970416', 'MB Bank'), 'ACB');
+  assert.equal(resolveBankNameFromBin('999999', 'Custom Bank'), 'Custom Bank');
 });
 
 test('L1: Anti-Arbitrage Proration blocks 0đ/discounted coupon arbitrage & heavy token burn exploits (Case #10)', () => {
@@ -568,7 +608,7 @@ test('L1: Anti-Arbitrage Proration blocks 0đ/discounted coupon arbitrage & heav
   assert.equal(fairMidMonth, 49_500);
 });
 
-test('L1: 2-Band Overpayment Classifier & 6 Optical Liquid-Glass CTA Scenes resolve deterministically', () => {
+test('L1: 2-Band Overpayment Classifier distinguishes self-service Band A vs High-Value Lock Band B', () => {
   // Band A: Double transfer 2 x 99,000 = 198,000 (surplus 99,000 <= 2 * 99,000) -> +30 days self-service
   const bandA = classifyOverpaymentSurplus({
     finalAmountVnd: 99_000,
@@ -588,60 +628,45 @@ test('L1: 2-Band Overpayment Classifier & 6 Optical Liquid-Glass CTA Scenes reso
   });
   assert.equal(bandB.surplusBand, 'HIGH_VALUE_LOCKED');
   assert.equal(bandB.proRataExtendDays, 0);
-
-  // All 6 Liquid-Glass Scenes
-  assert.equal(
-    resolveCtaAtmosphere({ now: new Date('2026-12-09T01:30:00Z') }).sceneKey, // 08:30 ICT
-    'GOLDEN_MORNING_SKY',
-  );
-  assert.equal(
-    resolveCtaAtmosphere({ now: new Date('2026-12-09T06:00:00Z') }).sceneKey, // 13:00 ICT
-    'CERULEAN_NOON_SKY',
-  );
-  assert.equal(
-    resolveCtaAtmosphere({ now: new Date('2026-12-09T10:00:00Z') }).sceneKey, // 17:00 ICT
-    'AMBER_SUNSET_SKY',
-  );
-  assert.equal(
-    resolveCtaAtmosphere({ now: new Date('2026-12-09T16:00:00Z') }).sceneKey, // 23:00 ICT
-    'VELVET_STARLIGHT_NIGHT',
-  );
-  assert.equal(
-    resolveCtaAtmosphere({ isRainy: true, regionLabel: 'Hà Nội', now: new Date('2026-12-09T06:00:00Z') }).sceneKey,
-    'MISTY_RAIN_GLASS',
-  );
-  assert.equal(
-    resolveCtaAtmosphere({ ctaThemeOverride: 'FESTIVE', now: new Date('2026-12-09T06:00:00Z') }).sceneKey,
-    'FESTIVE_ROYAL_GLASS',
-  );
 });
 
 // ═════════════════════════════════════════════════════════════════════════════
-// LAYER 2 — UNMOCKED SEAM, CONCURRENCY RACE, GATEWAY FAILOVER & CONFIG PARITY
+// LAYER 2 — UNMOCKED SEAM, CONCURRENCY RACE, PAYOS-ONLY GATEWAY & CONFIG PARITY
 // ═════════════════════════════════════════════════════════════════════════════
 
-test('L2: Config & Env Parity across root .env.example, back-end/.env.example, and config/index.ts', () => {
+test('L2: PayOS-Only Config & Env Parity across .env templates, docker-compose.yml, and config/index.ts', () => {
   const rootEnv = fs.readFileSync(path.resolve(__dirname, '../../.env.example'), 'utf8');
+  const prodEnv = fs.readFileSync(path.resolve(__dirname, '../../.env.production.example'), 'utf8');
   const backendEnv = fs.readFileSync(path.resolve(__dirname, '../.env.example'), 'utf8');
+  const composeYml = fs.readFileSync(path.resolve(__dirname, '../../docker-compose.yml'), 'utf8');
   const requiredKeys = [
-    'BILLING_GATEWAY_PROVIDER',
-    'BILLING_VIETQR_BANK_BIN',
-    'BILLING_VIETQR_ACCOUNT_NO',
     'BILLING_USD_VND_RATE',
+    'BILLING_ORDER_TTL_MINUTES',
+    'PAYOS_BASE_URL',
     'PAYOS_CLIENT_ID',
+    'PAYOS_API_KEY',
     'PAYOS_CHECKSUM_KEY',
-    'SEPAY_WEBHOOK_SECRET',
   ];
   for (const key of requiredKeys) {
     assert.ok(rootEnv.includes(`${key}=`), `Missing ${key} in root .env.example`);
+    assert.ok(prodEnv.includes(`${key}=`), `Missing ${key} in .env.production.example`);
     assert.ok(backendEnv.includes(`${key}=`), `Missing ${key} in back-end/.env.example`);
+    assert.ok(composeYml.includes(key), `Missing ${key} in docker-compose.yml`);
+  }
+  for (const legacyKey of ['SEPAY_WEBHOOK_SECRET', 'SEPAY_API_TOKEN', 'BILLING_GATEWAY_PROVIDER']) {
+    assert.equal(rootEnv.includes(legacyKey), false, `Legacy ${legacyKey} must be removed from .env.example`);
+    assert.equal(backendEnv.includes(legacyKey), false, `Legacy ${legacyKey} must be removed from back-end/.env.example`);
   }
   assert.ok(config.billing.usdVndRate >= 20_000);
 });
 
 test('L2: Coupon Race Condition — 15 concurrent checkout requests for last 1 coupon slot yields exactly 1 winner (Case #11)', async () => {
   const db = createStatefulBillingDb();
-  const service = new BillingService({ dbClient: db, emitUserBillingEvent: () => {} });
+  const service = new BillingService({
+    dbClient: db,
+    gatewayManager: createStubPayOsGateway(),
+    emitUserBillingEvent: () => {},
+  });
   await service.ensureSeedPlans();
 
   await service.adminUpsertCoupon({
@@ -676,9 +701,7 @@ test('L2: Webhook Retry Storm — 8 concurrent duplicate PayOS HMAC webhooks ove
   const db = createStatefulBillingDb();
   const emittedEvents = [];
   const checksumKey = 'test-payos-hmac-secret-32bytes-key';
-  const gwManager = new VietQrGatewayManager();
-  const origVerify = gwManager.verifyAndParsePayOsWebhook.bind(gwManager);
-  gwManager.verifyAndParsePayOsWebhook = (body) => origVerify(body, checksumKey);
+  const gwManager = createStubPayOsGateway(checksumKey);
 
   const service = new BillingService({
     dbClient: db,
@@ -757,7 +780,11 @@ test('L2: Webhook Retry Storm — 8 concurrent duplicate PayOS HMAC webhooks ove
 
 test('L3: Underpayment Delta QR -> Settlement, Late Expired Revival, 2-Band Overpayment & Admin Revenue Audit', async () => {
   const db = createStatefulBillingDb();
-  const service = new BillingService({ dbClient: db, emitUserBillingEvent: () => {} });
+  const service = new BillingService({
+    dbClient: db,
+    gatewayManager: createStubPayOsGateway(),
+    emitUserBillingEvent: () => {},
+  });
   await service.ensureSeedPlans();
 
   // Journey A (Case #5): Customer orders Pro (75,000đ launch sale) -> underpays 66,000đ -> scans Delta QR 9,000đ -> PAID!
@@ -766,9 +793,11 @@ test('L3: Underpayment Delta QR -> Settlement, Late Expired Revival, 2-Band Over
     planCode: 'PRO',
     cycleMonths: 1,
   });
+  assert.equal(ordUnder.gatewayProvider, 'PAYOS');
+  assert.equal(ordUnder.bankName, 'MSB');
   const part1 = await service.processVerifiedPaymentEvent({
-    provider: 'SEPAY',
-    gatewayTxId: 'SEPAY_TX_PART1',
+    provider: 'PAYOS',
+    gatewayTxId: 'PAYOS_TX_PART1',
     orderCode: ordUnder.orderCode,
     amountVnd: 66_000,
     rawTransferContent: ordUnder.orderCode,
@@ -787,8 +816,8 @@ test('L3: Underpayment Delta QR -> Settlement, Late Expired Revival, 2-Band Over
 
   // Now customer scans Delta QR for 9,000đ -> reaches 75,000đ -> activates PRO!
   const part2 = await service.processVerifiedPaymentEvent({
-    provider: 'SEPAY',
-    gatewayTxId: 'SEPAY_TX_PART2',
+    provider: 'PAYOS',
+    gatewayTxId: 'PAYOS_TX_PART2',
     orderCode: ordUnder.orderCode,
     amountVnd: 9_000,
     rawTransferContent: ordUnder.orderCode,
@@ -807,8 +836,8 @@ test('L3: Underpayment Delta QR -> Settlement, Late Expired Revival, 2-Band Over
     cycleMonths: 1,
   });
   await service.processVerifiedPaymentEvent({
-    provider: 'SEPAY',
-    gatewayTxId: 'SEPAY_FAT_FINGER',
+    provider: 'PAYOS',
+    gatewayTxId: 'PAYOS_FAT_FINGER',
     orderCode: ordFatFinger.orderCode,
     amountVnd: 750_000,
     rawTransferContent: ordFatFinger.orderCode,
@@ -835,8 +864,8 @@ test('L3: Underpayment Delta QR -> Settlement, Late Expired Revival, 2-Band Over
   // Force expiration sweep
   await service.releaseExpiredCouponReservations(new Date(Date.now() + 3600_000));
   const lateRes = await service.processVerifiedPaymentEvent({
-    provider: 'SEPAY',
-    gatewayTxId: 'SEPAY_LATE_2H',
+    provider: 'PAYOS',
+    gatewayTxId: 'PAYOS_LATE_2H',
     orderCode: ordLate.orderCode,
     amountVnd: 199_000,
     rawTransferContent: `CK muon ${ordLate.orderCode}`,
@@ -849,8 +878,8 @@ test('L3: Underpayment Delta QR -> Settlement, Late Expired Revival, 2-Band Over
 
   // Journey D (Case #8): Orphan bank transfer without order code lands in UNMATCHED_ORPHAN & surfaces in Admin Dashboard
   const orphanRes = await service.processVerifiedPaymentEvent({
-    provider: 'SEPAY',
-    gatewayTxId: 'SEPAY_ORPHAN_99',
+    provider: 'PAYOS',
+    gatewayTxId: 'PAYOS_ORPHAN_99',
     orderCode: null,
     amountVnd: 75_000,
     rawTransferContent: 'chuyen khoan quen ghi ma don',
@@ -864,7 +893,7 @@ test('L3: Underpayment Delta QR -> Settlement, Late Expired Revival, 2-Band Over
   assert.equal(adminDash.kpis.paidSubscribersCount, 3);
   assert.equal(adminDash.kpis.proSubscribers, 2);
   assert.equal(adminDash.kpis.premiumSubscribers, 1);
-  assert.ok(adminDash.orphanWebhooks.some((w) => w.gatewayTxId === 'SEPAY_ORPHAN_99'));
+  assert.ok(adminDash.orphanWebhooks.some((w) => w.gatewayTxId === 'PAYOS_ORPHAN_99'));
 });
 
 test('L3: SagResearchChatService + BillingService enforces Fair-Billing (0% deduction on failed stream) and HTTP 402 at 100% weekly meter', async () => {

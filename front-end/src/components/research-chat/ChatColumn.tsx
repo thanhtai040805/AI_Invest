@@ -16,7 +16,6 @@ import { ResearchActivityTimeline } from "./ResearchActivityTimeline"
 import type { StageProgressItem } from "./types"
 import type {
   BillingCatalogPlan,
-  CtaAtmosphere,
   TokenMeterSnapshot,
 } from "@/lib/api/billing"
 import { WeeklyTokenMeter } from "@/components/billing/WeeklyTokenMeter"
@@ -35,7 +34,6 @@ interface ChatColumnProps {
   onBadgeClick: (badge: AuditBadgeToken, messageId?: string) => void
   onSelectLinkedSession?: (sessionId: string) => void
   tokenMeter?: TokenMeterSnapshot | null
-  atmosphere?: CtaAtmosphere | null
   freePlan?: BillingCatalogPlan | null
   proPlan?: BillingCatalogPlan | null
   premiumPlan?: BillingCatalogPlan | null
@@ -143,7 +141,6 @@ export function ChatColumn({
   onBadgeClick,
   onSelectLinkedSession,
   tokenMeter,
-  atmosphere,
   freePlan,
   proPlan,
   premiumPlan,
@@ -237,7 +234,6 @@ export function ChatColumn({
         <div className="pb-0.5">
           <WeeklyTokenMeter
             meter={tokenMeter}
-            atmosphere={atmosphere ?? null}
             freePlan={freePlan}
             proPlan={proPlan}
             premiumPlan={premiumPlan}

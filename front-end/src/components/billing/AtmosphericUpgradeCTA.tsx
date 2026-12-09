@@ -1,59 +1,13 @@
 "use client"
 
-import type { CSSProperties, ReactNode } from "react"
 import { ArrowUpRight } from "lucide-react"
-import type { CtaAtmosphere, CtaSceneKey } from "@/lib/api/billing"
 import {
   formatMonthlyTokensVi,
   formatMultiplierVi,
   formatVnd,
 } from "./PlanIdentityBadge"
 
-export const OPTICAL_SCENE_META: Record<
-  CtaSceneKey,
-  { labelVi: string; category: "weather" | "custom" }
-> = {
-  GOLDEN_MORNING_SKY: { labelVi: "Ban mai", category: "weather" },
-  CERULEAN_NOON_SKY: { labelVi: "Trời quang", category: "weather" },
-  AMBER_SUNSET_SKY: { labelVi: "Hoàng hôn", category: "weather" },
-  VELVET_STARLIGHT_NIGHT: { labelVi: "Đêm sao", category: "weather" },
-  MISTY_RAIN_GLASS: { labelVi: "Sương mưa", category: "weather" },
-  FESTIVE_ROYAL_GLASS: { labelVi: "Lễ hội", category: "weather" },
-  MINERAL_FROST_GLASS: { labelVi: "Sương Khoáng Mineral", category: "custom" },
-  CHAMPAGNE_DUSK_GLASS: { labelVi: "Bạch Kim Hoàng Hôn", category: "custom" },
-  OBSIDIAN_AURA_GLASS: { labelVi: "Đêm Obsidian", category: "custom" },
-  EMERALD_ACCUMULATION_GLASS: { labelVi: "Lục Bảo Tích Sản", category: "custom" },
-}
-
-export function resolveSceneKey(atmosphere?: CtaAtmosphere | null): CtaSceneKey {
-  const key = atmosphere?.sceneKey
-  if (key && key in OPTICAL_SCENE_META) return key
-  return "MINERAL_FROST_GLASS"
-}
-
-/**
- * Clean, frameless passthrough container retained for import compatibility.
- */
-export function AtmosphericWeatherStage({
-  children,
-  className = "",
-  style,
-}: {
-  atmosphere?: CtaAtmosphere | null
-  children: ReactNode
-  className?: string
-  dimmed?: boolean
-  style?: CSSProperties
-}) {
-  return (
-    <div className={className} style={style}>
-      {children}
-    </div>
-  )
-}
-
 export interface AtmosphericUpgradeCTAProps {
-  atmosphere?: CtaAtmosphere | null
   currentPlanCode?: string | null
   targetPlanCode?: "PRO" | "PREMIUM"
   priceVnd?: number

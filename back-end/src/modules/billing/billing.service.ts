@@ -14,14 +14,11 @@ import {
   generateCrockfordOrderCode,
   isPlanCampaignActive,
   parseCycleDiscountPct,
-  resolveCtaAtmosphere,
   resolveIctWeekWindow,
-  type CtaAtmosphereResolution,
 } from './billing.math';
 import {
-  AtmosphereWeatherCache,
+  PayOsGatewayError,
   VietQrGatewayManager,
-  atmosphereWeatherCache,
   type NormalizedWebhookPayment,
 } from './vietqrGateways';
 
@@ -169,14 +166,12 @@ const CATALOG_CACHE_TTL_MS = 15_000;
 export interface BillingServiceDeps {
   dbClient?: PrismaClient;
   gatewayManager?: VietQrGatewayManager;
-  weatherCache?: AtmosphereWeatherCache;
   emitUserBillingEvent?: (userId: string, orderCode: string | null, event: string, data: unknown) => void;
 }
 
 export class BillingService implements ResearchChatBillingLifecycle {
   private readonly db: PrismaClient;
   private readonly gatewayManager: VietQrGatewayManager;
-  private readonly weatherCache: AtmosphereWeatherCache;
   private readonly emitEvent: (userId: string, orderCode: string | null, event: string, data: unknown) => void;
 
   private readonly activeStreamsByUser = new Map<string, Set<string>>();
@@ -189,7 +184,6 @@ export class BillingService implements ResearchChatBillingLifecycle {
   constructor(deps: BillingServiceDeps = {}) {
     this.db = deps.dbClient ?? prisma;
     this.gatewayManager = deps.gatewayManager ?? new VietQrGatewayManager();
-    this.weatherCache = deps.weatherCache ?? atmosphereWeatherCache;
     this.emitEvent =
       deps.emitUserBillingEvent ??
       ((userId, orderCode, event, data) => {
@@ -696,34 +690,11 @@ export class BillingService implements ResearchChatBillingLifecycle {
     });
   }
 
-  resolveAtmosphereForHeaders(
-    headers: Record<string, string | string[] | undefined>,
-    planOverride?: string | null,
-    now: Date = new Date(),
-  ): CtaAtmosphereResolution {
-    const regionLabel = this.weatherCache.inferRegionFromHeaders(headers);
-    const weather = this.weatherCache.getSnapshot(regionLabel);
-    return resolveCtaAtmosphere({
-      ctaThemeOverride: planOverride,
-      isRainy: weather.isRainy,
-      temperatureC: weather.temperatureC,
-      regionLabel,
-      now,
-    });
-  }
-
   async getPublicCatalogAndUserState(
     userId: string | null,
-    headers: Record<string, string | string[] | undefined>,
     now: Date = new Date(),
   ) {
     const plans = await this.listActivePlans(now);
-    const proPlan = plans.find((p) => p.code === 'PRO') ?? plans[0];
-    const atmosphere = this.resolveAtmosphereForHeaders(
-      headers,
-      proPlan?.ctaThemeOverride ?? null,
-      now,
-    );
 
     const formattedPlans = plans.map((p) => {
       const campaignActive = isPlanCampaignActive(p as any, now);
@@ -752,7 +723,6 @@ export class BillingService implements ResearchChatBillingLifecycle {
     if (!userId) {
       return {
         plans: formattedPlans,
-        atmosphere,
         tokenMeter: null,
         activeSubscription: null,
         pendingSurplusOrders: [],
@@ -775,7 +745,6 @@ export class BillingService implements ResearchChatBillingLifecycle {
 
     return {
       plans: formattedPlans,
-      atmosphere,
       tokenMeter,
       activeSubscription: activeSub
         ? {
@@ -999,10 +968,10 @@ export class BillingService implements ResearchChatBillingLifecycle {
             couponReservationActive: false,
             status: 'PAID',
             gatewayProvider: 'VIP_COUPON',
-            bankBin: config.billing.bankBin,
-            bankName: config.billing.bankName,
-            bankAccountNumber: config.billing.bankAccountNo,
-            bankAccountName: config.billing.bankAccountName,
+            bankBin: '',
+            bankName: '',
+            bankAccountNumber: '',
+            bankAccountName: '',
             emvcoQrPayload: '',
             expiresAt,
             paidAt: now,
@@ -1055,11 +1024,11 @@ export class BillingService implements ResearchChatBillingLifecycle {
           couponCodeSnapshot: reservedCouponId ? cleanCouponCode : null,
           couponReservationActive: Boolean(reservedCouponId),
           status: 'PENDING',
-          gatewayProvider: 'DIRECT_EMVCO',
-          bankBin: config.billing.bankBin,
-          bankName: config.billing.bankName,
-          bankAccountNumber: config.billing.bankAccountNo,
-          bankAccountName: config.billing.bankAccountName,
+          gatewayProvider: 'PAYOS',
+          bankBin: '',
+          bankName: '',
+          bankAccountNumber: '',
+          bankAccountName: '',
           emvcoQrPayload: '',
           expiresAt,
         },
@@ -1085,15 +1054,39 @@ export class BillingService implements ResearchChatBillingLifecycle {
       };
     }
 
-    // 4. Generate VietQR payload via Gateway Manager (PayOS primary -> instant EMVCo fallback < 5ms)
+    // 4. Generate dynamic VietQR payment request via PayOS
     const numericOrderRef = Number(`${Date.now()}`.slice(-9)) * 10 + Math.floor(Math.random() * 9);
-    const qrInfo = await this.gatewayManager.createVietQrOrder({
-      orderCode: txResult.order.orderCode,
-      numericOrderRef,
-      amountVnd: txResult.order.finalAmountVnd,
-      description: txResult.order.orderCode,
-      expiresAt,
-    });
+    let qrInfo;
+    try {
+      qrInfo = await this.gatewayManager.createVietQrOrder({
+        orderCode: txResult.order.orderCode,
+        numericOrderRef,
+        amountVnd: txResult.order.finalAmountVnd,
+        description: txResult.order.orderCode,
+        expiresAt,
+      });
+    } catch (err) {
+      // Roll back the pending order & coupon reservation cleanly when PayOS is unreachable/unconfigured
+      await this.db.$transaction(async (tx) => {
+        await tx.billingOrder.update({
+          where: { id: txResult.order.id },
+          data: { status: 'EXPIRED', couponReservationActive: false },
+        });
+        if (txResult.order.couponId && txResult.order.couponReservationActive) {
+          await tx.$executeRaw`
+            UPDATE billing_coupons
+            SET reserved_count = GREATEST(0, reserved_count - 1), updated_at = NOW()
+            WHERE id = ${txResult.order.couponId}
+          `;
+        }
+      });
+      const detail = err instanceof PayOsGatewayError ? err.message : (err as Error).message;
+      throw new BillingServiceError(
+        503,
+        'PAYOS_UNAVAILABLE',
+        detail || 'Cổng thanh toán PayOS tạm thời gián đoạn. Vui lòng thử lại sau ít phút.',
+      );
+    }
 
     const finalizedOrder = await this.db.billingOrder.update({
       where: { id: txResult.order.id },
@@ -1113,7 +1106,6 @@ export class BillingService implements ResearchChatBillingLifecycle {
     return {
       ...this.serializeOrderForClient(finalizedOrder),
       quote: txResult.quote,
-      degradedGatewayFallback: qrInfo.degradedFromPrimary,
     };
   }
 
@@ -1351,12 +1343,15 @@ export class BillingService implements ResearchChatBillingLifecycle {
         // Case #5: Underpayment (paid < finalAmountVnd) -> Move to UNDERPAID & build Delta VietQR!
         if (nextPaidAmountVnd < freshOrder.finalAmountVnd) {
           const remainingDeltaVnd = freshOrder.finalAmountVnd - nextPaidAmountVnd;
-          const deltaQr = buildVietQrEmvcoPayload({
-            bankBin: freshOrder.bankBin || config.billing.bankBin,
-            accountNumber: freshOrder.bankAccountNumber || config.billing.bankAccountNo,
-            amountVnd: remainingDeltaVnd,
-            transferContent: freshOrder.orderCode,
-          });
+          const deltaQr =
+            freshOrder.bankBin && freshOrder.bankAccountNumber
+              ? buildVietQrEmvcoPayload({
+                  bankBin: freshOrder.bankBin,
+                  accountNumber: freshOrder.bankAccountNumber,
+                  amountVnd: remainingDeltaVnd,
+                  transferContent: freshOrder.orderCode,
+                })
+              : freshOrder.emvcoQrPayload;
 
           const updatedOrder = await tx.billingOrder.update({
             where: { id: freshOrder.id },
@@ -1575,22 +1570,34 @@ export class BillingService implements ResearchChatBillingLifecycle {
         this.lastActivePullByOrder.set(order.orderCode, now.getTime());
         const pulled = await this.gatewayManager.pullTransactionForOrder({
           orderCode: order.orderCode,
-          gatewayProvider: order.gatewayProvider,
           gatewayPaymentId: order.gatewayPaymentId,
-          expectedAmountVnd: order.finalAmountVnd,
         });
-        if (pulled.foundPaid && pulled.gatewayTxId && pulled.amountVnd) {
-          await this.processVerifiedPaymentEvent(
-            {
-              provider: pulled.provider,
-              gatewayTxId: pulled.gatewayTxId,
-              orderCode: order.orderCode,
-              amountVnd: pulled.amountVnd,
-              rawTransferContent: pulled.rawTransferContent ?? order.orderCode,
-              rawPayload: pulled.rawPayload ?? { source: 'active_pull' },
-            },
-            now,
-          );
+        if (pulled.foundPaid) {
+          const txs =
+            pulled.transactions && pulled.transactions.length > 0
+              ? pulled.transactions
+              : pulled.gatewayTxId && pulled.amountVnd
+                ? [
+                    {
+                      gatewayTxId: pulled.gatewayTxId,
+                      amountVnd: pulled.amountVnd,
+                      rawTransferContent: pulled.rawTransferContent ?? order.orderCode,
+                    },
+                  ]
+                : [];
+          for (const txItem of txs) {
+            await this.processVerifiedPaymentEvent(
+              {
+                provider: 'PAYOS',
+                gatewayTxId: txItem.gatewayTxId,
+                orderCode: order.orderCode,
+                amountVnd: txItem.amountVnd,
+                rawTransferContent: txItem.rawTransferContent,
+                rawPayload: pulled.rawPayload ?? { source: 'active_pull' },
+              },
+              now,
+            );
+          }
           order = await this.db.billingOrder.findUniqueOrThrow({ where: { id: order.id } });
         }
       }

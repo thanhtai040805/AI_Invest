@@ -154,7 +154,6 @@ export function RevenueBillingModule({
   const [planCampaignLabel, setPlanCampaignLabel] = useState("")
   const [planCampaignEnds, setPlanCampaignEnds] = useState("")
   const [planWeeklyQuota, setPlanWeeklyQuota] = useState(2_200_000)
-  const [planCtaTheme, setPlanCtaTheme] = useState("")
   const [disc3m, setDisc3m] = useState(10)
   const [disc12m, setDisc12m] = useState(20)
 
@@ -186,7 +185,6 @@ export function RevenueBillingModule({
       setPlanCampaignLabel(p.campaignLabel ?? "")
       setPlanCampaignEnds(isoToLocalDatetimeInput(p.campaignEndsAtIso))
       setPlanWeeklyQuota(p.weeklyTokenQuota)
-      setPlanCtaTheme(p.ctaThemeOverride ?? "")
       setDisc3m(p.cycleDiscounts["3"])
       setDisc12m(p.cycleDiscounts["12"])
     },
@@ -256,14 +254,12 @@ export function RevenueBillingModule({
   const handleSavePlan = () => {
     const saleVal = planSalePrice.trim() === "" ? null : Math.max(0, Math.round(Number(planSalePrice)))
     const endsIso = planCampaignEnds.trim() ? new Date(planCampaignEnds).toISOString() : null
-    const ctaOverride = planCtaTheme.trim() || null
 
     const body = {
       listPriceVnd: editingPlanCode === "FREE" ? 0 : Math.round(planListPrice),
       salePriceVnd: editingPlanCode === "FREE" ? null : saleVal,
       campaignLabel: planCampaignLabel.trim() || null,
       campaignEndsAtIso: endsIso,
-      ctaThemeOverride: ctaOverride,
       weeklyTokenQuota: Math.max(10_000, Math.round(planWeeklyQuota)),
       cycleDiscounts: { "1": 0, "3": disc3m, "12": disc12m },
     }
@@ -278,7 +274,6 @@ export function RevenueBillingModule({
         listPriceVnd: body.listPriceVnd,
         salePriceVnd: body.salePriceVnd,
         weeklyTokenQuota: body.weeklyTokenQuota,
-        ctaThemeOverride: body.ctaThemeOverride,
       },
       execute: async (token) => {
         await adminApi.updateBillingPlan(editingPlanCode, body, token)

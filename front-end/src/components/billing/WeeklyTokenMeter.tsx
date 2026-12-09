@@ -5,7 +5,6 @@ import { createPortal } from "react-dom"
 import { Link } from "@/lib/router"
 import type {
   BillingCatalogPlan,
-  CtaAtmosphere,
   TokenMeterSnapshot,
 } from "@/lib/api/billing"
 import { AtmosphericUpgradeCTA } from "./AtmosphericUpgradeCTA"
@@ -17,7 +16,6 @@ import {
 
 interface WeeklyTokenMeterProps {
   meter: TokenMeterSnapshot
-  atmosphere?: CtaAtmosphere | null
   freePlan?: BillingCatalogPlan | null
   proPlan?: BillingCatalogPlan | null
   premiumPlan?: BillingCatalogPlan | null
@@ -26,7 +24,6 @@ interface WeeklyTokenMeterProps {
 
 export function WeeklyTokenMeter({
   meter,
-  atmosphere,
   freePlan,
   proPlan,
   premiumPlan,
@@ -251,11 +248,10 @@ export function WeeklyTokenMeter({
               </span>
             </div>
 
-            {/* Compact Optical Glass Upgrade Block (hidden for Premium) */}
+            {/* Compact Upgrade Block (hidden for Premium) */}
             {!isPremium && (
               <div className="mt-3">
                 <AtmosphericUpgradeCTA
-                  atmosphere={atmosphere}
                   currentPlanCode={meter.planCode}
                   targetPlanCode={nextTargetPlan}
                   priceVnd={nextPlan?.effectiveMonthlyVnd}

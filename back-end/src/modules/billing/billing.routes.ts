@@ -4,7 +4,6 @@ import { authMiddleware, optionalAuth, AuthRequest } from '../../middleware/auth
 import { BillingServiceError, billingService } from './billing.service';
 import {
   BillingWebhookAuthError,
-  BillingWebhookIgnoredError,
   VietQrGatewayManager,
 } from './vietqrGateways';
 
@@ -67,10 +66,10 @@ export function createBillingRouter(
     next(err);
   }
 
-  // Public + Authenticated Catalog, Living Liquid-Glass CTA Atmosphere & Weekly Token Meter
+  // Public + Authenticated Catalog & Weekly Token Meter
   router.get('/catalog', optionalAuth, async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
-      const data = await service.getPublicCatalogAndUserState(req.userId ?? null, req.headers);
+      const data = await service.getPublicCatalogAndUserState(req.userId ?? null);
       res.json(data);
     } catch (err) {
       handleBillingError(err, res, next);
@@ -169,7 +168,7 @@ export function createBillingRouter(
     }
   });
 
-  // ── Inbound Bank / VietQR Webhooks (PayOS & SePay HMAC Verified) ─────────
+  // ── Inbound PayOS VietQR Webhook (HMAC-SHA256 Verified) ─────────────────
 
   router.post('/webhooks/payos', async (req: RawBodyRequest, res: Response) => {
     try {
@@ -183,30 +182,6 @@ export function createBillingRouter(
         return;
       }
       console.error('[BillingWebhook:PayOS] Processing error:', err);
-      res.status(500).json({ success: false, code: 'WEBHOOK_INTERNAL_ERROR' });
-    }
-  });
-
-  router.post('/webhooks/sepay', async (req: RawBodyRequest, res: Response) => {
-    try {
-      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-      const payment = gwManager.verifyAndParseSePayWebhook({
-        headers: req.headers,
-        rawBody: req.rawBody,
-        body,
-      });
-      const outcome = await service.processVerifiedPaymentEvent(payment);
-      res.status(200).json({ success: true, ...outcome });
-    } catch (err) {
-      if (err instanceof BillingWebhookIgnoredError) {
-        res.status(200).json({ success: true, ignored: true, code: err.code });
-        return;
-      }
-      if (err instanceof BillingWebhookAuthError) {
-        res.status(401).json({ success: false, code: err.code, error: err.message });
-        return;
-      }
-      console.error('[BillingWebhook:SePay] Processing error:', err);
       res.status(500).json({ success: false, code: 'WEBHOOK_INTERNAL_ERROR' });
     }
   });

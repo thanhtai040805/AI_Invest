@@ -1,9 +1,11 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useRouter } from "next/navigation"
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowRight,
   Check,
   CheckCircle2,
   Clock,
@@ -26,11 +28,21 @@ import {
   type TokenMeterSnapshot,
 } from "@/lib/api/billing"
 import {
+  PlanIdentityBadge,
   formatMonthlyTokensVi,
   formatMultiplierVi,
   formatVnd,
 } from "./PlanIdentityBadge"
 import { VietQrSvg } from "./VietQrSvg"
+
+interface ActivatedReceiptState {
+  orderCode: string
+  planCode: string
+  cycleMonths: number
+  paidAmountVnd: number
+  surplusVnd: number
+  tokenMeter: TokenMeterSnapshot | null
+}
 
 interface PricingPanelProps {
   catalog: BillingCatalogResponse
@@ -38,6 +50,7 @@ interface PricingPanelProps {
   initialOrder?: BillingOrderItem | null
   reasonBanner?: string | null
   mode?: "modal" | "inline"
+  onClose?: () => void
   onActivated?: (meter: TokenMeterSnapshot) => void
   onOrderChanged?: (order: BillingOrderItem | null) => void
 }
@@ -90,9 +103,11 @@ export function PricingAndCheckoutPanel({
   initialOrder = null,
   reasonBanner,
   mode = "modal",
+  onClose,
   onActivated,
   onOrderChanged,
 }: PricingPanelProps) {
+  const router = useRouter()
   const currentPlanCode = (catalog.tokenMeter?.planCode ?? "FREE").toUpperCase()
   const recommendedTarget: "PRO" | "PREMIUM" =
     initialPlanCode ?? (currentPlanCode === "PRO" ? "PREMIUM" : "PRO")
@@ -111,7 +126,7 @@ export function PricingAndCheckoutPanel({
   const [orderError, setOrderError] = useState<string | null>(null)
   const [activeOrder, setActiveOrder] = useState<BillingOrderItem | null>(initialOrder)
   const [manualCheckError, setManualCheckError] = useState<string | null>(null)
-  const [paidSuccessBanner, setPaidSuccessBanner] = useState<string | null>(null)
+  const [activatedReceipt, setActivatedReceipt] = useState<ActivatedReceiptState | null>(null)
   const [copiedField, setCopiedField] = useState<string | null>(null)
   const [checkingNow, setCheckingNow] = useState(false)
   const [secondsLeft, setSecondsLeft] = useState(900)
@@ -124,10 +139,32 @@ export function PricingAndCheckoutPanel({
   useEffect(() => {
     setActiveOrder(initialOrder)
     if (initialOrder) {
+      setActivatedReceipt(null)
       setOrderError(null)
       setManualCheckError(null)
     }
   }, [initialOrder])
+
+  const completeActivation = useCallback(
+    (order: BillingOrderItem, freshMeter?: TokenMeterSnapshot | null) => {
+      if (freshMeter) {
+        publishTokenMeterUpdate(freshMeter)
+        onActivatedRef.current?.(freshMeter)
+      }
+      setActivatedReceipt({
+        orderCode: order.orderCode,
+        planCode: order.planCode,
+        cycleMonths: order.cycleMonths,
+        paidAmountVnd: order.paidAmountVnd > 0 ? order.paidAmountVnd : order.finalAmountVnd,
+        surplusVnd: order.surplusVnd ?? 0,
+        tokenMeter: freshMeter ?? null,
+      })
+      setActiveOrder(null)
+      setManualCheckError(null)
+      setOrderError(null)
+    },
+    [],
+  )
 
   useEffect(() => {
     onOrderChangedRef.current?.(activeOrder)
@@ -205,7 +242,7 @@ export function PricingAndCheckoutPanel({
     setCreatingPlan(targetCode)
     setOrderError(null)
     setManualCheckError(null)
-    setPaidSuccessBanner(null)
+    setActivatedReceipt(null)
     try {
       const order = await billingApi.createOrder({
         planCode: targetCode,
@@ -213,14 +250,7 @@ export function PricingAndCheckoutPanel({
         couponCode: appliedCoupon && targetQuote?.couponValid ? appliedCoupon : null,
       })
       if (order.status === "PAID" || order.finalAmountVnd === 0) {
-        if (order.tokenMeter) {
-          publishTokenMeterUpdate(order.tokenMeter)
-          onActivatedRef.current?.(order.tokenMeter)
-        }
-        setPaidSuccessBanner(
-          `Đã kích hoạt thành công gói ${targetCode}. Toàn bộ hạn mức tuần mới của bạn đã sẵn sàng.`,
-        )
-        setActiveOrder(null)
+        completeActivation(order, order.tokenMeter ?? null)
       } else {
         setActiveOrder(order)
       }
@@ -237,47 +267,48 @@ export function PricingAndCheckoutPanel({
   const activeOrderStatus = activeOrder?.status ?? null
   const activeOrderExpiresAt = activeOrder?.expiresAtIso ?? null
 
-  const checkLiveOrderStatus = useCallback(async (orderCode: string, activePull: boolean) => {
-    try {
-      if (activePull) {
-        setCheckingNow(true)
-        setManualCheckError(null)
+  const checkLiveOrderStatus = useCallback(
+    async (orderCode: string, pullMode: "none" | "silent" | "manual") => {
+      const isManual = pullMode === "manual"
+      const activePull = pullMode !== "none"
+      try {
+        if (isManual) {
+          setCheckingNow(true)
+          setManualCheckError(null)
+        }
+        const res = await billingApi.getOrderStatus(orderCode, activePull)
+        if (res.tokenMeter) {
+          publishTokenMeterUpdate(res.tokenMeter)
+        }
+        if (
+          res.order.status === "PAID" ||
+          res.order.status === "PAID_LATE_REVIVED" ||
+          res.order.status === "OVERPAID_FLAGGED"
+        ) {
+          completeActivation(res.order, res.tokenMeter ?? null)
+          return
+        }
+        setActiveOrder(res.order)
+        if (isManual && res.order.status === "PENDING") {
+          setManualCheckError(
+            "Chưa ghi nhận giao dịch về tài khoản ngân hàng. Nếu bạn vừa chuyển xong, vui lòng đợi 5–10 giây rồi bấm kiểm tra lại.",
+          )
+        }
+      } catch (err: unknown) {
+        if (isManual) {
+          setManualCheckError(
+            (err as { message?: string })?.message ||
+              "Không thể kiểm tra trạng thái lúc này do lỗi kết nối. Vui lòng thử lại sau vài giây.",
+          )
+        }
+      } finally {
+        if (isManual) setCheckingNow(false)
       }
-      const res = await billingApi.getOrderStatus(orderCode, activePull)
-      setActiveOrder(res.order)
-      if (res.tokenMeter) {
-        publishTokenMeterUpdate(res.tokenMeter)
-      }
-      if (
-        res.order.status === "PAID" ||
-        res.order.status === "PAID_LATE_REVIVED" ||
-        res.order.status === "OVERPAID_FLAGGED"
-      ) {
-        setPaidSuccessBanner(
-          res.order.surplusVnd > 0
-            ? `Thanh toán thành công gói ${res.order.planCode}! Có khoản chuyển thừa ${formatVnd(res.order.surplusVnd)} — xem mục xử lý trên trang Gói cước.`
-            : `Thanh toán thành công! Gói ${res.order.planCode} đã được kích hoạt tức thì.`,
-        )
-        setActiveOrder(null)
-        onActivatedRef.current?.(res.tokenMeter)
-      } else if (activePull && res.order.status === "PENDING") {
-        setManualCheckError(
-          "Chưa ghi nhận giao dịch về tài khoản ngân hàng. Nếu bạn vừa chuyển xong, vui lòng đợi 5–10 giây rồi bấm kiểm tra lại.",
-        )
-      }
-    } catch (err: unknown) {
-      if (activePull) {
-        setManualCheckError(
-          (err as { message?: string })?.message ||
-            "Không thể kiểm tra trạng thái lúc này do lỗi kết nối. Vui lòng thử lại sau vài giây.",
-        )
-      }
-    } finally {
-      if (activePull) setCheckingNow(false)
-    }
-  }, [])
+    },
+    [completeActivation],
+  )
 
-  // Resilient 3-channel unlock (keyed on stable orderCode/status/expiresAt)
+  // Resilient 3-channel unlock (Socket.IO webhook + mobile wake-up + silent Active Pull polling)
   useEffect(() => {
     if (
       !activeOrderCode ||
@@ -293,14 +324,7 @@ export function PricingAndCheckoutPanel({
         e as CustomEvent<{ order?: BillingOrderItem; tokenMeter?: TokenMeterSnapshot }>
       ).detail
       if (detail?.order?.orderCode === activeOrderCode) {
-        if (detail.tokenMeter) {
-          publishTokenMeterUpdate(detail.tokenMeter)
-          onActivatedRef.current?.(detail.tokenMeter)
-        }
-        setPaidSuccessBanner(
-          `Thanh toán thành công! Gói ${detail.order.planCode} đã được kích hoạt tự động.`,
-        )
-        setActiveOrder(null)
+        completeActivation(detail.order, detail.tokenMeter ?? null)
       }
     }
 
@@ -315,9 +339,9 @@ export function PricingAndCheckoutPanel({
     const onWakeUp = () => {
       if (document.visibilityState === "visible") {
         const now = Date.now()
-        if (now - lastWakePull < 1500) return
+        if (now - lastWakePull < 2000) return
         lastWakePull = now
-        void checkLiveOrderStatus(activeOrderCode, true)
+        void checkLiveOrderStatus(activeOrderCode, "silent")
       }
     }
 
@@ -332,10 +356,11 @@ export function PricingAndCheckoutPanel({
     const schedulePoll = () => {
       if (disposed) return
       const elapsed = Date.now() - startedAt
-      const delay = elapsed < 60_000 ? 3_500 : elapsed < 180_000 ? 6_000 : 12_000
+      // Backend safely throttles Active Pull to 4.5s/order; 5s silent pull auto-unlocks even if webhook is delayed or offline
+      const delay = elapsed < 120_000 ? 5_000 : elapsed < 300_000 ? 8_000 : 12_000
       pollTimer = setTimeout(async () => {
         if (disposed) return
-        await checkLiveOrderStatus(activeOrderCode, false)
+        await checkLiveOrderStatus(activeOrderCode, "silent")
         schedulePoll()
       }, delay)
     }
@@ -359,7 +384,7 @@ export function PricingAndCheckoutPanel({
       document.removeEventListener("visibilitychange", onWakeUp)
       window.removeEventListener("focus", onWakeUp)
     }
-  }, [activeOrderCode, activeOrderStatus, activeOrderExpiresAt, checkLiveOrderStatus])
+  }, [activeOrderCode, activeOrderStatus, activeOrderExpiresAt, checkLiveOrderStatus, completeActivation])
 
   const copyText = async (field: string, value: string) => {
     try {
@@ -645,17 +670,6 @@ export function PricingAndCheckoutPanel({
         </div>
       )}
 
-      {paidSuccessBanner && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="flex items-start gap-2.5 rounded-[10px] border border-gain/35 bg-surface px-4 py-3 text-[13px] text-ink"
-        >
-          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-gain" />
-          <span className="font-medium">{paidSuccessBanner}</span>
-        </div>
-      )}
-
       {orderError && (
         <div
           role="alert"
@@ -667,9 +681,127 @@ export function PricingAndCheckoutPanel({
       )}
 
       {/* ══════════════════════════════════════════════════════════════════
-          STATE A — INSTITUTIONAL VIETQR BANKING VOUCHER
+          STATE C — PAYMENT SUCCESS & INSTANT ACTIVATION RECEIPT
          ══════════════════════════════════════════════════════════════════ */}
-      {activeOrder ? (
+      {activatedReceipt ? (
+        (() => {
+          const matchedPlan = catalog.plans.find(
+            (p) => p.code.toUpperCase() === activatedReceipt.planCode.toUpperCase(),
+          )
+          const planDisplay =
+            matchedPlan?.displayName ??
+            (activatedReceipt.planCode.toUpperCase() === "PREMIUM" ? "Premium" : "Pro")
+          const weeklyQuota =
+            activatedReceipt.tokenMeter?.weeklyQuotaTokens ??
+            matchedPlan?.weeklyTokenQuota ??
+            (activatedReceipt.planCode.toUpperCase() === "PREMIUM" ? 7_000_000 : 2_200_000)
+
+          return (
+            <div
+              role="status"
+              aria-live="polite"
+              className="rounded-[14px] border border-line-strong bg-surface p-6 sm:p-8 text-ink"
+            >
+              <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center sm:justify-between border-b border-line pb-5">
+                <div className="flex items-start gap-3.5">
+                  <div className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-gain/30 bg-gain/12 text-gain">
+                    <CheckCircle2 className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-gain">
+                        Thanh toán đã xác nhận
+                      </span>
+                      <PlanIdentityBadge planCode={activatedReceipt.planCode} size="xs" />
+                    </div>
+                    <h3 className="mt-1 text-[21px] sm:text-[23px] font-semibold tracking-[-0.025em] text-ink">
+                      Đã kích hoạt thành công AIInvest {planDisplay}
+                    </h3>
+                    <p className="mt-1 text-[13px] text-secondary">
+                      Toàn bộ hạn mức nghiên cứu AI mới và quyền lợi gói {planDisplay} đã sẵn sàng sử dụng ngay bây giờ.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-5 grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-line rounded-[10px] border border-line bg-paper/55">
+                <div className="p-3.5">
+                  <div className="text-[11px] text-muted">Gói dịch vụ</div>
+                  <div className="mt-1 text-[14.5px] font-semibold text-ink">
+                    {planDisplay} · {activatedReceipt.cycleMonths} tháng
+                  </div>
+                </div>
+                <div className="p-3.5">
+                  <div className="text-[11px] text-muted">Mã biên lai</div>
+                  <div className="mt-1 font-mono text-[14px] font-semibold text-ink">
+                    {activatedReceipt.orderCode}
+                  </div>
+                </div>
+                <div className="p-3.5">
+                  <div className="text-[11px] text-muted">Số tiền đã nhận</div>
+                  <div className="mt-1 text-[14.5px] font-semibold text-gain tnum">
+                    {formatVnd(activatedReceipt.paidAmountVnd)}
+                  </div>
+                </div>
+                <div className="p-3.5">
+                  <div className="text-[11px] text-muted">Hạn mức mới</div>
+                  <div className="mt-1 text-[14.5px] font-semibold text-ink tnum">
+                    ~{formatMonthlyTokensVi(weeklyQuota)}
+                    <span className="ml-1 text-[11.5px] font-normal text-secondary">tokens/tháng</span>
+                  </div>
+                </div>
+              </div>
+
+              {activatedReceipt.surplusVnd > 0 && (
+                <div className="mt-4 flex items-start gap-2.5 rounded-[10px] border border-warning/35 bg-warning/10 px-4 py-3 text-[12.5px] text-ink">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+                  <span>
+                    Hệ thống ghi nhận khoản chuyển thừa{" "}
+                    <strong className="tnum">{formatVnd(activatedReceipt.surplusVnd)}</strong>. Bạn có thể quy đổi thêm ngày sử dụng hoặc yêu cầu hoàn tiền ngay tại trang Gói cước.
+                  </span>
+                </div>
+              )}
+
+              <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
+                <span className="inline-flex items-center gap-1.5 text-[12px] text-muted">
+                  <ShieldCheck className="h-3.5 w-3.5 text-gain" />
+                  <span>Không tự động gia hạn · Biên lai đã lưu trong Lịch sử giao dịch</span>
+                </span>
+
+                <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActivatedReceipt(null)
+                      if (mode === "modal") {
+                        onClose?.()
+                        router.push("/billing")
+                      }
+                    }}
+                    className="inline-flex min-h-[42px] flex-1 sm:flex-none items-center justify-center rounded-[9px] border border-line-strong bg-paper px-4 text-[13px] font-medium text-ink-2 transition-colors hover:bg-soft hover:text-ink cursor-pointer"
+                  >
+                    {mode === "modal" ? "Xem gói cước & biên lai" : "Về tổng quan gói cước"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActivatedReceipt(null)
+                      if (mode === "modal") {
+                        onClose?.()
+                      }
+                      router.push("/research-chat")
+                    }}
+                    className="btn-primary-tone inline-flex min-h-[42px] flex-1 sm:flex-none items-center justify-center gap-2 rounded-[9px] px-5 text-[13px] font-semibold cursor-pointer"
+                  >
+                    <span>Bắt đầu phân tích AI ngay</span>
+                    <ArrowRight className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          )
+        })()
+      ) : activeOrder ? (
         <div className="rounded-[14px] border border-line-strong bg-surface p-5 sm:p-6 text-ink">
           <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line pb-4">
             <div className="space-y-1">
@@ -908,7 +1040,7 @@ export function PricingAndCheckoutPanel({
                 <button
                   type="button"
                   disabled={checkingNow}
-                  onClick={() => void checkLiveOrderStatus(activeOrder.orderCode, true)}
+                  onClick={() => void checkLiveOrderStatus(activeOrder.orderCode, "manual")}
                   className="btn-primary-tone inline-flex min-h-[44px] w-full sm:w-auto items-center justify-center gap-2 rounded-[9px] px-4 py-2 text-[13px] font-semibold"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${checkingNow ? "animate-spin" : ""}`} />
@@ -1245,6 +1377,7 @@ export function UpgradeCheckoutModal({
                 initialOrder={initialOrder}
                 reasonBanner={reasonBanner}
                 mode="modal"
+                onClose={onClose}
                 onOrderChanged={(ord) =>
                   setPendingOrderActive(
                     Boolean(ord && (ord.status === "PENDING" || ord.status === "UNDERPAID")),
@@ -1252,6 +1385,7 @@ export function UpgradeCheckoutModal({
                 }
                 onActivated={(meter) => {
                   setPendingOrderActive(false)
+                  void billingApi.getCatalog(true).then(setLiveCatalog).catch(() => {})
                   onActivated?.(meter)
                 }}
               />

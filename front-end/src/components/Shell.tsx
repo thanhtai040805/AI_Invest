@@ -662,7 +662,7 @@ function Sidebar({
         ))}
       </nav>
 
-      {/* Dual-Luminance Optical Glass Upgrade CTA (hidden for Premium subscribers) */}
+      {/* Upgrade CTA (hidden for Premium subscribers) */}
       {catalog && (meter?.planCode ?? "FREE").toUpperCase() !== "PREMIUM" && (() => {
         const curCode = (meter?.planCode ?? "FREE").toUpperCase()
         const targetCode: "PRO" | "PREMIUM" = curCode === "PRO" ? "PREMIUM" : "PRO"
@@ -672,7 +672,6 @@ function Sidebar({
         return (
           <div className="px-2.5 pb-2 shrink-0">
             <AtmosphericUpgradeCTA
-              atmosphere={catalog.atmosphere}
               currentPlanCode={curCode}
               targetPlanCode={targetCode}
               priceVnd={targetPlan?.effectiveMonthlyVnd}
