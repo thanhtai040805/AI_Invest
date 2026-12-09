@@ -1,6 +1,9 @@
 import dotenv from 'dotenv';
+import path from 'path';
 
 dotenv.config();
+// Non-overriding fallback to repo-root .env so shared local keys (e.g. PAYOS_*) work from either location.
+dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 
 function requireEnv(key: string, fallback?: string): string {
   const value = process.env[key] ?? fallback;
@@ -39,6 +42,27 @@ export const config = {
   sagApiUrl: process.env.SAG_API_URL || 'http://localhost:8000',
   sagBffServiceToken: process.env.SAG_BFF_SERVICE_TOKEN || '',
   sagResearchOrgId: process.env.SAG_RESEARCH_ORG_ID || 'aiinvest-default',
+  communityXkiro: {
+    baseUrl: (process.env.COMMUNITY_XKIRO_BASE_URL || 'https://api.xkiro.com/v1').replace(/\/+$/, ''),
+    apiKeys: Array.from(
+      new Set(
+        (process.env.COMMUNITY_XKIRO_API_KEYS || '')
+          .split(',')
+          .map((k) => k.trim())
+          .filter(Boolean),
+      ),
+    ),
+  },
+  billing: {
+    usdVndRate: Math.max(20000, parseInt(process.env.BILLING_USD_VND_RATE ?? '26500', 10) || 26500),
+    orderTtlMinutes: Math.max(5, parseInt(process.env.BILLING_ORDER_TTL_MINUTES ?? '15', 10) || 15),
+    payos: {
+      baseUrl: (process.env.PAYOS_BASE_URL || 'https://api-merchant.payos.vn').replace(/\/+$/, ''),
+      clientId: (process.env.PAYOS_CLIENT_ID || '').trim(),
+      apiKey: (process.env.PAYOS_API_KEY || '').trim(),
+      checksumKey: (process.env.PAYOS_CHECKSUM_KEY || '').trim(),
+    },
+  },
   dnse: {
     enabled: process.env.DNSE_ENABLED === 'true',
     redisChannelPrefix: process.env.DNSE_REDIS_CHANNEL_PREFIX ?? 'dnse:event',

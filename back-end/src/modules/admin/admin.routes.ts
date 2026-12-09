@@ -31,6 +31,7 @@ import { adminSessionService } from './adminSession.service';
 import { trafficRadarService } from './trafficRadar.service';
 import { ipBlockService } from './ipBlock.service';
 import { adminDataQualityService } from './dataQuality.service';
+import { BillingServiceError, billingService } from '../billing/billing.service';
 import {
   ADMIN_ROLES,
   AdminRequest,
@@ -1684,5 +1685,227 @@ router.patch('/feature-flags', requireAdminPermission('flags:manage'), async (re
     forwardRouteError(err, res, next);
   }
 });
+
+// ── 8. Pillar 8: Revenue, Unit Economics, Live Plan & CTA Studio, Coupons & Reconciliation ──
+
+const adminUpdatePlanSchema = z
+  .object({
+    displayName: z.string().trim().min(2).max(64).optional(),
+    tagline: z.string().trim().max(200).optional(),
+    badgeLabel: z.string().trim().max(48).nullable().optional(),
+    listPriceVnd: z.number().int().min(0).max(50_000_000).optional(),
+    salePriceVnd: z.number().int().min(0).max(50_000_000).nullable().optional(),
+    campaignLabel: z.string().trim().max(96).nullable().optional(),
+    campaignEndsAtIso: z.string().datetime().nullable().optional(),
+    ctaThemeOverride: z.string().trim().max(48).nullable().optional(),
+    weeklyTokenQuota: z.number().int().min(10_000).max(200_000_000).optional(),
+    cycleDiscounts: z
+      .object({
+        '1': z.number().int().min(0).max(80).optional(),
+        '3': z.number().int().min(0).max(80).optional(),
+        '12': z.number().int().min(0).max(80).optional(),
+      })
+      .optional(),
+  })
+  .strict();
+
+const adminCouponUpsertSchema = z
+  .object({
+    id: z.string().uuid().optional(),
+    code: z.string().trim().min(3).max(40),
+    description: z.string().trim().max(200).optional(),
+    discountType: z.enum(['PERCENTAGE', 'FIXED_VND']),
+    discountValue: z.number().int().min(1).max(50_000_000),
+    maxDiscountVnd: z.number().int().min(0).max(50_000_000).nullable().optional(),
+    applicablePlans: z.array(z.enum(['PRO', 'PREMIUM'])).min(1).optional(),
+    applicableCycles: z.array(z.union([z.literal(1), z.literal(3), z.literal(12)])).min(1).optional(),
+    maxRedemptions: z.number().int().min(1).max(1_000_000).nullable().optional(),
+    maxPerUser: z.number().int().min(1).max(100).optional(),
+    allowStackWithCampaign: z.boolean().optional(),
+    startsAtIso: z.string().datetime().optional(),
+    expiresAtIso: z.string().datetime().nullable().optional(),
+    isActive: z.boolean().optional(),
+  })
+  .strict();
+
+const adminReconcileActionSchema = z
+  .object({
+    action: z.enum([
+      'MANUAL_SETTLE_ORDER',
+      'MARK_SURPLUS_REFUNDED',
+      'FULL_ORDER_REFUND',
+      'RESET_USER_WEEKLY_METER',
+    ]),
+    orderCode: z.string().trim().max(24).optional(),
+    orphanWebhookId: z.string().uuid().optional(),
+    targetUserId: z.string().uuid().optional(),
+    reason: z.string().trim().min(6).max(500),
+  })
+  .strict();
+
+router.get('/revenue/dashboard', requireAdminPermission('finops:read'), async (req: AdminRequest, res: Response, next: NextFunction) => {
+  try {
+    const days = req.query.days ? Number(req.query.days) : 30;
+    const planFilter = typeof req.query.plan === 'string' ? req.query.plan : 'ALL';
+    const usdVndRate = req.query.usdVndRate ? Number(req.query.usdVndRate) : undefined;
+    const snapshot = await billingService.getAdminRevenueDashboard({
+      days,
+      planFilter,
+      usdVndRate,
+    });
+    res.json(snapshot);
+  } catch (err) {
+    if (err instanceof BillingServiceError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
+    forwardRouteError(err, res, next);
+  }
+});
+
+router.patch(
+  '/revenue/plans/:code',
+  requireAdminPermission('finops:quota'),
+  requireStepUpSudo('BILLING_PLAN_UPDATE', (req) => ({
+    code: String(req.params.code ?? '').toUpperCase(),
+    listPriceVnd: req.body?.listPriceVnd,
+    salePriceVnd: req.body?.salePriceVnd,
+    weeklyTokenQuota: req.body?.weeklyTokenQuota,
+    ctaThemeOverride: req.body?.ctaThemeOverride,
+  })),
+  async (req: AdminRequest, res: Response, next: NextFunction) => {
+    try {
+      const code = String(req.params.code ?? '').trim().toUpperCase();
+      const parsed = adminUpdatePlanSchema.parse(req.body);
+      const { before, after } = await billingService.adminUpdatePlan({ code, ...parsed });
+      const sess = req.adminSession!;
+      await adminLedgerService.appendLog({
+        actorId: sess.userId,
+        actorEmailMask: sess.emailMask,
+        actorRole: sess.role,
+        ipHash: sess.ipHash,
+        action: 'BILLING_PLAN_UPDATE',
+        tier: 'TIER_2_SUDO',
+        targetType: 'BILLING_PLAN',
+        targetId: code,
+        stepUpVerified: true,
+        diffSummary: {
+          before: {
+            listPriceVnd: before.listPriceVnd,
+            salePriceVnd: before.salePriceVnd,
+            weeklyTokenQuota: before.weeklyTokenQuota,
+            ctaThemeOverride: before.ctaThemeOverride,
+          },
+          after: {
+            listPriceVnd: after.listPriceVnd,
+            salePriceVnd: after.salePriceVnd,
+            weeklyTokenQuota: after.weeklyTokenQuota,
+            ctaThemeOverride: after.ctaThemeOverride,
+          },
+        },
+      });
+      res.json({ plan: after });
+    } catch (err) {
+      if (err instanceof BillingServiceError) {
+        res.status(err.statusCode).json({ error: err.message, code: err.code });
+        return;
+      }
+      forwardRouteError(err, res, next);
+    }
+  },
+);
+
+router.post(
+  '/revenue/coupons',
+  requireAdminPermission('finops:quota'),
+  requireStepUpSudo('BILLING_COUPON_UPSERT', (req) => ({
+    code: String(req.body?.code ?? '').trim().toUpperCase(),
+    discountType: req.body?.discountType,
+    discountValue: req.body?.discountValue,
+    isActive: req.body?.isActive ?? true,
+  })),
+  async (req: AdminRequest, res: Response, next: NextFunction) => {
+    try {
+      const parsed = adminCouponUpsertSchema.parse(req.body);
+      const { before, after } = await billingService.adminUpsertCoupon(parsed);
+      const sess = req.adminSession!;
+      await adminLedgerService.appendLog({
+        actorId: sess.userId,
+        actorEmailMask: sess.emailMask,
+        actorRole: sess.role,
+        ipHash: sess.ipHash,
+        action: 'BILLING_COUPON_UPSERT',
+        tier: 'TIER_2_SUDO',
+        targetType: 'BILLING_COUPON',
+        targetId: after.code,
+        stepUpVerified: true,
+        diffSummary: {
+          before: before
+            ? {
+                discountType: before.discountType,
+                discountValue: before.discountValue,
+                isActive: before.isActive,
+                maxRedemptions: before.maxRedemptions,
+              }
+            : null,
+          after: {
+            discountType: after.discountType,
+            discountValue: after.discountValue,
+            isActive: after.isActive,
+            maxRedemptions: after.maxRedemptions,
+          },
+        },
+      });
+      res.status(before ? 200 : 201).json({ coupon: after });
+    } catch (err) {
+      if (err instanceof BillingServiceError) {
+        res.status(err.statusCode).json({ error: err.message, code: err.code });
+        return;
+      }
+      forwardRouteError(err, res, next);
+    }
+  },
+);
+
+router.post(
+  '/revenue/reconcile',
+  requireAdminPermission('finops:quota'),
+  requireStepUpSudo('BILLING_RECONCILE_ACTION', (req) => ({
+    action: req.body?.action,
+    orderCode: req.body?.orderCode ?? null,
+    targetUserId: req.body?.targetUserId ?? null,
+  })),
+  async (req: AdminRequest, res: Response, next: NextFunction) => {
+    try {
+      const parsed = adminReconcileActionSchema.parse(req.body);
+      const { before, after } = await billingService.adminExecuteReconciliation(parsed);
+      const sess = req.adminSession!;
+      await adminLedgerService.appendLog({
+        actorId: sess.userId,
+        actorEmailMask: sess.emailMask,
+        actorRole: sess.role,
+        ipHash: sess.ipHash,
+        action: `BILLING_${parsed.action}`,
+        tier: 'TIER_2_SUDO',
+        targetType: parsed.orderCode ? 'BILLING_ORDER' : 'WEEKLY_TOKEN_WINDOW',
+        targetId: parsed.orderCode ?? parsed.targetUserId ?? null,
+        stepUpVerified: true,
+        diffSummary: {
+          reason: parsed.reason,
+          orphanWebhookId: parsed.orphanWebhookId ?? null,
+          beforeStatus: before && 'status' in before ? before.status : null,
+          afterStatus: after && 'status' in after ? after.status : 'RESET_0',
+        },
+      });
+      res.json({ ok: true, result: after });
+    } catch (err) {
+      if (err instanceof BillingServiceError) {
+        res.status(err.statusCode).json({ error: err.message, code: err.code });
+        return;
+      }
+      forwardRouteError(err, res, next);
+    }
+  },
+);
 
 export default router;

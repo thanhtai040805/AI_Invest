@@ -74,6 +74,7 @@ export function CobaltButton({
   type = "button",
   className = "",
   title,
+  ariaLabel,
 }: {
   children: ReactNode
   onClick?: () => void
@@ -83,6 +84,7 @@ export function CobaltButton({
   type?: "button" | "submit"
   className?: string
   title?: string
+  ariaLabel?: string
 }) {
   const sz = size === "sm" ? "h-7 px-2.5 text-[12px]" : "h-8 px-3 text-[12.5px]"
   const styles: Record<string, string> = {
@@ -101,6 +103,7 @@ export function CobaltButton({
       disabled={disabled}
       onClick={onClick}
       title={title}
+      aria-label={ariaLabel}
       className={`inline-flex items-center justify-center gap-1.5 rounded-[5px] font-medium transition-[background-color,border-color,color,transform,opacity] duration-[120ms] active:scale-[0.985] disabled:opacity-45 disabled:pointer-events-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1E56D9] ${sz} ${styles[variant]} ${className}`}
     >
       {children}

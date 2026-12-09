@@ -6,6 +6,7 @@ import { socketService } from './socket.service';
 import { subscriptionService } from './subscription.service';
 import { syncStocksFromEngine, backfillOhlcv } from './stockSync.service';
 import { autoBackfillIfNeeded } from './backfill.service';
+import { syncLatestMarketNews } from '../modules/community/newsSync.service';
 
 function parseRedisConnection(): { host: string; port: number; username?: string; password?: string; db?: number } {
   const url = new URL(config.redisUrl);
@@ -103,6 +104,12 @@ function startBullWorkers(): void {
         const count = await syncStocksFromEngine();
         console.log(`[Scheduler] Synced ${count} stocks to database`);
       }
+      if (type === 'community-news-sync') {
+        const summary = await syncLatestMarketNews();
+        console.log(
+          `[Scheduler] Community live news sync: fetched=${summary.fetched} inserted=${summary.inserted} updated=${summary.updated}`,
+        );
+      }
     },
     { connection: REDIS_CONNECTION, concurrency: 1 },
   );
@@ -155,6 +162,12 @@ async function scheduleRecurringJobs(): Promise<void> {
 
   await stockQueue.add('daily-stock-sync', { type: 'daily' }, {
     repeat: { every: 24 * 60 * 60 * 1000 },
+    removeOnComplete: 3,
+    removeOnFail: 3,
+  });
+
+  await stockQueue.add('community-news-sync', { type: 'community-news-sync' }, {
+    repeat: { every: 20 * 60 * 1000 },
     removeOnComplete: 3,
     removeOnFail: 3,
   });

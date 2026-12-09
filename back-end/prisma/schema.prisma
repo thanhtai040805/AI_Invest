@@ -36,8 +36,14 @@ model User {
   madeApprovals        AdminApprovalRequest[] @relation("AdminApprovalMaker")
   checkedApprovals     AdminApprovalRequest[] @relation("AdminApprovalChecker")
   adminAuditLogs       AdminAuditLog[]
-  aiUsageLedgers       AiUsageLedger[]
-  activityEvents       UserActivityEvent[]
+  aiUsageLedgers          AiUsageLedger[]
+  activityEvents          UserActivityEvent[]
+  communityNewsReactions  CommunityNewsReaction[]
+  billingSubscriptions    UserSubscription[]
+  weeklyTokenWindows      WeeklyTokenWindow[]
+  billingOrders           BillingOrder[]
+  couponRedemptions       BillingCouponRedemption[]
+  billingFunnelEvents     BillingFunnelEvent[]
 
   @@index([role, status], map: "idx_users_role_status")
   @@index([createdAt(sort: Desc), id(sort: Desc)], map: "idx_users_created_keyset")
@@ -261,19 +267,54 @@ model IntradayOhlcv1m {
 }
 
 model Post {
-  id            String     @id @default(uuid())
-  authorId      String     @map("author_id")
-  content       String
-  taggedSymbols String[]   @map("tagged_symbols")
-  likesCount    Int        @default(0) @map("likes_count")
-  commentsCount Int        @default(0) @map("comments_count")
-  createdAt     DateTime   @default(now()) @map("created_at")
-  updatedAt     DateTime   @updatedAt @map("updated_at")
-  comments      Comment[]
-  author        User       @relation(fields: [authorId], references: [id])
-  reactions     Reaction[]
+  id             String     @id @default(uuid())
+  authorId       String     @map("author_id")
+  content        String
+  taggedSymbols  String[]   @map("tagged_symbols")
+  postKind       String     @default("USER_THESIS") @map("post_kind") @db.VarChar(24)
+  stanceTag      String?    @map("stance_tag") @db.VarChar(24)
+  knowledgeDocId Int?       @unique @map("knowledge_doc_id")
+  likesCount     Int        @default(0) @map("likes_count")
+  commentsCount  Int        @default(0) @map("comments_count")
+  createdAt      DateTime   @default(now()) @map("created_at")
+  updatedAt      DateTime   @updatedAt @map("updated_at")
+  comments       Comment[]
+  author         User       @relation(fields: [authorId], references: [id])
+  reactions      Reaction[]
 
+  @@index([postKind, createdAt(sort: Desc)], map: "idx_posts_kind_created")
   @@map("posts")
+}
+
+model CommunityNewsAnalysis {
+  knowledgeDocId    Int      @id @map("knowledge_doc_id")
+  symbol            String   @db.VarChar(16)
+  providerSlot      String   @map("provider_slot") @db.VarChar(32)
+  model             String   @db.VarChar(96)
+  horizonTag        String   @map("horizon_tag") @db.VarChar(32)
+  impactPolarity    String   @map("impact_polarity") @db.VarChar(16)
+  materialityLevel  String   @map("materiality_level") @db.VarChar(16)
+  analysisPayload   Json     @map("analysis_payload") @db.JsonB
+  valuationSnapshot Json     @map("valuation_snapshot") @db.JsonB
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([symbol, createdAt(sort: Desc)], map: "idx_comm_news_analysis_sym_created")
+  @@map("community_news_analyses")
+}
+
+model CommunityNewsReaction {
+  id             String   @id @default(uuid())
+  knowledgeDocId Int      @map("knowledge_doc_id")
+  userId         String   @map("user_id")
+  vote           String   @db.VarChar(32)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([knowledgeDocId, userId], map: "uq_comm_news_reaction_doc_user")
+  @@index([knowledgeDocId], map: "idx_comm_news_reaction_doc")
+  @@map("community_news_reactions")
 }
 
 model Comment {
@@ -1312,6 +1353,9 @@ model AiUsageLedger {
   completionTokens Int      @default(0) @map("completion_tokens")
   reasoningTokens  Int      @default(0) @map("reasoning_tokens")
   ocrPages         Int      @default(0) @map("ocr_pages")
+  effectiveTokens  Int      @default(0) @map("effective_tokens")
+  isBillableToUser Boolean  @default(true) @map("is_billable_to_user")
+  wasteReason      String?  @map("waste_reason") @db.VarChar(64)
   latencyMs        Int      @default(0) @map("latency_ms")
   estimatedCostUsd Decimal  @default(0) @map("estimated_cost_usd") @db.Decimal(12, 6)
   createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
@@ -1321,6 +1365,188 @@ model AiUsageLedger {
   @@index([userId, createdAt(sort: Desc)], map: "idx_ai_usage_user_created")
   @@index([model, createdAt(sort: Desc)], map: "idx_ai_usage_model_created")
   @@map("ai_usage_ledger")
+}
+
+model BillingPlan {
+  code               String             @id @db.VarChar(24)
+  displayName        String             @map("display_name") @db.VarChar(64)
+  tagline            String             @default("") @db.VarChar(200)
+  badgeLabel         String?            @map("badge_label") @db.VarChar(48)
+  listPriceVnd       Int                @default(0) @map("list_price_vnd")
+  salePriceVnd       Int?               @map("sale_price_vnd")
+  campaignLabel      String?            @map("campaign_label") @db.VarChar(96)
+  campaignEndsAt     DateTime?          @map("campaign_ends_at") @db.Timestamptz(6)
+  ctaThemeOverride   String?            @map("cta_theme_override") @db.VarChar(48)
+  weeklyTokenQuota   Int                @map("weekly_token_quota")
+  cycleDiscountsJson Json               @default("{\"1\":0,\"3\":10,\"12\":20}") @map("cycle_discounts_json")
+  entitlementsJson   Json               @default("{\"fullAccess\":true,\"generalChat\":true,\"moatMode\":true,\"deepThinking\":true,\"userMemory\":true}") @map("entitlements_json")
+  sortOrder          Int                @default(0) @map("sort_order")
+  isActive           Boolean            @default(true) @map("is_active")
+  updatedAt          DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  subscriptions      UserSubscription[]
+  orders             BillingOrder[]
+
+  @@map("billing_plans")
+}
+
+model UserSubscription {
+  id               String      @id @default(uuid())
+  userId           String      @map("user_id")
+  planCode         String      @map("plan_code") @db.VarChar(24)
+  status           String      @default("ACTIVE") @db.VarChar(24)
+  cycleMonths      Int         @default(1) @map("cycle_months")
+  paidAmountVnd    Int         @default(0) @map("paid_amount_vnd")
+  startedAt        DateTime    @default(now()) @map("started_at") @db.Timestamptz(6)
+  currentPeriodEnd DateTime    @map("current_period_end") @db.Timestamptz(6)
+  sourceOrderId    String?     @map("source_order_id")
+  createdAt        DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime    @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  user             User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  plan             BillingPlan @relation(fields: [planCode], references: [code])
+
+  @@index([userId, status, currentPeriodEnd(sort: Desc)], map: "idx_user_subscriptions_user_active")
+  @@index([status, currentPeriodEnd], map: "idx_user_subscriptions_status_end")
+  @@map("user_subscriptions")
+}
+
+model WeeklyTokenWindow {
+  id                  String   @id @default(uuid())
+  userId              String   @map("user_id")
+  weekKeyIct          String   @map("week_key_ict") @db.VarChar(16)
+  planCodeSnapshot    String   @default("FREE") @map("plan_code_snapshot") @db.VarChar(24)
+  quotaSnapshotTokens Int      @default(250000) @map("quota_snapshot_tokens")
+  usedEffectiveTokens Int      @default(0) @map("used_effective_tokens")
+  rawPromptTokens     Int      @default(0) @map("raw_prompt_tokens")
+  rawCachedTokens     Int      @default(0) @map("raw_cached_tokens")
+  rawCompletionTokens Int      @default(0) @map("raw_completion_tokens")
+  rawReasoningTokens  Int      @default(0) @map("raw_reasoning_tokens")
+  turnCount           Int      @default(0) @map("turn_count")
+  resetGeneration     Int      @default(0) @map("reset_generation")
+  createdAt           DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  user                User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, weekKeyIct], map: "uq_weekly_token_window_user_week")
+  @@index([weekKeyIct, usedEffectiveTokens(sort: Desc)], map: "idx_weekly_token_window_week_used")
+  @@map("weekly_token_windows")
+}
+
+model BillingCoupon {
+  id                     String                    @id @default(uuid())
+  code                   String                    @unique @db.VarChar(40)
+  description            String                    @default("") @db.VarChar(200)
+  discountType           String                    @map("discount_type") @db.VarChar(24)
+  discountValue          Int                       @map("discount_value")
+  maxDiscountVnd         Int?                      @map("max_discount_vnd")
+  applicablePlans        String[]                  @default(["PRO", "PREMIUM"]) @map("applicable_plans")
+  applicableCycles       Int[]                     @default([1, 3, 12]) @map("applicable_cycles")
+  maxRedemptions         Int?                      @map("max_redemptions")
+  usedCount              Int                       @default(0) @map("used_count")
+  reservedCount          Int                       @default(0) @map("reserved_count")
+  maxPerUser             Int                       @default(1) @map("max_per_user")
+  allowStackWithCampaign Boolean                   @default(false) @map("allow_stack_with_campaign")
+  startsAt               DateTime                  @default(now()) @map("starts_at") @db.Timestamptz(6)
+  expiresAt              DateTime?                 @map("expires_at") @db.Timestamptz(6)
+  isActive               Boolean                   @default(true) @map("is_active")
+  createdAt              DateTime                  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime                  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  orders                 BillingOrder[]
+  redemptions            BillingCouponRedemption[]
+
+  @@index([isActive, expiresAt], map: "idx_billing_coupons_active_exp")
+  @@map("billing_coupons")
+}
+
+model BillingOrder {
+  id                      String                   @id @default(uuid())
+  orderCode               String                   @unique @map("order_code") @db.VarChar(24)
+  userId                  String                   @map("user_id")
+  planCode                String                   @map("plan_code") @db.VarChar(24)
+  cycleMonths             Int                      @default(1) @map("cycle_months")
+  listAmountVnd           Int                      @map("list_amount_vnd")
+  campaignDiscountVnd     Int                      @default(0) @map("campaign_discount_vnd")
+  prorationCreditVnd      Int                      @default(0) @map("proration_credit_vnd")
+  couponDiscountVnd       Int                      @default(0) @map("coupon_discount_vnd")
+  finalAmountVnd          Int                      @map("final_amount_vnd")
+  paidAmountVnd           Int                      @default(0) @map("paid_amount_vnd")
+  surplusVnd              Int                      @default(0) @map("surplus_vnd")
+  surplusBand             String                   @default("NONE") @map("surplus_band") @db.VarChar(24)
+  surplusStatus           String                   @default("NONE") @map("surplus_status") @db.VarChar(32)
+  refundBankInfo          Json?                    @map("refund_bank_info")
+  couponId                String?                  @map("coupon_id")
+  couponCodeSnapshot      String?                  @map("coupon_code_snapshot") @db.VarChar(40)
+  couponReservationActive Boolean                  @default(false) @map("coupon_reservation_active")
+  status                  String                   @default("PENDING") @db.VarChar(32)
+  gatewayProvider         String                   @default("DIRECT_EMVCO") @map("gateway_provider") @db.VarChar(24)
+  gatewayPaymentId        String?                  @map("gateway_payment_id") @db.VarChar(128)
+  bankBin                 String                   @default("970422") @map("bank_bin") @db.VarChar(16)
+  bankName                String                   @default("MB Bank") @map("bank_name") @db.VarChar(64)
+  bankAccountNumber       String                   @default("") @map("bank_account_number") @db.VarChar(48)
+  bankAccountName         String                   @default("AIINVEST FINTECH") @map("bank_account_name") @db.VarChar(96)
+  emvcoQrPayload          String                   @default("") @map("emvco_qr_payload")
+  deltaEmvcoQrPayload     String?                  @map("delta_emvco_qr_payload")
+  expiresAt               DateTime                 @map("expires_at") @db.Timestamptz(6)
+  paidAt                  DateTime?                @map("paid_at") @db.Timestamptz(6)
+  createdAt               DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt               DateTime                 @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  user                    User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  plan                    BillingPlan              @relation(fields: [planCode], references: [code])
+  coupon                  BillingCoupon?           @relation(fields: [couponId], references: [id], onDelete: SetNull)
+  redemption              BillingCouponRedemption?
+  webhookEvents           PaymentWebhookEvent[]
+
+  @@index([userId, createdAt(sort: Desc)], map: "idx_billing_orders_user_created")
+  @@index([status, createdAt(sort: Desc)], map: "idx_billing_orders_status_created")
+  @@index([status, expiresAt], map: "idx_billing_orders_status_expires")
+  @@map("billing_orders")
+}
+
+model BillingCouponRedemption {
+  id          String        @id @default(uuid())
+  couponId    String        @map("coupon_id")
+  userId      String        @map("user_id")
+  orderId     String        @unique @map("order_id")
+  discountVnd Int           @map("discount_vnd")
+  createdAt   DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  coupon      BillingCoupon @relation(fields: [couponId], references: [id], onDelete: Cascade)
+  user        User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  order       BillingOrder  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([couponId, userId], map: "idx_coupon_redemptions_coupon_user")
+  @@map("billing_coupon_redemptions")
+}
+
+model PaymentWebhookEvent {
+  id                 String        @id @default(uuid())
+  provider           String        @db.VarChar(24)
+  gatewayTxId        String        @map("gateway_tx_id") @db.VarChar(128)
+  orderId            String?       @map("order_id")
+  orderCode          String?       @map("order_code") @db.VarChar(24)
+  amountVnd          Int           @map("amount_vnd")
+  rawTransferContent String        @default("") @map("raw_transfer_content")
+  rawPayload         Json          @map("raw_payload")
+  processStatus      String        @map("process_status") @db.VarChar(32)
+  receivedAt         DateTime      @default(now()) @map("received_at") @db.Timestamptz(6)
+  order              BillingOrder? @relation(fields: [orderId], references: [id], onDelete: SetNull)
+
+  @@unique([provider, gatewayTxId], map: "uq_payment_webhook_provider_tx")
+  @@index([processStatus, receivedAt(sort: Desc)], map: "idx_payment_webhook_status_received")
+  @@map("payment_webhook_events")
+}
+
+model BillingFunnelEvent {
+  id              String   @id @default(uuid())
+  userId          String   @map("user_id")
+  stage           String   @db.VarChar(32)
+  planCode        String?  @map("plan_code") @db.VarChar(24)
+  orderCode       String?  @map("order_code") @db.VarChar(24)
+  unlockLatencyMs Int?     @map("unlock_latency_ms")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([stage, createdAt(sort: Desc)], map: "idx_billing_funnel_stage_created")
+  @@index([userId, createdAt(sort: Desc)], map: "idx_billing_funnel_user_created")
+  @@map("billing_funnel_events")
 }
 
 model AnalyticsDailyRollup {

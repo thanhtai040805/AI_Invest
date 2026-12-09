@@ -36,6 +36,8 @@ import portfolioRoutes from './modules/portfolio/portfolio.routes';
 import aiRoutes from './modules/ai/ai.routes';
 import communityRoutes from './modules/community/community.routes';
 import workspaceRoutes from './modules/workspace/workspace.routes';
+import billingRoutes, { RawBodyRequest } from './modules/billing/billing.routes';
+import { billingService } from './modules/billing/billing.service';
 import adminRoutes from './modules/admin/admin.routes';
 import { adminTelemetryCollector } from './modules/admin/adminTelemetry.collector';
 import { trafficRadarService } from './modules/admin/trafficRadar.service';
@@ -89,7 +91,17 @@ app.use(
     },
   }),
 );
-app.use(express.json({ limit: '10mb' }));
+app.use(
+  express.json({
+    limit: '10mb',
+    verify: (req, _res, buf) => {
+      const r = req as RawBodyRequest;
+      if (r.originalUrl && r.originalUrl.startsWith('/api/v1/billing/webhooks')) {
+        r.rawBody = Buffer.from(buf);
+      }
+    },
+  }),
+);
 app.use(morgan(isProduction ? 'combined' : 'dev'));
 app.use(adminTelemetryCollector.middleware);
 app.use(trafficRadarService.middleware);
@@ -142,6 +154,7 @@ app.use('/api/v1/portfolio', portfolioLimiter, portfolioRoutes);
 app.use('/api/v1/ai', aiReadLimiter, aiLimiter, aiRoutes);
 app.use('/api/v1/community', portfolioLimiter, communityRoutes);
 app.use('/api/v1/workspace', portfolioLimiter, workspaceRoutes);
+app.use('/api/v1/billing', portfolioLimiter, billingRoutes);
 app.use('/api/v1/admin', adminApiLimiter, adminRoutes);
 
 // ── Error Handler ─────────────────────────────────────
@@ -170,6 +183,7 @@ async function bootstrap(): Promise<void> {
 
   server.listen(config.port, () => {
     trafficRadarService.startBackgroundWorkers();
+    billingService.startBackgroundWorkers();
     console.log(`
   ╔══════════════════════════════════════════════╗
   ║   AIInvest Backend v1.0                      ║
@@ -192,6 +206,7 @@ bootstrap().catch((err) => {
 async function shutdown(): Promise<void> {
   console.log('Shutting down...');
   shutdownScheduler();
+  billingService.shutdown();
   await trafficRadarService.shutdown();
   await dnseRelayService.stop();
   socketService.shutdown();

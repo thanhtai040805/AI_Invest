@@ -14,6 +14,14 @@ import {
   type ResearchSessionSummary,
 } from "@/lib/api/researchChat"
 import { vietnamDate } from "@/lib/financial-date"
+import {
+  billingApi,
+  openGlobalUpgradeModal,
+  publishTokenMeterUpdate,
+  subscribeTokenMeterUpdates,
+  type BillingCatalogResponse,
+  type TokenMeterSnapshot,
+} from "@/lib/api/billing"
 import { ChatColumn } from "./ChatColumn"
 import { EvidenceInspector } from "./EvidenceInspector"
 import type { AuditBadgeToken } from "./markdownParser"
@@ -54,6 +62,12 @@ export function ResearchChatWorkspace() {
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [drawerOpen, setDrawerOpen] = useState(false)
 
+  useEffect(() => {
+    if (typeof window !== "undefined" && window.innerWidth < 768) {
+      setSidebarOpen(false)
+    }
+  }, [])
+
   const [sessions, setSessions] = useState<ResearchSessionSummary[]>([])
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
   const [creatingSession, setCreatingSession] = useState(false)
@@ -71,6 +85,12 @@ export function ResearchChatWorkspace() {
 
   const [activeTab, setActiveTab] = useState<InspectorTabId>("tables")
   const [inspectorFocus, setInspectorFocus] = useState<InspectorFocus | null>(null)
+
+  const [billingCatalog, setBillingCatalog] = useState<BillingCatalogResponse | null>(null)
+  const [tokenMeter, setTokenMeter] = useState<TokenMeterSnapshot | null>(null)
+  const [restoredDraftSignal, setRestoredDraftSignal] = useState<{ text: string; seq: number } | null>(
+    null,
+  )
 
   const abortRef = useRef<AbortController | null>(null)
 
@@ -123,8 +143,31 @@ export function ResearchChatWorkspace() {
       }
     }
     void init()
+    billingApi
+      .getCatalog()
+      .then((cat) => {
+        if (!cancelled) {
+          setBillingCatalog(cat)
+          if (cat.tokenMeter) setTokenMeter(cat.tokenMeter)
+        }
+      })
+      .catch(() => {})
+    const unsubMeter = subscribeTokenMeterUpdates((m) => {
+      if (!cancelled) setTokenMeter(m)
+    })
+    const onOrderActivated = () => {
+      if (!cancelled) {
+        setStreamError(null)
+        void billingApi.getCatalog(true).then((cat) => {
+          if (!cancelled) setBillingCatalog(cat)
+        }).catch(() => {})
+      }
+    }
+    window.addEventListener("aiinvest:billing-order-activated", onOrderActivated)
     return () => {
       cancelled = true
+      unsubMeter()
+      window.removeEventListener("aiinvest:billing-order-activated", onOrderActivated)
       abortRef.current?.abort()
     }
   }, [])
@@ -278,6 +321,10 @@ export function ResearchChatWorkspace() {
             },
             onDone: (done) => {
               finished = true
+              if (done.tokenMeter) {
+                setTokenMeter(done.tokenMeter)
+                publishTokenMeterUpdate(done.tokenMeter)
+              }
               const assistantId = done.messageId || `local-assistant-${Date.now()}`
               const finalContent = done.answer || accumulatedText
               const doneMeta: ResearchChatMetadata = {
@@ -303,6 +350,25 @@ export function ResearchChatWorkspace() {
               void refreshSessions()
             },
             onError: (err) => {
+              if (err.tokenMeter) {
+                setTokenMeter(err.tokenMeter)
+                publishTokenMeterUpdate(err.tokenMeter)
+              }
+              if (err.code === "WEEKLY_TOKEN_QUOTA_REACHED" || err.status === 402) {
+                // Zero-Prompt-Loss on race-condition 402: revert optimistic user message & restore draft
+                setMessages((prev) => prev.filter((m) => m.id !== userMsg.id))
+                setRestoredDraftSignal({ text: clean, seq: Date.now() })
+                const nextTarget =
+                  (err.tokenMeter?.planCode ?? tokenMeter?.planCode ?? "FREE").toUpperCase() === "PRO"
+                    ? "PREMIUM"
+                    : "PRO"
+                openGlobalUpgradeModal({
+                  initialPlanCode: nextTarget,
+                  reasonBanner: err.message,
+                })
+                setStages(createInitialStages())
+                return
+              }
               setStreamError(err.code ? `[${err.code}] ${err.message}` : err.message)
               setStages((prev) =>
                 prev.map((item) => (item.status === "running" ? { ...item, status: "error" } : item)),
@@ -346,7 +412,9 @@ export function ResearchChatWorkspace() {
       } catch (err) {
         if ((err as { name?: string })?.name !== "AbortError") {
           const msg = err instanceof Error ? err.message : "Kết nối bị gián đoạn."
-          setStreamError((prev) => prev || msg)
+          if (!msg.includes("100% hạn mức")) {
+            setStreamError((prev) => prev || msg)
+          }
         }
       } finally {
         abortRef.current = null
@@ -356,7 +424,7 @@ export function ResearchChatWorkspace() {
         setStreamStartedAt(null)
       }
     },
-    [activeSessionId, memoryMode, refreshSessions, streaming, todayDate],
+    [activeSessionId, memoryMode, refreshSessions, streaming, todayDate, tokenMeter?.planCode],
   )
 
   const handleDeleteSession = useCallback(
@@ -462,12 +530,18 @@ export function ResearchChatWorkspace() {
 
   return (
     <div className="relative flex h-dvh w-full bg-surface overflow-hidden">
-      {/* Left Minimalist ChatGPT-Style Conversation Sidebar */}
+      {/* Left Minimalist ChatGPT-Style Conversation Sidebar (overlay drawer on mobile <md) */}
       {sidebarOpen && (
-        <aside
-          aria-label="Lịch sử hội thoại nghiên cứu"
-          className="w-[244px] shrink-0 border-r border-line/55 bg-paper/75 flex flex-col overflow-hidden"
-        >
+        <>
+          <div
+            aria-hidden="true"
+            onClick={() => setSidebarOpen(false)}
+            className="fixed inset-0 z-20 bg-black/40 md:hidden"
+          />
+          <aside
+            aria-label="Lịch sử hội thoại nghiên cứu"
+            className="fixed inset-y-0 left-0 z-30 w-[244px] shrink-0 border-r border-line/55 bg-paper shadow-xl md:static md:z-auto md:bg-paper/75 md:shadow-none flex flex-col overflow-hidden"
+          >
           <div className="h-12 px-2.5 flex items-center justify-between gap-1 shrink-0">
             <button
               type="button"
@@ -578,6 +652,7 @@ export function ResearchChatWorkspace() {
             )}
           </div>
         </aside>
+        </>
       )}
 
       {/* Main Pure-White Chat Canvas */}
@@ -608,6 +683,17 @@ export function ResearchChatWorkspace() {
           onStopStream={handleStopStream}
           onBadgeClick={handleBadgeClick}
           onSelectLinkedSession={handleSelectLinkedSession}
+          tokenMeter={tokenMeter}
+          freePlan={billingCatalog?.plans.find((p) => p.code === "FREE") ?? null}
+          proPlan={billingCatalog?.plans.find((p) => p.code === "PRO") ?? null}
+          premiumPlan={billingCatalog?.plans.find((p) => p.code === "PREMIUM") ?? null}
+          restoredDraftSignal={restoredDraftSignal}
+          onRequestUpgrade={(targetPlan, reasonBanner) =>
+            openGlobalUpgradeModal({
+              initialPlanCode: targetPlan,
+              reasonBanner,
+            })
+          }
         />
       </div>
 
