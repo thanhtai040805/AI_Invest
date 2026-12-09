@@ -360,6 +360,7 @@ test('L3: analyzeNewsDocument injects 4Q financial context, writes once to DB, a
   const origRatiosFindMany = prisma.financial_ratios.findMany;
   const origOhlcvFindMany = prisma.ohlcv.findMany;
   const origStockFindMany = prisma.stock.findMany;
+  const origNewsReactionsFindMany = prisma.communityNewsReaction.findMany;
   const origQueryRaw = prisma.$queryRaw;
 
   const savedStore = new Map();
@@ -410,6 +411,7 @@ test('L3: analyzeNewsDocument injects 4Q financial context, writes once to DB, a
       { time: new Date('2026-12-03'), close: 125 },
     ];
     prisma.stock.findMany = async () => [{ symbol: 'FPT', refPrice: 132000 }];
+    prisma.communityNewsReaction.findMany = async () => [];
     prisma.$queryRaw = async () => [];
 
     const testLlm = new XkiroCommunityLlmService({
@@ -454,6 +456,7 @@ test('L3: analyzeNewsDocument injects 4Q financial context, writes once to DB, a
     prisma.financial_ratios.findMany = origRatiosFindMany;
     prisma.ohlcv.findMany = origOhlcvFindMany;
     prisma.stock.findMany = origStockFindMany;
+    prisma.communityNewsReaction.findMany = origNewsReactionsFindMany;
     prisma.$queryRaw = origQueryRaw;
   }
 });

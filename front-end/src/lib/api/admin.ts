@@ -1768,6 +1768,217 @@ export const adminApi = {
     ),
 
   getDataQuality: () => adminFetch<AdminDataQualitySnapshot>("/data-quality"),
+
+  getRevenueDashboard: (params?: { days?: number; plan?: string; usdVndRate?: number }) => {
+    const qs = new URLSearchParams()
+    if (params?.days) qs.set("days", String(params.days))
+    if (params?.plan && params.plan !== "ALL") qs.set("plan", params.plan)
+    if (params?.usdVndRate) qs.set("usdVndRate", String(params.usdVndRate))
+    const suffix = qs.toString() ? `?${qs.toString()}` : ""
+    return adminFetch<AdminRevenueDashboardResponse>(`/revenue/dashboard${suffix}`)
+  },
+
+  updateBillingPlan: (
+    code: string,
+    body: {
+      displayName?: string
+      tagline?: string
+      badgeLabel?: string | null
+      listPriceVnd?: number
+      salePriceVnd?: number | null
+      campaignLabel?: string | null
+      campaignEndsAtIso?: string | null
+      ctaThemeOverride?: string | null
+      weeklyTokenQuota?: number
+      cycleDiscounts?: { "1"?: number; "3"?: number; "12"?: number }
+    },
+    stepUpToken: string,
+  ) =>
+    adminFetch<{ plan: Record<string, unknown> }>(`/revenue/plans/${encodeURIComponent(code)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+      stepUpToken,
+    }),
+
+  upsertBillingCoupon: (
+    body: {
+      id?: string
+      code: string
+      description?: string
+      discountType: "PERCENTAGE" | "FIXED_VND"
+      discountValue: number
+      maxDiscountVnd?: number | null
+      applicablePlans?: Array<"PRO" | "PREMIUM">
+      applicableCycles?: Array<1 | 3 | 12>
+      maxRedemptions?: number | null
+      maxPerUser?: number
+      allowStackWithCampaign?: boolean
+      expiresAtIso?: string | null
+      isActive?: boolean
+    },
+    stepUpToken: string,
+  ) =>
+    adminFetch<{ coupon: Record<string, unknown> }>("/revenue/coupons", {
+      method: "POST",
+      body: JSON.stringify(body),
+      stepUpToken,
+    }),
+
+  executeBillingReconcile: (
+    body: {
+      action:
+        | "MANUAL_SETTLE_ORDER"
+        | "MARK_SURPLUS_REFUNDED"
+        | "FULL_ORDER_REFUND"
+        | "RESET_USER_WEEKLY_METER"
+      orderCode?: string
+      orphanWebhookId?: string
+      targetUserId?: string
+      reason: string
+    },
+    stepUpToken: string,
+  ) =>
+    adminFetch<{ ok: boolean; result: Record<string, unknown> }>("/revenue/reconcile", {
+      method: "POST",
+      body: JSON.stringify(body),
+      stepUpToken,
+    }),
+}
+
+export interface AdminRevenueDashboardResponse {
+  windowDays: number
+  usdVndRate: number
+  kpis: {
+    netCollectedRevenueVnd: number
+    refundedVnd: number
+    revenueGrowthPct: number
+    newSubRevenueVnd: number
+    upgradeRevenueVnd: number
+    totalAiCostUsd: number
+    totalAiCostVnd: number
+    paidUsersAiCostVnd: number
+    freeUsersAiCostVnd: number
+    grossProfitVnd: number
+    grossMarginPct: number
+    mrrVnd: number
+    arrVnd: number
+    paidSubscribersCount: number
+    proSubscribers: number
+    premiumSubscribers: number
+    totalUsersCount: number
+    freeToPaidConversionPct: number
+    churnRatePct: number
+    promoBurnTotalVnd: number
+    campaignSubsidyVnd: number
+    couponSubsidyVnd: number
+    couponDrivenNetRevenueVnd: number
+    attentionItemsCount: number
+    wastedAiCostVnd: number
+    wasteRatioPct: number
+  }
+  mrrWaterfall: {
+    openingMrrVnd: number
+    newMrrVnd: number
+    expansionMrrVnd: number
+    churnedMrrVnd: number
+    closingMrrVnd: number
+  }
+  dailySeries: Array<{
+    date: string
+    netRevenueVnd: number
+    aiCogsVnd: number
+    grossProfitVnd: number
+    grossMarginPct: number | null
+  }>
+  subscriberEconomics: Array<{
+    userId: string
+    displayName: string
+    emailMask: string
+    planCode: string
+    cycleMonths: number
+    monthlyRevenueVnd: number
+    aiCogsVnd: number
+    netProfitVnd: number
+    marginPct: number
+    lowMarginAlert: boolean
+    weekUsedPct: number
+    weekUsedTokens: number
+    weekQuotaTokens: number
+    periodEndIso: string
+  }>
+  funnel: {
+    stages: Array<{ key: string; label: string; count: number }>
+    p50UnlockSeconds: number | null
+    p95UnlockSeconds: number | null
+  }
+  plans: Array<{
+    code: string
+    displayName: string
+    tagline: string
+    badgeLabel: string | null
+    listPriceVnd: number
+    salePriceVnd: number | null
+    campaignLabel: string | null
+    campaignEndsAtIso: string | null
+    campaignActiveNow: boolean
+    ctaThemeOverride: string | null
+    weeklyTokenQuota: number
+    cycleDiscounts: { "1": number; "3": number; "12": number }
+    worstCaseMonthlyCogsVnd: number
+    updatedAtIso: string
+  }>
+  coupons: Array<{
+    id: string
+    code: string
+    description: string
+    discountType: "PERCENTAGE" | "FIXED_VND"
+    discountValue: number
+    maxDiscountVnd: number | null
+    applicablePlans: string[]
+    applicableCycles: number[]
+    maxRedemptions: number | null
+    usedCount: number
+    reservedCount: number
+    maxPerUser: number
+    allowStackWithCampaign: boolean
+    startsAtIso: string
+    expiresAtIso: string | null
+    isActive: boolean
+  }>
+  recentOrders: Array<{
+    id: string
+    orderCode: string
+    userId: string
+    userDisplayName: string
+    userEmailMask: string
+    planCode: string
+    cycleMonths: number
+    listAmountVnd: number
+    campaignDiscountVnd: number
+    prorationCreditVnd: number
+    couponDiscountVnd: number
+    couponCodeSnapshot: string | null
+    finalAmountVnd: number
+    paidAmountVnd: number
+    surplusVnd: number
+    surplusBand: string
+    surplusStatus: string
+    refundBankInfo: unknown
+    status: string
+    gatewayProvider: string
+    createdAtIso: string
+    paidAtIso: string | null
+  }>
+  orphanWebhooks: Array<{
+    id: string
+    provider: string
+    gatewayTxId: string
+    orderCode: string | null
+    amountVnd: number
+    rawTransferContent: string
+    processStatus: string
+    receivedAtIso: string
+  }>
 }
 
 export interface AdminDataQualityMetric {

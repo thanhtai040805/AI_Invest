@@ -280,7 +280,30 @@ export const communityController = {
         },
       });
 
-      res.json({ posts, nextCursor: posts.length === take ? posts[posts.length - 1].id : null });
+      const authorIds = Array.from(new Set(posts.map((p) => p.authorId)));
+      const activeSubs =
+        authorIds.length > 0 && typeof (prisma as any).userSubscription?.findMany === 'function'
+          ? await prisma.userSubscription
+              .findMany({
+                where: {
+                  userId: { in: authorIds },
+                  status: 'ACTIVE',
+                  currentPeriodEnd: { gt: new Date() },
+                },
+                select: { userId: true, planCode: true },
+              })
+              .catch(() => [])
+          : [];
+      const planMap = new Map(activeSubs.map((s) => [s.userId, s.planCode]));
+      const enrichedPosts = posts.map((p) => ({
+        ...p,
+        author: {
+          ...p.author,
+          planCode: planMap.get(p.authorId) ?? 'FREE',
+        },
+      }));
+
+      res.json({ posts: enrichedPosts, nextCursor: posts.length === take ? posts[posts.length - 1].id : null });
     } catch (error) {
       handleCommunityError(error, res, next);
     }
@@ -362,7 +385,29 @@ export const communityController = {
         },
       });
       if (!post) return res.status(404).json({ error: 'Post not found' });
-      res.json({ postId: post.id, commentsCount: post.commentsCount, comments: post.comments });
+      const commentAuthorIds = Array.from(new Set(post.comments.map((c) => c.authorId)));
+      const activeSubs =
+        commentAuthorIds.length > 0 && typeof (prisma as any).userSubscription?.findMany === 'function'
+          ? await prisma.userSubscription
+              .findMany({
+                where: {
+                  userId: { in: commentAuthorIds },
+                  status: 'ACTIVE',
+                  currentPeriodEnd: { gt: new Date() },
+                },
+                select: { userId: true, planCode: true },
+              })
+              .catch(() => [])
+          : [];
+      const planMap = new Map(activeSubs.map((s) => [s.userId, s.planCode]));
+      const enrichedComments = post.comments.map((c) => ({
+        ...c,
+        author: {
+          ...c.author,
+          planCode: planMap.get(c.authorId) ?? 'FREE',
+        },
+      }));
+      res.json({ postId: post.id, commentsCount: post.commentsCount, comments: enrichedComments });
     } catch (error) {
       handleCommunityError(error, res, next);
     }

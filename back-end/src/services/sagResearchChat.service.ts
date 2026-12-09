@@ -2,6 +2,10 @@ import { Prisma, PrismaClient } from '@prisma/client';
 import { Response } from 'express';
 import { config } from '../config';
 import prisma from '../config/database';
+import {
+  billingService,
+  type ResearchChatBillingLifecycle,
+} from '../modules/billing/billing.service';
 
 export const SAG_RESEARCH_TIMEOUT_MS = 150_000;
 const MAX_COMPARE_TICKERS = 5;
@@ -9,12 +13,19 @@ const MAX_COMPARE_TICKERS = 5;
 export class SagGatewayError extends Error {
   statusCode: number;
   code: string;
+  details?: Record<string, unknown>;
 
-  constructor(statusCode: number, code: string, message: string) {
+  constructor(
+    statusCode: number,
+    code: string,
+    message: string,
+    details?: Record<string, unknown>,
+  ) {
     super(message);
     this.name = 'SagGatewayError';
     this.statusCode = statusCode;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -471,6 +482,7 @@ export interface SagResearchChatServiceDeps {
   sagResearchOrgId?: string;
   nodeEnv?: string;
   timeoutMs?: number;
+  billingLifecycle?: ResearchChatBillingLifecycle | null;
 }
 
 function normalizeTicker(ticker?: string | null): string {
@@ -554,6 +566,7 @@ export class SagResearchChatService {
   private readonly sagResearchOrgId: string;
   private readonly nodeEnv: string;
   private readonly timeoutMs: number;
+  private readonly billingLifecycle: ResearchChatBillingLifecycle | null;
   private readonly inFlightOutboxIds = new Set<string>();
 
   constructor(deps: SagResearchChatServiceDeps = {}) {
@@ -564,6 +577,7 @@ export class SagResearchChatService {
     this.sagResearchOrgId = (deps.sagResearchOrgId ?? config.sagResearchOrgId).trim() || 'aiinvest-default';
     this.nodeEnv = deps.nodeEnv ?? config.nodeEnv;
     this.timeoutMs = deps.timeoutMs ?? SAG_RESEARCH_TIMEOUT_MS;
+    this.billingLifecycle = deps.billingLifecycle ?? null;
   }
 
   private assertServiceToken(): string {
@@ -876,8 +890,37 @@ export class SagResearchChatService {
       .slice(0, MAX_COMPARE_TICKERS);
     const bffHeaders = this.buildBffHeaders(userId, ticker, compareTickers);
     const enableKg = input.enableKg ?? true;
+    const streamStartMs = Date.now();
+
+    let acquiredBillingSlotId: string | null = null;
+    let pinnedWeekKeyIct: string | undefined;
+    if (this.billingLifecycle) {
+      const slotDecision = await this.billingLifecycle.acquireStreamSlot(userId);
+      if (!slotDecision.allowed) {
+        const statusCode =
+          slotDecision.reasonCode === 'WEEKLY_TOKEN_QUOTA_REACHED'
+            ? 402
+            : slotDecision.reasonCode === 'CONCURRENT_STREAM_LIMIT'
+              ? 429
+              : slotDecision.reasonCode === 'USER_SUSPENDED'
+                ? 403
+                : 503;
+        throw new SagGatewayError(
+          statusCode,
+          slotDecision.reasonCode || 'WEEKLY_TOKEN_QUOTA_REACHED',
+          slotDecision.message || 'Đã chạm hạn mức Token tuần.',
+          { tokenMeter: slotDecision.tokenMeter },
+        );
+      }
+      acquiredBillingSlotId = slotDecision.slotId;
+      pinnedWeekKeyIct = slotDecision.weekKeyIct;
+    }
 
     let sessionId = input.sessionId;
+    let streamFailureReason: string | null = null;
+    let doneSettled = false;
+
+    try {
     let sessionTitle: string | null = null;
     let sessionParentId: string | null = null;
     if (sessionId) {
@@ -1004,6 +1047,7 @@ export class SagResearchChatService {
       });
 
       if (!upstreamRes.ok || !upstreamRes.body) {
+        streamFailureReason = `SAG_UPSTREAM_${upstreamRes.status}`;
         const errorDetail = await upstreamRes.text().catch(() => '');
         writeSseEvent(res, 'error', {
           code: 'SAG_UPSTREAM_ERROR',
@@ -1064,6 +1108,27 @@ export class SagResearchChatService {
             },
           });
 
+          let latestTokenMeter: unknown = undefined;
+          if (this.billingLifecycle) {
+            try {
+              const settledMeter = await this.billingLifecycle.settleCompletedStream({
+                userId,
+                sessionId: sessionId!,
+                messageId: savedAssistant.id,
+                ticker,
+                chatMode,
+                latencyMs: Date.now() - streamStartMs,
+                metadata: metadataToStore as Record<string, unknown>,
+                pinnedWeekKeyIct,
+              });
+              latestTokenMeter = settledMeter;
+              metadataToStore.token_meter = settledMeter;
+              doneSettled = true;
+            } catch (meterErr) {
+              console.warn('[SagResearchChatService] Token meter settlement warning:', (meterErr as Error).message);
+            }
+          }
+
           // ONLY prepare post-commit async memory ingest after BOTH user_msg & assistant_msg are persisted in Core PG
           if (memoryMode === 'auto') {
             const priorAssistantTurns = history.filter((m) => m.role === 'assistant').length;
@@ -1091,6 +1156,7 @@ export class SagResearchChatService {
             sessionId,
             answer: payload.answer,
             metadata: metadataToStore,
+            ...(latestTokenMeter ? { tokenMeter: latestTokenMeter } : {}),
           });
           return;
         }
@@ -1141,6 +1207,7 @@ export class SagResearchChatService {
       }
 
       if (!doneEmitted && !errorEmitted) {
+        streamFailureReason = 'STREAM_INCOMPLETE';
         writeSseEvent(res, 'error', {
           code: 'STREAM_INCOMPLETE',
           message: 'SAG stream terminated before emitting a completion event',
@@ -1149,21 +1216,42 @@ export class SagResearchChatService {
     } catch (err) {
       const error = err as Error;
       if (timedOut) {
+        streamFailureReason = 'SAG_TIMEOUT';
         writeSseEvent(res, 'error', {
           code: 'SAG_TIMEOUT',
           message: `Research chat request timed out after ${this.timeoutMs}ms`,
         });
       } else if (error.name !== 'AbortError') {
+        streamFailureReason = 'SAG_STREAM_FAILED';
         writeSseEvent(res, 'error', {
           code: 'SAG_STREAM_FAILED',
           message: error.message || 'Failed to stream research chat response',
         });
+      } else {
+        streamFailureReason = 'CLIENT_ABORTED';
       }
     } finally {
       clearTimeout(timeoutHandle);
       res.off('close', onResponseClose);
       if (!res.writableEnded) {
         res.end();
+      }
+      if (this.billingLifecycle && !doneSettled && streamFailureReason) {
+        const wasteCode = streamFailureReason;
+        const elapsed = Date.now() - streamStartMs;
+        const sid = sessionId ?? null;
+        setImmediate(() => {
+          void this.billingLifecycle
+            ?.recordFailedStreamWaste({
+              userId,
+              sessionId: sid,
+              ticker,
+              chatMode,
+              latencyMs: elapsed,
+              wasteReason: wasteCode,
+            })
+            .catch(() => {});
+        });
       }
       if (pendingIngestPayload) {
         const payloadToSend = pendingIngestPayload;
@@ -1172,6 +1260,11 @@ export class SagResearchChatService {
         });
       }
       this.scheduleOpportunisticOutboxFlush(userId);
+    }
+    } finally {
+      if (this.billingLifecycle && acquiredBillingSlotId) {
+        this.billingLifecycle.releaseStreamSlot(userId, acquiredBillingSlotId);
+      }
     }
   }
 
@@ -1826,7 +1919,9 @@ export class SagResearchChatService {
   }
 }
 
-export const sagResearchChatService = new SagResearchChatService();
+export const sagResearchChatService = new SagResearchChatService({
+  billingLifecycle: billingService,
+});
 
 export async function flushPendingCascadeOutbox(
   userId?: string,

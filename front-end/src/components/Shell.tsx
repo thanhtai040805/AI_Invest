@@ -16,6 +16,7 @@ import {
   ChartCandlestick,
   Compass,
   Cpu,
+  CreditCard,
   Layers,
   MessageSquareText,
   Newspaper,
@@ -34,6 +35,21 @@ import { acquireBodyScrollLock } from "../lib/scroll-lock"
 import { BrandTile, BrandWordmark } from "./BrandMark"
 import { SkyThemeToggle } from "./SkyThemeToggle"
 import { PercentChange } from "./ui"
+import {
+  billingApi,
+  openGlobalUpgradeModal,
+  subscribeOpenUpgradeModal,
+  subscribeTokenMeterUpdates,
+  type BillingCatalogResponse,
+  type TokenMeterSnapshot,
+} from "@/lib/api/billing"
+import { AtmosphericUpgradeCTA } from "./billing/AtmosphericUpgradeCTA"
+import { PlanIdentityBadge } from "./billing/PlanIdentityBadge"
+
+const UpgradeCheckoutModal = dynamic(
+  () => import("./billing/UpgradeCheckoutModal").then((m) => m.UpgradeCheckoutModal),
+  { ssr: false }
+)
 
 const StockDetailModal = dynamic(
   () => import("./StockDetailView").then((m) => m.StockDetailModal),
@@ -68,6 +84,7 @@ const nav: NavGroup[] = [
     items: [
       { label: "Khớp lệnh", route: "/trade", icon: ChartCandlestick },
       { label: "Danh mục", route: "/portfolio", icon: BriefcaseBusiness },
+      { label: "Gói & Hạn mức", route: "/billing", icon: CreditCard },
     ],
   },
 ]
@@ -144,6 +161,7 @@ function getHoseSessionPhase(now: Date): string {
 function UserMenu() {
   const { name, user, logout } = useAuth()
   const [open, setOpen] = useState(false)
+  const [meter, setMeter] = useState<TokenMeterSnapshot | null>(null)
   const ref = useRef<HTMLDivElement>(null)
   const initials =
     name
@@ -154,12 +172,32 @@ function UserMenu() {
       .join("") || "AI"
 
   useEffect(() => {
+    billingApi
+      .getCatalog()
+      .then((cat) => {
+        if (cat.tokenMeter) setMeter(cat.tokenMeter)
+      })
+      .catch(() => {})
+    return subscribeTokenMeterUpdates((m) => setMeter(m))
+  }, [])
+
+  const planCode = meter?.planCode ?? "FREE"
+  const meterPct = meter?.usedPct ?? null
+
+  useEffect(() => {
     if (!open) return
     const onDoc = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
     }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false)
+    }
     document.addEventListener("mousedown", onDoc)
-    return () => document.removeEventListener("mousedown", onDoc)
+    document.addEventListener("keydown", onKey)
+    return () => {
+      document.removeEventListener("mousedown", onDoc)
+      document.removeEventListener("keydown", onKey)
+    }
   }, [open])
 
   return (
@@ -176,10 +214,44 @@ function UserMenu() {
       {open && (
         <div className="popover-enter origin-top-right absolute right-0 mt-2 w-52 rounded-[10px] border border-line-strong bg-surface py-1.5 shadow-xl shadow-black/20 z-40">
           <div className="px-3 py-2 border-b border-line">
-            <div className="text-[13px] font-medium text-ink truncate">{name}</div>
+            <div className="flex items-center justify-between gap-1.5">
+              <div className="text-[13px] font-medium text-ink truncate">{name}</div>
+              <PlanIdentityBadge planCode={planCode} size="xs" />
+            </div>
             <div className="text-[11px] text-secondary">Không gian làm việc HOSE</div>
           </div>
           <div className="pt-1">
+            <Link
+              to="/billing"
+              onClick={() => setOpen(false)}
+              className="flex items-center justify-between w-full px-3 h-8 text-[13px] text-ink hover:bg-soft transition-colors duration-[120ms]"
+            >
+              <span>Gói cước & Hạn mức</span>
+              {meterPct != null && (
+                <span className="font-mono text-[11px] text-secondary tnum">
+                  Đã dùng {Math.round(meterPct)}%
+                </span>
+              )}
+            </Link>
+            {planCode.toUpperCase() !== "PREMIUM" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false)
+                  openGlobalUpgradeModal({
+                    initialPlanCode: planCode.toUpperCase() === "PRO" ? "PREMIUM" : "PRO",
+                  })
+                }}
+                className="flex items-center justify-between w-full px-3 h-8 text-[13px] font-medium text-teal hover:bg-soft transition-colors duration-[120ms]"
+              >
+                <span>
+                  {planCode.toUpperCase() === "PRO" ? "Lên gói Premium" : "Nâng cấp Pro"}
+                </span>
+                <span className="font-mono text-[10.5px] text-secondary">
+                  {planCode.toUpperCase() === "PRO" ? "×3,2 Pro" : "×11,7 Free"}
+                </span>
+              </button>
+            )}
             {user?.role && user.role !== "USER" && (
               <Link
                 to="/admin"
@@ -315,7 +387,7 @@ function TopBar({ onSearch }: { onSearch: () => void }) {
         onChange={(event) => {
           if (event.target.value) navigate(event.target.value)
         }}
-        className="h-8 min-w-0 max-w-[170px] rounded-[7px] border border-line bg-surface px-2 text-[12.5px] font-medium text-ink md:hidden"
+        className="h-8 flex-1 min-w-0 max-w-[178px] truncate whitespace-nowrap overflow-hidden rounded-[7px] border border-line bg-surface pl-2 pr-1 text-[11.5px] font-medium text-ink md:hidden"
       >
         {!activeRoute && (
           <option value="" disabled>
@@ -430,7 +502,15 @@ function TopBar({ onSearch }: { onSearch: () => void }) {
 
 type nodeOrStr = ReactNode
 
-function Sidebar({ suppressTips = false }: { suppressTips?: boolean }) {
+function Sidebar({
+  suppressTips = false,
+  catalog,
+  meter,
+}: {
+  suppressTips?: boolean
+  catalog: BillingCatalogResponse | null
+  meter: TokenMeterSnapshot | null
+}) {
   const { path } = useRouter()
   const isApple = useIsApplePlatform()
   const collapsed = useSyncExternalStore(subscribeSidebar, getSidebarCollapsedSnapshot, () => false)
@@ -581,6 +661,32 @@ function Sidebar({ suppressTips = false }: { suppressTips?: boolean }) {
           </div>
         ))}
       </nav>
+
+      {/* Upgrade CTA (hidden for Premium subscribers) */}
+      {catalog && (meter?.planCode ?? "FREE").toUpperCase() !== "PREMIUM" && (() => {
+        const curCode = (meter?.planCode ?? "FREE").toUpperCase()
+        const targetCode: "PRO" | "PREMIUM" = curCode === "PRO" ? "PREMIUM" : "PRO"
+        const freePlan = catalog.plans.find((p) => p.code.toUpperCase() === "FREE")
+        const proPlan = catalog.plans.find((p) => p.code.toUpperCase() === "PRO")
+        const targetPlan = catalog.plans.find((p) => p.code.toUpperCase() === targetCode)
+        return (
+          <div className="px-2.5 pb-2 shrink-0">
+            <AtmosphericUpgradeCTA
+              currentPlanCode={curCode}
+              targetPlanCode={targetCode}
+              priceVnd={targetPlan?.effectiveMonthlyVnd}
+              listPriceVnd={targetPlan?.listPriceVnd}
+              campaignLabel={targetPlan?.campaignActive ? targetPlan.campaignLabel : null}
+              targetWeeklyQuota={targetPlan?.weeklyTokenQuota}
+              freeWeeklyQuota={freePlan?.weeklyTokenQuota ?? 187_500}
+              proWeeklyQuota={proPlan?.weeklyTokenQuota ?? 2_200_000}
+              variant="sidebar"
+              collapsed={collapsed}
+              onClick={() => openGlobalUpgradeModal({ initialPlanCode: targetCode })}
+            />
+          </div>
+        )
+      })()}
 
       {/* Bottom Collapse / Expand Control */}
       <div className="border-t border-line px-2.5 py-2 shrink-0">
@@ -846,6 +952,35 @@ export function Shell({ children }: { children: ReactNode }) {
     symbol: null,
     symbols: [],
   })
+  const [billingCatalog, setBillingCatalog] = useState<BillingCatalogResponse | null>(null)
+  const [tokenMeter, setTokenMeter] = useState<TokenMeterSnapshot | null>(null)
+  const [upgradeModal, setUpgradeModal] = useState<{
+    open: boolean
+    targetPlan: "PRO" | "PREMIUM"
+    reasonBanner: string | null
+  }>({ open: false, targetPlan: "PRO", reasonBanner: null })
+
+  useEffect(() => {
+    billingApi
+      .getCatalog()
+      .then((cat) => {
+        setBillingCatalog(cat)
+        if (cat.tokenMeter) setTokenMeter(cat.tokenMeter)
+      })
+      .catch(() => {})
+    const unsubMeter = subscribeTokenMeterUpdates((m) => setTokenMeter(m))
+    const unsubModal = subscribeOpenUpgradeModal((detail) => {
+      setUpgradeModal({
+        open: true,
+        targetPlan: detail.initialPlanCode ?? "PRO",
+        reasonBanner: detail.reasonBanner ?? null,
+      })
+    })
+    return () => {
+      unsubMeter()
+      unsubModal()
+    }
+  }, [])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -934,13 +1069,26 @@ export function Shell({ children }: { children: ReactNode }) {
   return (
     <div className="flex min-h-dvh bg-paper">
       <div className="flex flex-1 min-w-0 bg-paper" inert={overlayOpen || undefined}>
-        <Sidebar suppressTips={overlayOpen} />
+        <Sidebar suppressTips={overlayOpen} catalog={billingCatalog} meter={tokenMeter} />
         <div className="flex-1 flex flex-col min-w-0 bg-paper">
           {!isCleanChatRoute && <TopBar onSearch={() => setCmd(true)} />}
           <main className="flex-1 min-w-0 bg-paper">{children}</main>
         </div>
       </div>
       {cmd && <CommandPalette onClose={() => setCmd(false)} />}
+      {upgradeModal.open && (
+        <UpgradeCheckoutModal
+          open={upgradeModal.open}
+          catalog={billingCatalog}
+          initialPlanCode={upgradeModal.targetPlan}
+          reasonBanner={upgradeModal.reasonBanner}
+          onClose={() => setUpgradeModal((prev) => ({ ...prev, open: false, reasonBanner: null }))}
+          onActivated={(freshMeter) => {
+            setTokenMeter(freshMeter)
+            void billingApi.getCatalog(true).then(setBillingCatalog).catch(() => {})
+          }}
+        />
+      )}
       {modalState.symbol && (
         <StockDetailModal
           open={Boolean(modalState.symbol)}

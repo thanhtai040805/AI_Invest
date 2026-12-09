@@ -28,6 +28,7 @@ import {
   POLARITY_META,
   formatDateVi,
 } from "./AiAnalysisSection"
+import { PlanIdentityBadge } from "@/components/billing/PlanIdentityBadge"
 import { InlineCommentsDrawer } from "./InlineCommentsDrawer"
 
 export function ValuationPillStrip({
@@ -487,6 +488,7 @@ export function MemberThesisCard({
                 {post.authorName}
               </Link>
               {post.authorIsAi && <Pill tone="mineral">AI</Pill>}
+              {!post.authorIsAi && <PlanIdentityBadge planCode={post.authorPlanCode} size="xs" />}
             </div>
             <div className="text-[11px] text-muted">{formatDateVi(post.createdAt)}</div>
           </div>

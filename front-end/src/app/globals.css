@@ -966,13 +966,4 @@ a:focus:not(:focus-visible) {
   animation: admin-radar-ring 2.2s cubic-bezier(0.16, 1, 0.3, 1) infinite;
 }
 
-dialog:modal {
-  overscroll-behavior: contain;
-}
-
-dialog::backdrop {
-  background: rgba(8, 12, 18, 0.72);
-  backdrop-filter: blur(3px);
-  overflow: hidden;
-  overscroll-behavior: contain;
-}
+/* Quiet luxury tabular numeral helper is defined above (.tnum); billing & checkout reuse native Paper/Surface/Obsidian tokens directly with zero glass/shimmer bloat. */

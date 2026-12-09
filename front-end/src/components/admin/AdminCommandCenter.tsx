@@ -14,6 +14,7 @@ import {
   ReceiptText,
   Search,
   ShieldCheck,
+  TrendingUp,
   Users,
   type LucideIcon,
 } from "lucide-react"
@@ -66,8 +67,21 @@ const UserManagementModule = dynamic(
   () => import("./UserManagementModule").then((m) => m.UserManagementModule),
   { ssr: false }
 )
+const RevenueBillingModule = dynamic(
+  () => import("./RevenueBillingModule").then((m) => m.RevenueBillingModule),
+  { ssr: false }
+)
 
-export type ModuleId = "overview" | "traffic" | "users" | "tokens" | "orders" | "quant" | "sag" | "security"
+export type ModuleId =
+  | "overview"
+  | "traffic"
+  | "users"
+  | "tokens"
+  | "orders"
+  | "quant"
+  | "sag"
+  | "security"
+  | "revenue"
 
 interface ModuleDef {
   id: ModuleId
@@ -86,6 +100,7 @@ const MODULES: ModuleDef[] = [
   { id: "quant", label: "12 Agents & Rủi ro Quỹ", shortHint: "Alt+6", icon: Bot, permission: "quant:read" },
   { id: "sag", label: "Kiểm định SAG & BCTC", shortHint: "Alt+7", icon: FileCheck2, permission: "sag:read" },
   { id: "security", label: "Bảo mật & Sổ cái SHA-256", shortHint: "Alt+8", icon: ShieldCheck, permission: "audit:read" },
+  { id: "revenue", label: "Doanh thu & Gói cước", shortHint: "Alt+9", icon: TrendingUp, permission: "finops:read" },
 ]
 
 function getHosePhaseIct(): string {
@@ -594,6 +609,15 @@ export function AdminCommandCenter() {
             <TokenManagementModule
               session={session}
               initialUserId={focusedTokenUserId}
+              onRequestStepUp={setStepUpConfig}
+              onNotify={notify}
+            />
+          )}
+
+          {/* MODULE 3B: SUBSCRIPTION REVENUE, UNIT ECONOMICS, LIVE PLAN/CTA STUDIO & VIETQR RECONCILIATION */}
+          {activeModule === "revenue" && (
+            <RevenueBillingModule
+              session={session}
               onRequestStepUp={setStepUpConfig}
               onNotify={notify}
             />

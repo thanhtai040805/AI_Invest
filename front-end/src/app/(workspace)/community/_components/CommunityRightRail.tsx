@@ -3,6 +3,7 @@
 import { Award } from "lucide-react"
 import { Link } from "@/lib/router"
 import { Panel, PanelHead, Pill } from "@/components/ui"
+import { PlanIdentityBadge } from "@/components/billing/PlanIdentityBadge"
 import type { FundamentalAnalystRank } from "@/lib/api"
 
 export function AnalystLeaderboardWidget({
@@ -42,6 +43,7 @@ export function AnalystLeaderboardWidget({
                   <span className="text-[12.5px] font-semibold text-ink truncate">
                     {a.displayName}
                   </span>
+                  <PlanIdentityBadge planCode={a.planCode} size="xs" />
                 </div>
                 <div className="text-[11px] text-muted flex flex-wrap items-center gap-1">
                   <span>{a.rank}</span>
