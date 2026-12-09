@@ -175,6 +175,7 @@ export interface MemberPostItemData {
   authorId: string
   authorName: string
   authorIsAi: boolean
+  authorPlanCode?: string | null
   content: string
   taggedSymbols: string[]
   stanceTag: PostStanceTag | null

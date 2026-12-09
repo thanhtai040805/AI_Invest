@@ -43,6 +43,8 @@ test("L1/L2: Admin frontend enforces zero WebStorage, Cobalt-White tokens, press
     "src/components/admin/AdminCommandCenter.tsx",
     "src/components/admin/UserManagementModule.tsx",
     "src/components/admin/Quant12AgentsModule.tsx",
+    "src/components/admin/RevenueBillingModule.tsx",
+    "src/components/admin/RevenueFinOpsCharts.tsx",
     "src/app/(admin)/admin/layout.tsx",
     "src/app/(admin)/admin/page.tsx",
   ]
@@ -111,6 +113,24 @@ test("L1/L2: Admin frontend enforces zero WebStorage, Cobalt-White tokens, press
   assert.match(ordersSrc, /OrderSizeTierChart/, "OrderBookAnalyticsModule must render Order Size Tier Distribution chart")
   assert.match(ordersSrc, /CobaltAccountSelector/, "OrderBookAnalyticsModule must use scalable searchable CobaltAccountSelector")
   assert.match(ordersSrc, /initialUserId = "BOT_DEFAULT"/, "OrderBookAnalyticsModule must default to BotAI account")
+
+  // Guard Revenue & Billing FinOps module (Alt+9): CFO SVG charts, validated palette, WCAG table twins, HoldToConfirmButton, AA palette
+  const revenueSrc = readAdminFile("src/components/admin/RevenueBillingModule.tsx")
+  const finOpsChartsSrc = readAdminFile("src/components/admin/RevenueFinOpsCharts.tsx")
+  assert.match(revenueSrc, /ExecutiveFinOpsRibbon/, "RevenueBillingModule must render ExecutiveFinOpsRibbon")
+  assert.match(revenueSrc, /RevenueCogsMarginSvgChart/, "RevenueBillingModule must render RevenueCogsMarginSvgChart")
+  assert.match(revenueSrc, /MrrBridgeWaterfallSvg/, "RevenueBillingModule must render MrrBridgeWaterfallSvg")
+  assert.match(revenueSrc, /PaywallConversionFunnelSvg/, "RevenueBillingModule must render PaywallConversionFunnelSvg")
+  assert.match(revenueSrc, /HoldToConfirmButton/, "RevenueBillingModule destructive refunds must use HoldToConfirmButton")
+  assert.match(finOpsChartsSrc, /className="sr-only"/, "RevenueFinOpsCharts must provide sr-only WCAG table twins")
+  for (const hex of ["#1E56D9", "#0E856F", "#C96A16", "#7E3AF2", "#C43658"]) {
+    assert.ok(finOpsChartsSrc.includes(hex), `RevenueFinOpsCharts validated palette must include ${hex}`)
+  }
+  assert.equal(
+    revenueSrc.includes("#0D9488") || finOpsChartsSrc.includes("#0D9488"),
+    false,
+    "Revenue FinOps surfaces must use WCAG-AA #0E856F instead of #0D9488",
+  )
 })
 
 test("L3: Built Next.js standalone server renders /admin with noindex robots and Zero-Trust gate", async () => {

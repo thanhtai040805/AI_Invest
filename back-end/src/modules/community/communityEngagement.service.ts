@@ -1164,6 +1164,22 @@ export async function getUnifiedFeed(params: {
     });
   }
 
+  const postAuthorIds = Array.from(new Set(posts.map((p) => p.authorId).filter(Boolean)));
+  const activeAuthorSubs =
+    postAuthorIds.length > 0 && typeof (prisma as any).userSubscription?.findMany === 'function'
+      ? await prisma.userSubscription
+          .findMany({
+            where: {
+              userId: { in: postAuthorIds },
+              status: 'ACTIVE',
+              currentPeriodEnd: { gt: new Date() },
+            },
+            select: { userId: true, planCode: true },
+          })
+          .catch(() => [])
+      : [];
+  const postAuthorPlanMap = new Map(activeAuthorSubs.map((s) => [s.userId, s.planCode]));
+
   for (const post of posts) {
     const primarySym = post.taggedSymbols[0]?.toUpperCase();
     unified.push({
@@ -1175,6 +1191,7 @@ export async function getUnifiedFeed(params: {
         authorName:
           post.author?.displayName || (post.authorId.includes('ai') ? 'AI Intelligence Bot' : 'Nhà đầu tư'),
         authorIsAi: post.authorId.includes('ai'),
+        authorPlanCode: postAuthorPlanMap.get(post.authorId) ?? 'FREE',
         content: post.content,
         taggedSymbols: post.taggedSymbols,
         stanceTag: post.stanceTag,

@@ -16,12 +16,12 @@ import {
 import { vietnamDate } from "@/lib/financial-date"
 import {
   billingApi,
+  openGlobalUpgradeModal,
   publishTokenMeterUpdate,
   subscribeTokenMeterUpdates,
   type BillingCatalogResponse,
   type TokenMeterSnapshot,
 } from "@/lib/api/billing"
-import { UpgradeCheckoutModal } from "@/components/billing/UpgradeCheckoutModal"
 import { ChatColumn } from "./ChatColumn"
 import { EvidenceInspector } from "./EvidenceInspector"
 import type { AuditBadgeToken } from "./markdownParser"
@@ -62,6 +62,12 @@ export function ResearchChatWorkspace() {
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [drawerOpen, setDrawerOpen] = useState(false)
 
+  useEffect(() => {
+    if (typeof window !== "undefined" && window.innerWidth < 768) {
+      setSidebarOpen(false)
+    }
+  }, [])
+
   const [sessions, setSessions] = useState<ResearchSessionSummary[]>([])
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
   const [creatingSession, setCreatingSession] = useState(false)
@@ -82,11 +88,6 @@ export function ResearchChatWorkspace() {
 
   const [billingCatalog, setBillingCatalog] = useState<BillingCatalogResponse | null>(null)
   const [tokenMeter, setTokenMeter] = useState<TokenMeterSnapshot | null>(null)
-  const [upgradeModalState, setUpgradeModalState] = useState<{
-    open: boolean
-    targetPlan: "PRO" | "PREMIUM"
-    reasonBanner: string | null
-  }>({ open: false, targetPlan: "PRO", reasonBanner: null })
   const [restoredDraftSignal, setRestoredDraftSignal] = useState<{ text: string; seq: number } | null>(
     null,
   )
@@ -154,9 +155,19 @@ export function ResearchChatWorkspace() {
     const unsubMeter = subscribeTokenMeterUpdates((m) => {
       if (!cancelled) setTokenMeter(m)
     })
+    const onOrderActivated = () => {
+      if (!cancelled) {
+        setStreamError(null)
+        void billingApi.getCatalog(true).then((cat) => {
+          if (!cancelled) setBillingCatalog(cat)
+        }).catch(() => {})
+      }
+    }
+    window.addEventListener("aiinvest:billing-order-activated", onOrderActivated)
     return () => {
       cancelled = true
       unsubMeter()
+      window.removeEventListener("aiinvest:billing-order-activated", onOrderActivated)
       abortRef.current?.abort()
     }
   }, [])
@@ -351,9 +362,8 @@ export function ResearchChatWorkspace() {
                   (err.tokenMeter?.planCode ?? tokenMeter?.planCode ?? "FREE").toUpperCase() === "PRO"
                     ? "PREMIUM"
                     : "PRO"
-                setUpgradeModalState({
-                  open: true,
-                  targetPlan: nextTarget,
+                openGlobalUpgradeModal({
+                  initialPlanCode: nextTarget,
                   reasonBanner: err.message,
                 })
                 setStages(createInitialStages())
@@ -520,12 +530,18 @@ export function ResearchChatWorkspace() {
 
   return (
     <div className="relative flex h-dvh w-full bg-surface overflow-hidden">
-      {/* Left Minimalist ChatGPT-Style Conversation Sidebar */}
+      {/* Left Minimalist ChatGPT-Style Conversation Sidebar (overlay drawer on mobile <md) */}
       {sidebarOpen && (
-        <aside
-          aria-label="Lịch sử hội thoại nghiên cứu"
-          className="w-[244px] shrink-0 border-r border-line/55 bg-paper/75 flex flex-col overflow-hidden"
-        >
+        <>
+          <div
+            aria-hidden="true"
+            onClick={() => setSidebarOpen(false)}
+            className="fixed inset-0 z-20 bg-black/40 md:hidden"
+          />
+          <aside
+            aria-label="Lịch sử hội thoại nghiên cứu"
+            className="fixed inset-y-0 left-0 z-30 w-[244px] shrink-0 border-r border-line/55 bg-paper shadow-xl md:static md:z-auto md:bg-paper/75 md:shadow-none flex flex-col overflow-hidden"
+          >
           <div className="h-12 px-2.5 flex items-center justify-between gap-1 shrink-0">
             <button
               type="button"
@@ -636,6 +652,7 @@ export function ResearchChatWorkspace() {
             )}
           </div>
         </aside>
+        </>
       )}
 
       {/* Main Pure-White Chat Canvas */}
@@ -668,31 +685,18 @@ export function ResearchChatWorkspace() {
           onSelectLinkedSession={handleSelectLinkedSession}
           tokenMeter={tokenMeter}
           atmosphere={billingCatalog?.atmosphere ?? null}
+          freePlan={billingCatalog?.plans.find((p) => p.code === "FREE") ?? null}
           proPlan={billingCatalog?.plans.find((p) => p.code === "PRO") ?? null}
           premiumPlan={billingCatalog?.plans.find((p) => p.code === "PREMIUM") ?? null}
           restoredDraftSignal={restoredDraftSignal}
           onRequestUpgrade={(targetPlan, reasonBanner) =>
-            setUpgradeModalState({
-              open: true,
-              targetPlan,
-              reasonBanner: reasonBanner ?? null,
+            openGlobalUpgradeModal({
+              initialPlanCode: targetPlan,
+              reasonBanner,
             })
           }
         />
       </div>
-
-      <UpgradeCheckoutModal
-        open={upgradeModalState.open}
-        catalog={billingCatalog}
-        initialPlanCode={upgradeModalState.targetPlan}
-        reasonBanner={upgradeModalState.reasonBanner}
-        onClose={() => setUpgradeModalState((prev) => ({ ...prev, open: false, reasonBanner: null }))}
-        onActivated={(freshMeter) => {
-          setTokenMeter(freshMeter)
-          setStreamError(null)
-          void billingApi.getCatalog(true).then(setBillingCatalog).catch(() => {})
-        }}
-      />
 
       {/* Collapsible Right Slide-Over Evidence Drawer */}
       {drawerOpen && (

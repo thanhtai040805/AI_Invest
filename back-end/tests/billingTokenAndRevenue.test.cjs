@@ -650,6 +650,7 @@ test('L2: Coupon Race Condition — 15 concurrent checkout requests for last 1 c
     discountValue: 30,
     maxRedemptions: 1,
     maxPerUser: 1,
+    allowStackWithCampaign: true,
     isActive: true,
   });
 
@@ -705,14 +706,14 @@ test('L2: Webhook Retry Storm — 8 concurrent duplicate PayOS HMAC webhooks ove
     });
     assert.equal(createRes.status, 201);
     const createdOrder = await createRes.json();
-    assert.equal(createdOrder.finalAmountVnd, 99_000);
+    assert.equal(createdOrder.finalAmountVnd, 75_000);
 
     // 2. Adversarial Case #12: Forged webhook signature MUST fail 401
     const forgedRes = await fetch(`${baseUrl}/webhooks/payos`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        data: { amount: 99000, description: createdOrder.orderCode, reference: 'TX_FAKE_1' },
+        data: { amount: 75000, description: createdOrder.orderCode, reference: 'TX_FAKE_1' },
         signature: 'deadbeef00000000',
       }),
     });
@@ -720,7 +721,7 @@ test('L2: Webhook Retry Storm — 8 concurrent duplicate PayOS HMAC webhooks ove
 
     // 3. Fire 8 concurrent valid HMAC webhooks with same reference `TX_STORM_888`
     const payosData = {
-      amount: 99_000,
+      amount: 75_000,
       description: `MBVCB.99812.${createdOrder.orderCode}.CT`,
       orderCode: 123456,
       reference: 'TX_STORM_888',
@@ -759,7 +760,7 @@ test('L3: Underpayment Delta QR -> Settlement, Late Expired Revival, 2-Band Over
   const service = new BillingService({ dbClient: db, emitUserBillingEvent: () => {} });
   await service.ensureSeedPlans();
 
-  // Journey A (Case #5): Customer orders Pro (99,000đ) -> underpays 90,000đ -> scans Delta QR 9,000đ -> PAID!
+  // Journey A (Case #5): Customer orders Pro (75,000đ launch sale) -> underpays 66,000đ -> scans Delta QR 9,000đ -> PAID!
   const ordUnder = await service.createCheckoutOrder({
     userId: 'user-free-1',
     planCode: 'PRO',
@@ -769,7 +770,7 @@ test('L3: Underpayment Delta QR -> Settlement, Late Expired Revival, 2-Band Over
     provider: 'SEPAY',
     gatewayTxId: 'SEPAY_TX_PART1',
     orderCode: ordUnder.orderCode,
-    amountVnd: 90_000,
+    amountVnd: 66_000,
     rawTransferContent: ordUnder.orderCode,
     rawPayload: { part: 1 },
   });
@@ -784,7 +785,7 @@ test('L3: Underpayment Delta QR -> Settlement, Late Expired Revival, 2-Band Over
   assert.equal(statusAfterPart1.order.isDeltaQr, true);
   assert.ok(statusAfterPart1.order.emvcoQrPayload.includes('54049000')); // Exact 9,000 VND delta!
 
-  // Now customer scans Delta QR for 9,000đ -> reaches 99,000đ -> activates PRO!
+  // Now customer scans Delta QR for 9,000đ -> reaches 75,000đ -> activates PRO!
   const part2 = await service.processVerifiedPaymentEvent({
     provider: 'SEPAY',
     gatewayTxId: 'SEPAY_TX_PART2',
@@ -799,7 +800,7 @@ test('L3: Underpayment Delta QR -> Settlement, Late Expired Revival, 2-Band Over
   assert.equal(meterPro.weeklyQuotaTokens, 2_200_000);
   assert.equal(meterPro.usedPct, 0);
 
-  // Journey B (Case #6 Band B): Another customer fat-fingers extra zero (990,000đ on 99,000đ Pro order)
+  // Journey B (Case #6 Band B): Another customer fat-fingers extra zero (750,000đ on 75,000đ Pro order)
   const ordFatFinger = await service.createCheckoutOrder({
     userId: 'user-pro-1',
     planCode: 'PRO',
@@ -809,12 +810,12 @@ test('L3: Underpayment Delta QR -> Settlement, Late Expired Revival, 2-Band Over
     provider: 'SEPAY',
     gatewayTxId: 'SEPAY_FAT_FINGER',
     orderCode: ordFatFinger.orderCode,
-    amountVnd: 990_000,
+    amountVnd: 750_000,
     rawTransferContent: ordFatFinger.orderCode,
     rawPayload: { fatFinger: true },
   });
 
-  // Attempting 1-click EXTEND_DAYS on 891,000đ surplus MUST be blocked by High-Value Protection Lock!
+  // Attempting 1-click EXTEND_DAYS on 675,000đ surplus MUST be blocked by High-Value Protection Lock!
   await assert.rejects(
     () =>
       service.resolveCustomerSurplus({
@@ -837,7 +838,7 @@ test('L3: Underpayment Delta QR -> Settlement, Late Expired Revival, 2-Band Over
     provider: 'SEPAY',
     gatewayTxId: 'SEPAY_LATE_2H',
     orderCode: ordLate.orderCode,
-    amountVnd: 249_000,
+    amountVnd: 199_000,
     rawTransferContent: `CK muon ${ordLate.orderCode}`,
     rawPayload: { late: true },
   });
@@ -851,15 +852,15 @@ test('L3: Underpayment Delta QR -> Settlement, Late Expired Revival, 2-Band Over
     provider: 'SEPAY',
     gatewayTxId: 'SEPAY_ORPHAN_99',
     orderCode: null,
-    amountVnd: 99_000,
+    amountVnd: 75_000,
     rawTransferContent: 'chuyen khoan quen ghi ma don',
     rawPayload: { orphan: true },
   });
   assert.equal(orphanRes.processStatus, 'UNMATCHED_ORPHAN');
 
   const adminDash = await service.getAdminRevenueDashboard({ days: 30, usdVndRate: 26_500 });
-  // Paid orders: 99k + 99k (fat-finger recognized base) + 249k = 447,000 VND
-  assert.equal(adminDash.kpis.netCollectedRevenueVnd, 447_000);
+  // Paid orders: 75k + 75k (fat-finger recognized base) + 199k = 349,000 VND
+  assert.equal(adminDash.kpis.netCollectedRevenueVnd, 349_000);
   assert.equal(adminDash.kpis.paidSubscribersCount, 3);
   assert.equal(adminDash.kpis.proSubscribers, 2);
   assert.equal(adminDash.kpis.premiumSubscribers, 1);

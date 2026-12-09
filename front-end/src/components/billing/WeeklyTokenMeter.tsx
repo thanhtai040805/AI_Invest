@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import { Link } from "@/lib/router"
 import type {
@@ -11,210 +11,274 @@ import type {
 import { AtmosphericUpgradeCTA } from "./AtmosphericUpgradeCTA"
 import {
   PlanIdentityBadge,
-  formatCompactTokensVi,
+  formatMonthlyTokensVi,
   formatResetCountdownVi,
 } from "./PlanIdentityBadge"
+
+interface WeeklyTokenMeterProps {
+  meter: TokenMeterSnapshot
+  atmosphere?: CtaAtmosphere | null
+  freePlan?: BillingCatalogPlan | null
+  proPlan?: BillingCatalogPlan | null
+  premiumPlan?: BillingCatalogPlan | null
+  onRequestUpgrade: (targetPlan: "PRO" | "PREMIUM") => void
+}
 
 export function WeeklyTokenMeter({
   meter,
   atmosphere,
+  freePlan,
   proPlan,
   premiumPlan,
   onRequestUpgrade,
-}: {
-  meter: TokenMeterSnapshot | null
-  atmosphere: CtaAtmosphere | null
-  proPlan?: BillingCatalogPlan | null
-  premiumPlan?: BillingCatalogPlan | null
-  onRequestUpgrade: (targetPlan: "PRO" | "PREMIUM") => void
-}) {
+}: WeeklyTokenMeterProps) {
   const [open, setOpen] = useState(false)
-  const [popoverPos, setPopoverPos] = useState<{ left: number; bottom: number } | null>(null)
-  const containerRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
+  const popoverId = useId()
+  const [coords, setCoords] = useState<{
+    top?: number
+    bottom?: number
+    left: number
+    placement: "above" | "below"
+  } | null>(null)
 
-  const recomputePosition = useCallback(() => {
-    const trigger = containerRef.current
-    if (!trigger || typeof window === "undefined") return
-    const rect = trigger.getBoundingClientRect()
-    const popoverW = Math.min(316, window.innerWidth - 24)
-    const idealLeft = rect.right - popoverW
-    const clampedLeft = Math.max(12, Math.min(window.innerWidth - popoverW - 12, idealLeft))
-    const bottom = Math.max(12, window.innerHeight - rect.top + 10)
-    setPopoverPos({ left: clampedLeft, bottom })
-  }, [])
+  const updateCoords = () => {
+    const el = triggerRef.current
+    if (!el) return
+    const rect = el.getBoundingClientRect()
+    const popoverWidth = Math.min(340, window.innerWidth - 24)
+    const spaceBelow = window.innerHeight - rect.bottom
+    const spaceAbove = rect.top
+    // Prefer opening BELOW when plenty of room below (e.g. centered empty chat so it never covers the hero headline),
+    // otherwise open ABOVE (e.g. bottom-docked active conversation composer).
+    const openBelow = spaceBelow >= 280 || spaceAbove < 300
+    const left = Math.max(
+      12,
+      Math.min(rect.right - popoverWidth, window.innerWidth - popoverWidth - 12),
+    )
+    if (openBelow) {
+      setCoords({
+        top: Math.min(rect.bottom + 10, window.innerHeight - 24),
+        left,
+        placement: "below",
+      })
+    } else {
+      setCoords({
+        bottom: Math.max(12, window.innerHeight - rect.top + 10),
+        left,
+        placement: "above",
+      })
+    }
+  }
+
+  useLayoutEffect(() => {
+    if (!open) return
+    updateCoords()
+    const onResize = () => updateCoords()
+    window.addEventListener("resize", onResize)
+    window.addEventListener("scroll", onResize, true)
+    return () => {
+      window.removeEventListener("resize", onResize)
+      window.removeEventListener("scroll", onResize, true)
+    }
+  }, [open])
 
   useEffect(() => {
     if (!open) return
-    const handlePointerDown = (e: MouseEvent) => {
+    // Move focus into portaled dialog so keyboard Tab reaches Upgrade CTA & Billing link cleanly
+    const raf = requestAnimationFrame(() => {
+      popoverRef.current?.focus({ preventScroll: true })
+    })
+    const onDocDown = (e: MouseEvent) => {
       const target = e.target as Node
-      if (
-        containerRef.current &&
-        !containerRef.current.contains(target) &&
-        (!popoverRef.current || !popoverRef.current.contains(target))
-      ) {
+      if (triggerRef.current?.contains(target) || popoverRef.current?.contains(target)) return
+      setOpen(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
         setOpen(false)
+        triggerRef.current?.focus()
       }
     }
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false)
-    }
-    window.addEventListener("resize", recomputePosition)
-    window.addEventListener("scroll", recomputePosition, true)
-    document.addEventListener("mousedown", handlePointerDown)
-    document.addEventListener("keydown", handleKey)
+    document.addEventListener("mousedown", onDocDown)
+    document.addEventListener("keydown", onKey)
     return () => {
-      window.removeEventListener("resize", recomputePosition)
-      window.removeEventListener("scroll", recomputePosition, true)
-      document.removeEventListener("mousedown", handlePointerDown)
-      document.removeEventListener("keydown", handleKey)
+      cancelAnimationFrame(raf)
+      document.removeEventListener("mousedown", onDocDown)
+      document.removeEventListener("keydown", onKey)
     }
-  }, [open, recomputePosition])
+  }, [open])
 
-  if (!meter) return null
+  const usedPct = Math.max(0, Math.min(100, meter.usedPct))
+  const remainingPct = Math.max(0, Math.min(100, meter.remainingPct))
+  const isAtCap = usedPct >= 100
+  const isWarning = usedPct >= 80 && !isAtCap
+  const isPremium = meter.planCode.toUpperCase() === "PREMIUM"
+  const nextTargetPlan: "PRO" | "PREMIUM" =
+    meter.planCode.toUpperCase() === "PRO" ? "PREMIUM" : "PRO"
+  const nextPlan = nextTargetPlan === "PREMIUM" ? premiumPlan : proPlan
 
-  const pct = Math.max(0, Math.min(100, meter.usedPct))
-  const isLimitReached = pct >= 100
-  const isWarning = !isLimitReached && pct >= 80
-
-  const radius = 7.5
+  const radius = 7
   const circumference = 2 * Math.PI * radius
-  const dashOffset = circumference - (pct / 100) * circumference
+  const dashOffset = circumference * (1 - usedPct / 100)
 
-  const ringStroke = isLimitReached
+  const ringStroke = isAtCap
     ? "var(--color-critical)"
     : isWarning
       ? "var(--color-warning)"
       : "var(--color-mineral)"
 
-  const pillClasses = isLimitReached
+  const pillClasses = isAtCap
     ? "border-critical/45 bg-critical/10 text-critical hover:bg-critical/15"
     : isWarning
-      ? "border-warning/45 bg-warning/10 text-warning hover:bg-warning/15"
-      : "border-line bg-surface/75 text-secondary hover:border-line-strong hover:text-ink"
-
-  const displayPctLabel =
-    pct === 0 ? "0%" : pct >= 100 ? "100%" : pct < 1 ? "<1%" : `${Math.round(pct)}%`
+      ? "border-warning/45 bg-warning/10 text-ink hover:bg-warning/15"
+      : "border-line bg-surface/90 text-ink-2 hover:border-line-strong hover:text-ink"
 
   return (
-    <div ref={containerRef} className="relative shrink-0">
+    <>
       <button
+        ref={triggerRef}
         type="button"
-        onClick={() => {
-          if (!open) recomputePosition()
-          setOpen((prev) => !prev)
-        }}
+        onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        aria-label={`Đồng hồ hạn mức Token tuần: đã dùng ${displayPctLabel}`}
-        title={`Đã dùng ${displayPctLabel} hạn mức tuần (${meter.planDisplayName})`}
-        className={`inline-flex items-center gap-1.5 h-8 rounded-full border px-2.5 text-[12px] font-mono tnum transition-colors cursor-pointer select-none ${pillClasses}`}
+        aria-haspopup="dialog"
+        aria-controls={open ? popoverId : undefined}
+        title={`Hạn mức tuần gói ${meter.planDisplayName}: đã dùng ${Math.round(usedPct)}%`}
+        className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-mineral ${pillClasses}`}
       >
-        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" className="-rotate-90 shrink-0">
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" className="-rotate-90 shrink-0">
           <circle
-            cx="10"
-            cy="10"
+            cx="9"
+            cy="9"
             r={radius}
             fill="none"
             stroke="currentColor"
-            strokeOpacity="0.18"
-            strokeWidth="2.2"
+            strokeOpacity={0.28}
+            strokeWidth="2.1"
           />
           <circle
-            cx="10"
-            cy="10"
+            cx="9"
+            cy="9"
             r={radius}
             fill="none"
             stroke={ringStroke}
-            strokeWidth="2.3"
+            strokeWidth="2.1"
             strokeLinecap="round"
             strokeDasharray={circumference}
             strokeDashoffset={dashOffset}
-            className="transition-[stroke-dashoffset] duration-300"
+            style={{ transition: "stroke-dashoffset 280ms ease-out" }}
           />
         </svg>
-        <span className="font-medium">{displayPctLabel}</span>
-        {isLimitReached && (
-          <span className="font-sans text-[11.5px] font-medium pl-0.5">· Nâng cấp</span>
+        <span className="tnum">
+          <span className="hidden sm:inline text-muted mr-1">Đã dùng</span>
+          <span className="font-semibold">{Math.round(usedPct)}%</span>
+        </span>
+        {isAtCap && (
+          <span className="hidden sm:inline font-sans font-semibold text-critical">· Nâng cấp</span>
         )}
       </button>
 
       {open &&
-        popoverPos &&
+        coords &&
         typeof document !== "undefined" &&
         createPortal(
           <div
+            id={popoverId}
             ref={popoverRef}
+            role="dialog"
+            tabIndex={-1}
+            aria-label="Hạn mức nghiên cứu AI hàng tuần"
             style={{
               position: "fixed",
-              left: `${popoverPos.left}px`,
-              bottom: `${popoverPos.bottom}px`,
-              width: "min(316px, calc(100vw - 24px))",
+              top: coords.top,
+              bottom: coords.bottom,
+              left: coords.left,
+              width: "min(340px, calc(100vw - 24px))",
             }}
-            className="popover-enter rounded-[16px] border border-line-strong bg-surface p-3.5 shadow-[0_16px_42px_rgba(10,15,24,0.34)] z-[80]"
+            className={`popover-enter z-[80] rounded-[14px] border border-line-strong bg-surface p-3.5 text-ink shadow-[0_18px_46px_rgba(15,23,42,0.22)] focus:outline-none ${
+              coords.placement === "below" ? "origin-top-right" : "origin-bottom-right"
+            }`}
           >
+            {/* Quiet Luxury Quota Header */}
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="text-[13px] font-semibold text-ink">Hạn mức tuần này</span>
-                {meter.planCode.toUpperCase() === "FREE" ? (
-                  <span className="rounded-full border border-line bg-soft px-2 py-0.5 text-[10px] font-medium text-secondary">
-                    Free
-                  </span>
-                ) : (
-                  <PlanIdentityBadge planCode={meter.planCode} size="xs" />
-                )}
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-[12.5px] font-semibold text-ink">Hạn mức tuần này</span>
+                <PlanIdentityBadge planCode={meter.planCode} size="xs" />
               </div>
-              <span className="font-mono text-[13px] font-semibold text-ink tnum">
-                {pct.toFixed(pct % 1 === 0 ? 0 : 1)}%
+              <span className="text-[12px] font-semibold text-ink tnum">
+                Đã dùng {Math.round(usedPct)}%
               </span>
             </div>
 
-            <div className="mt-2.5 h-2 w-full rounded-full bg-soft overflow-hidden">
+            {/* Accessible Progress Bar */}
+            <div
+              role="progressbar"
+              aria-label="Tỷ lệ hạn mức tuần đã sử dụng"
+              aria-valuenow={Math.round(usedPct)}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-soft"
+            >
               <div
-                style={{
-                  width: `${Math.min(100, Math.max(pct > 0 ? 2 : 0, pct))}%`,
-                  backgroundColor: ringStroke,
-                }}
                 className="h-full rounded-full transition-[width] duration-300"
+                style={{
+                  width: `${Math.max(usedPct > 0 ? 4 : 0, usedPct)}%`,
+                  background: ringStroke,
+                }}
               />
             </div>
 
-            <div className="mt-2 flex items-center justify-between text-[11.5px] text-secondary">
-              <span>Còn lại {meter.remainingPct.toFixed(meter.remainingPct % 1 === 0 ? 0 : 1)}%</span>
-              <span className="tnum">Làm mới sau {formatResetCountdownVi(meter.secondsUntilReset)}</span>
-            </div>
-
-            <div className="mt-2 rounded-[9px] bg-soft/75 px-2.5 py-1.5 text-[11px] text-muted flex items-center justify-between gap-2 tnum">
+            <div className="mt-2 flex items-center justify-between gap-2 text-[11.5px] text-secondary">
               <span>
-                {formatCompactTokensVi(meter.usedEffectiveTokens)} /{" "}
-                {formatCompactTokensVi(meter.weeklyQuotaTokens)} tokens quy đổi
+                Còn lại{" "}
+                <strong className="text-ink tnum">{Math.round(remainingPct)}%</strong>
               </span>
-              {meter.cacheSavingsPct > 0 && (
-                <span className="text-gain font-medium">-{meter.cacheSavingsPct}% nhờ đệm</span>
-              )}
+              <span className="truncate">
+                Cấp lại sau{" "}
+                <strong className="text-ink tnum">
+                  {formatResetCountdownVi(meter.secondsUntilReset)}
+                </strong>
+              </span>
             </div>
 
-            {meter.planCode.toUpperCase() !== "PREMIUM" && (
+            {/* Monthly tier framing */}
+            <div className="mt-2.5 flex items-center justify-between border-t border-line pt-2.5 text-[11.5px]">
+              <span className="text-muted">Quy mô gói {meter.planDisplayName}</span>
+              <span className="font-semibold text-ink tnum">
+                ~{formatMonthlyTokensVi(meter.weeklyQuotaTokens)}{" "}
+                <span className="font-normal text-secondary">tokens / tháng</span>
+              </span>
+            </div>
+
+            {/* Compact Optical Glass Upgrade Block (hidden for Premium) */}
+            {!isPremium && (
               <div className="mt-3">
                 <AtmosphericUpgradeCTA
                   atmosphere={atmosphere}
-                  proPlan={proPlan}
-                  premiumPlan={premiumPlan}
                   currentPlanCode={meter.planCode}
+                  targetPlanCode={nextTargetPlan}
+                  priceVnd={nextPlan?.effectiveMonthlyVnd}
+                  listPriceVnd={nextPlan?.listPriceVnd}
+                  campaignLabel={nextPlan?.campaignActive ? nextPlan.campaignLabel : null}
+                  targetWeeklyQuota={nextPlan?.weeklyTokenQuota}
+                  freeWeeklyQuota={freePlan?.weeklyTokenQuota ?? 187_500}
+                  proWeeklyQuota={proPlan?.weeklyTokenQuota ?? 2_200_000}
                   variant="popover"
-                  onUpgradeClick={(plan) => {
+                  onClick={() => {
                     setOpen(false)
-                    onRequestUpgrade(plan)
+                    onRequestUpgrade(nextTargetPlan)
                   }}
                 />
               </div>
             )}
 
-            <div className="mt-2.5 pt-2 border-t border-line flex items-center justify-between text-[11.5px]">
-              <span className="text-muted">Reset 00:00 Thứ Hai hàng tuần</span>
+            <div className="mt-2.5 flex items-center justify-between border-t border-line pt-2 text-[11.5px]">
+              <span className="text-muted">Cấp lại 00:00 Thứ Hai hàng tuần</span>
               <Link
                 to="/billing"
                 onClick={() => setOpen(false)}
-                className="font-medium text-mineral hover:underline"
+                className="font-semibold text-mineral hover:underline"
               >
                 Quản lý gói
               </Link>
@@ -222,6 +286,6 @@ export function WeeklyTokenMeter({
           </div>,
           document.body,
         )}
-    </div>
+    </>
   )
 }

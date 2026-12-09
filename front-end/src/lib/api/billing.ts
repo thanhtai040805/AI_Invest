@@ -1,4 +1,5 @@
 import { apiClient, tokenStore } from "./client"
+import { clientCached, invalidateClientCache, peekClientCache } from "./cache-store"
 import { getSocket } from "../socket"
 
 export type PlanCode = "FREE" | "PRO" | "PREMIUM"
@@ -10,6 +11,10 @@ export type CtaSceneKey =
   | "VELVET_STARLIGHT_NIGHT"
   | "MISTY_RAIN_GLASS"
   | "FESTIVE_ROYAL_GLASS"
+  | "MINERAL_FROST_GLASS"
+  | "CHAMPAGNE_DUSK_GLASS"
+  | "OBSIDIAN_AURA_GLASS"
+  | "EMERALD_ACCUMULATION_GLASS"
 
 export interface TokenMeterSnapshot {
   planCode: PlanCode | string
@@ -151,9 +156,10 @@ const BILLING_OPEN_MODAL_EVENT = "aiinvest:billing-open-upgrade"
 export interface OpenUpgradeModalDetail {
   initialPlanCode?: "PRO" | "PREMIUM"
   reasonBanner?: string
+  initialOrder?: BillingOrderItem | null
 }
 
-let cachedCatalogState: BillingCatalogResponse | null = null
+const BILLING_CATALOG_CACHE_KEY = "billing:catalog"
 let socketListenersBound = false
 
 function ensureBillingSocketBridge() {
@@ -194,11 +200,9 @@ export function watchOrderViaSocket(orderCode: string) {
 }
 
 export function publishTokenMeterUpdate(meter: TokenMeterSnapshot) {
-  if (cachedCatalogState) {
-    cachedCatalogState = {
-      ...cachedCatalogState,
-      tokenMeter: meter,
-    }
+  const existing = peekClientCache<BillingCatalogResponse>(BILLING_CATALOG_CACHE_KEY)
+  if (existing) {
+    existing.tokenMeter = meter
   }
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent<TokenMeterSnapshot>(BILLING_SYNC_EVENT, { detail: meter }))
@@ -233,13 +237,16 @@ export function subscribeOpenUpgradeModal(cb: (detail: OpenUpgradeModalDetail) =
 export const billingApi = {
   getCatalog: async (force = false): Promise<BillingCatalogResponse> => {
     ensureBillingSocketBridge()
-    if (!force && cachedCatalogState) return cachedCatalogState
-    const { data } = await apiClient.get<BillingCatalogResponse>("/billing/catalog")
-    cachedCatalogState = data
-    if (data.tokenMeter) {
-      publishTokenMeterUpdate(data.tokenMeter)
+    if (force) {
+      invalidateClientCache(BILLING_CATALOG_CACHE_KEY)
     }
-    return data
+    return clientCached<BillingCatalogResponse>(BILLING_CATALOG_CACHE_KEY, 30_000, async () => {
+      const { data } = await apiClient.get<BillingCatalogResponse>("/billing/catalog")
+      if (data.tokenMeter) {
+        publishTokenMeterUpdate(data.tokenMeter)
+      }
+      return data
+    })
   },
 
   getMeter: async (): Promise<TokenMeterSnapshot> => {
@@ -269,7 +276,7 @@ export const billingApi = {
     const { data } = await apiClient.post<BillingOrderItem>("/billing/orders", payload)
     if (data.tokenMeter) {
       publishTokenMeterUpdate(data.tokenMeter)
-      cachedCatalogState = null
+      invalidateClientCache(BILLING_CATALOG_CACHE_KEY)
     }
     return data
   },
@@ -289,7 +296,7 @@ export const billingApi = {
       data.order.status === "PAID_LATE_REVIVED" ||
       data.order.status === "OVERPAID_FLAGGED"
     ) {
-      cachedCatalogState = null
+      invalidateClientCache(BILLING_CATALOG_CACHE_KEY)
     }
     return data
   },
@@ -313,7 +320,7 @@ export const billingApi = {
       addedDays: number
       newPeriodEndIso: string | null
     }>(`/billing/orders/${encodeURIComponent(orderCode)}/surplus`, payload)
-    cachedCatalogState = null
+    invalidateClientCache(BILLING_CATALOG_CACHE_KEY)
     return data
   },
 }

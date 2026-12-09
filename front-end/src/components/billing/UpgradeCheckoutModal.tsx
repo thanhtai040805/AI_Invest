@@ -1,19 +1,23 @@
 "use client"
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   AlertTriangle,
+  ArrowLeft,
   Check,
   CheckCircle2,
+  Clock,
   Copy,
   Download,
   Loader2,
   RefreshCw,
+  ShieldCheck,
   Tag,
   X,
 } from "lucide-react"
 import {
   billingApi,
+  publishTokenMeterUpdate,
   watchOrderViaSocket,
   type BillingCatalogPlan,
   type BillingCatalogResponse,
@@ -21,251 +25,299 @@ import {
   type CheckoutQuote,
   type TokenMeterSnapshot,
 } from "@/lib/api/billing"
-import { encodeQrMatrix } from "@/lib/qrEncoder"
 import {
-  AtmosphericWeatherStage,
-  getAtmosphereVisuals,
-} from "./AtmosphericUpgradeCTA"
-import {
-  PlanIdentityBadge,
-  VietQrSvg,
-  formatCompactTokensVi,
+  formatMonthlyTokensVi,
+  formatMultiplierVi,
   formatVnd,
 } from "./PlanIdentityBadge"
+import { VietQrSvg } from "./VietQrSvg"
 
-function downloadQrAsPng(payload: string, orderCode: string, amountVnd: number) {
+interface PricingPanelProps {
+  catalog: BillingCatalogResponse
+  initialPlanCode?: "PRO" | "PREMIUM"
+  initialOrder?: BillingOrderItem | null
+  reasonBanner?: string | null
+  mode?: "modal" | "inline"
+  onActivated?: (meter: TokenMeterSnapshot) => void
+  onOrderChanged?: (order: BillingOrderItem | null) => void
+}
+
+function formatCountdown(secondsLeft: number): string {
+  const s = Math.max(0, Math.floor(secondsLeft))
+  const mm = Math.floor(s / 60)
+  const ss = s % 60
+  return `${String(mm).padStart(2, "0")}:${String(ss).padStart(2, "0")}`
+}
+
+async function downloadQrAsPng(svgEl: SVGSVGElement | null, filename: string) {
+  if (!svgEl) return
+  const serializer = new XMLSerializer()
+  const source = serializer.serializeToString(svgEl)
+  const svgBlob = new Blob([source], { type: "image/svg+xml;charset=utf-8" })
+  const url = URL.createObjectURL(svgBlob)
   try {
-    const matrix = encodeQrMatrix(payload)
-    const quiet = 4
-    const scale = 10
-    const total = (matrix.length + quiet * 2) * scale
+    const img = new Image()
+    img.crossOrigin = "anonymous"
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve()
+      img.onerror = () => reject(new Error("QR image load failed"))
+      img.src = url
+    })
     const canvas = document.createElement("canvas")
-    canvas.width = total
-    canvas.height = total + 56
+    const scale = 3
+    canvas.width = 240 * scale
+    canvas.height = 240 * scale
     const ctx = canvas.getContext("2d")
     if (!ctx) return
-
     ctx.fillStyle = "#FFFFFF"
     ctx.fillRect(0, 0, canvas.width, canvas.height)
-    ctx.fillStyle = "#0F172A"
-    for (let r = 0; r < matrix.length; r += 1) {
-      for (let c = 0; c < matrix.length; c += 1) {
-        if (matrix[r]?.[c]) {
-          ctx.fillRect((c + quiet) * scale, (r + quiet) * scale, scale, scale)
-        }
-      }
-    }
-    ctx.font = "600 14px system-ui, sans-serif"
-    ctx.textAlign = "center"
-    ctx.fillText(
-      `AIInvest · ${orderCode} · ${amountVnd.toLocaleString("vi-VN")} VND`,
-      canvas.width / 2,
-      total + 28,
-    )
-    const link = document.createElement("a")
-    link.download = `AIInvest-VietQR-${orderCode}.png`
-    link.href = canvas.toDataURL("image/png")
-    link.click()
-  } catch {
-    // Ignore canvas export error
+    ctx.drawImage(img, 16 * scale, 16 * scale, 208 * scale, 208 * scale)
+    const pngUrl = canvas.toDataURL("image/png")
+    const a = document.createElement("a")
+    a.href = pngUrl
+    a.download = filename
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+  } finally {
+    URL.revokeObjectURL(url)
   }
 }
 
 export function PricingAndCheckoutPanel({
   catalog,
-  initialPlanCode = "PRO",
+  initialPlanCode,
+  initialOrder = null,
   reasonBanner,
-  hideHeroBanner = false,
-  embeddedInStage = false,
+  mode = "modal",
   onActivated,
-  onOrderCreated,
-}: {
-  catalog: BillingCatalogResponse
-  initialPlanCode?: "PRO" | "PREMIUM"
-  reasonBanner?: string | null
-  hideHeroBanner?: boolean
-  embeddedInStage?: boolean
-  onActivated?: (meter: TokenMeterSnapshot) => void
-  onOrderCreated?: (order: BillingOrderItem) => void
-}) {
-  const [selectedPlan, setSelectedPlan] = useState<"PRO" | "PREMIUM">(initialPlanCode)
+  onOrderChanged,
+}: PricingPanelProps) {
+  const currentPlanCode = (catalog.tokenMeter?.planCode ?? "FREE").toUpperCase()
+  const recommendedTarget: "PRO" | "PREMIUM" =
+    initialPlanCode ?? (currentPlanCode === "PRO" ? "PREMIUM" : "PRO")
+
   const [cycleMonths, setCycleMonths] = useState<1 | 3 | 12>(1)
+  const [couponOpen, setCouponOpen] = useState(false)
   const [couponInput, setCouponInput] = useState("")
   const [appliedCoupon, setAppliedCoupon] = useState<string | null>(null)
-  const [quote, setQuote] = useState<CheckoutQuote | null>(null)
+  const [unappliedCouponWarning, setUnappliedCouponWarning] = useState<string | null>(null)
+  const [quotes, setQuotes] = useState<{ PRO: CheckoutQuote | null; PREMIUM: CheckoutQuote | null }>({
+    PRO: null,
+    PREMIUM: null,
+  })
   const [quoteLoading, setQuoteLoading] = useState(false)
-  const [couponFeedback, setCouponFeedback] = useState<{ ok: boolean; text: string } | null>(null)
-
-  const [activeOrder, setActiveOrder] = useState<BillingOrderItem | null>(null)
-  const [creatingOrder, setCreatingOrder] = useState(false)
-  const [checkingPull, setCheckingPull] = useState(false)
+  const [creatingPlan, setCreatingPlan] = useState<"PRO" | "PREMIUM" | null>(null)
   const [orderError, setOrderError] = useState<string | null>(null)
-  const [copiedField, setCopiedField] = useState<string | null>(null)
-  const [remainingOrderSec, setRemainingOrderSec] = useState<number>(900)
+  const [activeOrder, setActiveOrder] = useState<BillingOrderItem | null>(initialOrder)
+  const [manualCheckError, setManualCheckError] = useState<string | null>(null)
   const [paidSuccessBanner, setPaidSuccessBanner] = useState<string | null>(null)
+  const [copiedField, setCopiedField] = useState<string | null>(null)
+  const [checkingNow, setCheckingNow] = useState(false)
+  const [secondsLeft, setSecondsLeft] = useState(900)
+  const qrContainerRef = useRef<HTMLDivElement>(null)
+  const onActivatedRef = useRef(onActivated)
+  onActivatedRef.current = onActivated
+  const onOrderChangedRef = useRef(onOrderChanged)
+  onOrderChangedRef.current = onOrderChanged
 
   useEffect(() => {
-    if (activeOrder && activeOrder.status !== "PAID" && activeOrder.status !== "PAID_LATE_REVIVED") {
-      return
+    setActiveOrder(initialOrder)
+    if (initialOrder) {
+      setOrderError(null)
+      setManualCheckError(null)
     }
+  }, [initialOrder])
+
+  useEffect(() => {
+    onOrderChangedRef.current?.(activeOrder)
+  }, [activeOrder])
+
+  // Fetch live itemized quotes for BOTH Pro & Premium in parallel (1-click checkout, zero card-selection friction)
+  useEffect(() => {
     let cancelled = false
-    async function runPreview() {
-      await Promise.resolve()
-      if (cancelled) return
-      setQuoteLoading(true)
-      try {
-        const q = await billingApi.previewCheckout({
-          planCode: selectedPlan,
-          cycleMonths,
-          couponCode: appliedCoupon,
-        })
-        if (cancelled) return
-        setQuote(q)
-        if (appliedCoupon) {
-          if (q.couponValid) {
-            setCouponFeedback({
-              ok: true,
-              text: `Đã áp mã ${appliedCoupon} · Giảm ${formatVnd(q.couponDiscountVnd)}`,
-            })
-          } else {
-            setCouponFeedback({
-              ok: false,
-              text: q.couponRejectionMessage || "Mã giảm giá không hợp lệ.",
-            })
-          }
-        } else {
-          setCouponFeedback(null)
+    setQuoteLoading(true)
+    setOrderError(null)
+    Promise.all([
+      billingApi.previewCheckout({
+        planCode: "PRO",
+        cycleMonths,
+        couponCode: appliedCoupon,
+      }),
+      billingApi.previewCheckout({
+        planCode: "PREMIUM",
+        cycleMonths,
+        couponCode: appliedCoupon,
+      }),
+    ])
+      .then(([proQuote, premiumQuote]) => {
+        if (!cancelled) {
+          setQuotes({ PRO: proQuote, PREMIUM: premiumQuote })
         }
-      } catch (err) {
-        if (cancelled) return
-        const msg =
-          err && typeof err === "object" && "message" in err
-            ? String((err as { message: unknown }).message)
-            : "Không thể tính tạm tính gói cước."
-        setCouponFeedback({ ok: false, text: msg })
-      } finally {
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setQuotes({ PRO: null, PREMIUM: null })
+          setOrderError(err?.message || "Không thể kết nối dịch vụ báo giá lúc này.")
+        }
+      })
+      .finally(() => {
         if (!cancelled) setQuoteLoading(false)
-      }
-    }
-    void runPreview()
+      })
     return () => {
       cancelled = true
     }
-  }, [selectedPlan, cycleMonths, appliedCoupon, activeOrder])
+  }, [cycleMonths, appliedCoupon])
+
+  const primaryQuote = quotes[recommendedTarget] ?? quotes.PREMIUM ?? quotes.PRO
 
   const handleApplyCoupon = () => {
     const clean = couponInput.trim().toUpperCase()
+    setUnappliedCouponWarning(null)
     if (!clean) {
       setAppliedCoupon(null)
-      setCouponFeedback(null)
-      setOrderError(null)
       return
     }
-    setOrderError(null)
     setAppliedCoupon(clean)
+    void billingApi.trackFunnel("COUPON_APPLIED", recommendedTarget)
   }
 
-  const handleClearCoupon = () => {
-    setCouponInput("")
-    setAppliedCoupon(null)
-    setCouponFeedback(null)
-    setOrderError(null)
-  }
+  const handleStartOrder = async (targetCode: "PRO" | "PREMIUM") => {
+    const trimmedInput = couponInput.trim().toUpperCase()
+    if (trimmedInput && trimmedInput !== (appliedCoupon ?? "")) {
+      setCouponOpen(true)
+      setUnappliedCouponWarning(
+        `Bạn đã nhập mã "${trimmedInput}" nhưng chưa bấm Áp dụng. Hãy bấm Áp dụng hoặc xóa mã để tiếp tục.`,
+      )
+      return
+    }
+    const targetQuote = quotes[targetCode]
+    if (appliedCoupon && targetQuote && !targetQuote.couponValid) {
+      setCouponOpen(true)
+      setUnappliedCouponWarning(
+        targetQuote.couponRejectionMessage ||
+          `Mã "${appliedCoupon}" không hợp lệ cho gói ${targetCode}. Hãy xóa hoặc đổi mã khác.`,
+      )
+      return
+    }
 
-  const handleStartOrder = async (planOverride?: "PRO" | "PREMIUM") => {
-    const target = planOverride ?? selectedPlan
-    setSelectedPlan(target)
-    setCreatingOrder(true)
+    setUnappliedCouponWarning(null)
+    setCreatingPlan(targetCode)
     setOrderError(null)
+    setManualCheckError(null)
     setPaidSuccessBanner(null)
-    const validCouponToSubmit = appliedCoupon && quote?.couponValid ? appliedCoupon : null
     try {
-      const created = await billingApi.createOrder({
-        planCode: target,
+      const order = await billingApi.createOrder({
+        planCode: targetCode,
         cycleMonths,
-        couponCode: validCouponToSubmit,
+        couponCode: appliedCoupon && targetQuote?.couponValid ? appliedCoupon : null,
       })
-      onOrderCreated?.(created)
-      if (created.status === "PAID") {
-        setPaidSuccessBanner(
-          `Đã kích hoạt ngay gói ${created.planCode} (${created.cycleMonths} tháng). Hạn mức tuần đã làm mới về 0%!`,
-        )
-        if (created.tokenMeter) {
-          onActivated?.(created.tokenMeter)
+      if (order.status === "PAID" || order.finalAmountVnd === 0) {
+        if (order.tokenMeter) {
+          publishTokenMeterUpdate(order.tokenMeter)
+          onActivatedRef.current?.(order.tokenMeter)
         }
-        return
+        setPaidSuccessBanner(
+          `Đã kích hoạt thành công gói ${targetCode}. Toàn bộ hạn mức tuần mới của bạn đã sẵn sàng.`,
+        )
+        setActiveOrder(null)
+      } else {
+        setActiveOrder(order)
       }
-      setActiveOrder(created)
-      watchOrderViaSocket(created.orderCode)
-    } catch (err) {
+    } catch (err: unknown) {
       const msg =
-        err && typeof err === "object" && "message" in err
-          ? String((err as { message: unknown }).message)
-          : "Không thể tạo mã thanh toán VietQR."
+        (err as { message?: string })?.message || "Không thể khởi tạo mã VietQR lúc này."
       setOrderError(msg)
     } finally {
-      setCreatingOrder(false)
+      setCreatingPlan(null)
     }
   }
 
-  const checkLiveOrderStatus = useCallback(
-    async (orderCode: string, activePull = false) => {
-      if (activePull) setCheckingPull(true)
-      try {
-        const res = await billingApi.getOrderStatus(orderCode, activePull)
-        setActiveOrder(res.order)
-        if (
-          res.order.status === "PAID" ||
-          res.order.status === "PAID_LATE_REVIVED" ||
-          res.order.status === "OVERPAID_FLAGGED"
-        ) {
-          setPaidSuccessBanner(
-            `Thanh toán thành công đơn ${res.order.orderCode} · Gói ${res.order.planCode} đã sẵn sàng!`,
-          )
-          onActivated?.(res.tokenMeter)
-        }
-      } catch {
-        // Silent background poll tolerance
-      } finally {
-        if (activePull) setCheckingPull(false)
+  const activeOrderCode = activeOrder?.orderCode ?? null
+  const activeOrderStatus = activeOrder?.status ?? null
+  const activeOrderExpiresAt = activeOrder?.expiresAtIso ?? null
+
+  const checkLiveOrderStatus = useCallback(async (orderCode: string, activePull: boolean) => {
+    try {
+      if (activePull) {
+        setCheckingNow(true)
+        setManualCheckError(null)
       }
-    },
-    [onActivated],
-  )
+      const res = await billingApi.getOrderStatus(orderCode, activePull)
+      setActiveOrder(res.order)
+      if (res.tokenMeter) {
+        publishTokenMeterUpdate(res.tokenMeter)
+      }
+      if (
+        res.order.status === "PAID" ||
+        res.order.status === "PAID_LATE_REVIVED" ||
+        res.order.status === "OVERPAID_FLAGGED"
+      ) {
+        setPaidSuccessBanner(
+          res.order.surplusVnd > 0
+            ? `Thanh toán thành công gói ${res.order.planCode}! Có khoản chuyển thừa ${formatVnd(res.order.surplusVnd)} — xem mục xử lý trên trang Gói cước.`
+            : `Thanh toán thành công! Gói ${res.order.planCode} đã được kích hoạt tức thì.`,
+        )
+        setActiveOrder(null)
+        onActivatedRef.current?.(res.tokenMeter)
+      } else if (activePull && res.order.status === "PENDING") {
+        setManualCheckError(
+          "Chưa ghi nhận giao dịch về tài khoản ngân hàng. Nếu bạn vừa chuyển xong, vui lòng đợi 5–10 giây rồi bấm kiểm tra lại.",
+        )
+      }
+    } catch (err: unknown) {
+      if (activePull) {
+        setManualCheckError(
+          (err as { message?: string })?.message ||
+            "Không thể kiểm tra trạng thái lúc này do lỗi kết nối. Vui lòng thử lại sau vài giây.",
+        )
+      }
+    } finally {
+      if (activePull) setCheckingNow(false)
+    }
+  }, [])
 
-  // 3-Channel Resilient Unlock: (1) Socket.IO events + (2) 0ms Visibility/Focus Wakeup + (3) Adaptive Poll
+  // Resilient 3-channel unlock (keyed on stable orderCode/status/expiresAt)
   useEffect(() => {
-    if (!activeOrder) return
-    const isTerminalPaid =
-      activeOrder.status === "PAID" ||
-      activeOrder.status === "PAID_LATE_REVIVED" ||
-      activeOrder.status === "OVERPAID_FLAGGED"
-    if (isTerminalPaid) return
+    if (
+      !activeOrderCode ||
+      (activeOrderStatus !== "PENDING" && activeOrderStatus !== "UNDERPAID")
+    ) {
+      return
+    }
 
-    const orderCode = activeOrder.orderCode
-    watchOrderViaSocket(orderCode)
+    watchOrderViaSocket(activeOrderCode)
 
     const onSocketActivated = (e: Event) => {
-      const detail = (e as CustomEvent<{ order?: BillingOrderItem; tokenMeter?: TokenMeterSnapshot }>).detail
-      if (detail?.order && detail.order.orderCode === orderCode) {
-        setActiveOrder(detail.order)
+      const detail = (
+        e as CustomEvent<{ order?: BillingOrderItem; tokenMeter?: TokenMeterSnapshot }>
+      ).detail
+      if (detail?.order?.orderCode === activeOrderCode) {
+        if (detail.tokenMeter) {
+          publishTokenMeterUpdate(detail.tokenMeter)
+          onActivatedRef.current?.(detail.tokenMeter)
+        }
         setPaidSuccessBanner(
-          `Thanh toán thành công đơn ${detail.order.orderCode} · Gói ${detail.order.planCode} đã mở khóa!`,
+          `Thanh toán thành công! Gói ${detail.order.planCode} đã được kích hoạt tự động.`,
         )
-        if (detail.tokenMeter) onActivated?.(detail.tokenMeter)
+        setActiveOrder(null)
       }
     }
 
     const onSocketUpdated = (e: Event) => {
       const detail = (e as CustomEvent<{ order?: BillingOrderItem }>).detail
-      if (detail?.order && detail.order.orderCode === orderCode) {
+      if (detail?.order?.orderCode === activeOrderCode) {
         setActiveOrder(detail.order)
       }
     }
 
+    let lastWakePull = 0
     const onWakeUp = () => {
       if (document.visibilityState === "visible") {
-        void checkLiveOrderStatus(orderCode, true)
+        const now = Date.now()
+        if (now - lastWakePull < 1500) return
+        lastWakePull = now
+        void checkLiveOrderStatus(activeOrderCode, true)
       }
     }
 
@@ -274,265 +326,332 @@ export function PricingAndCheckoutPanel({
     document.addEventListener("visibilitychange", onWakeUp)
     window.addEventListener("focus", onWakeUp)
 
-    const createdMs = new Date(activeOrder.createdAtIso).getTime()
-    const pollTimer = window.setInterval(() => {
-      const elapsedSec = (Date.now() - createdMs) / 1000
-      if (elapsedSec <= 95 || Math.floor(elapsedSec) % 6 < 3) {
-        void checkLiveOrderStatus(orderCode, false)
-      }
-    }, 3000)
+    const startedAt = Date.now()
+    let pollTimer: ReturnType<typeof setTimeout> | null = null
+    let disposed = false
+    const schedulePoll = () => {
+      if (disposed) return
+      const elapsed = Date.now() - startedAt
+      const delay = elapsed < 60_000 ? 3_500 : elapsed < 180_000 ? 6_000 : 12_000
+      pollTimer = setTimeout(async () => {
+        if (disposed) return
+        await checkLiveOrderStatus(activeOrderCode, false)
+        schedulePoll()
+      }, delay)
+    }
+    schedulePoll()
 
-    const countdownTimer = window.setInterval(() => {
-      const left = Math.max(
-        0,
-        Math.ceil((new Date(activeOrder.expiresAtIso).getTime() - Date.now()) / 1000),
-      )
-      setRemainingOrderSec(left)
-    }, 1000)
+    const expiresMs = activeOrderExpiresAt
+      ? new Date(activeOrderExpiresAt).getTime()
+      : Date.now() + 900_000
+    const tickCountdown = () => {
+      setSecondsLeft(Math.max(0, Math.floor((expiresMs - Date.now()) / 1000)))
+    }
+    tickCountdown()
+    const countdownTimer = setInterval(tickCountdown, 1000)
 
     return () => {
+      disposed = true
+      if (pollTimer) clearTimeout(pollTimer)
+      clearInterval(countdownTimer)
       window.removeEventListener("aiinvest:billing-order-activated", onSocketActivated)
       window.removeEventListener("aiinvest:billing-order-updated", onSocketUpdated)
       document.removeEventListener("visibilitychange", onWakeUp)
       window.removeEventListener("focus", onWakeUp)
-      window.clearInterval(pollTimer)
-      window.clearInterval(countdownTimer)
     }
-  }, [activeOrder, checkLiveOrderStatus, onActivated])
+  }, [activeOrderCode, activeOrderStatus, activeOrderExpiresAt, checkLiveOrderStatus])
 
-  const copyText = async (label: string, val: string) => {
+  const copyText = async (field: string, value: string) => {
     try {
-      await navigator.clipboard.writeText(val)
-      setCopiedField(label)
-      window.setTimeout(() => setCopiedField((prev) => (prev === label ? null : prev)), 1800)
+      await navigator.clipboard.writeText(value)
+      setCopiedField(field)
+      setTimeout(() => setCopiedField((prev) => (prev === field ? null : prev)), 1800)
     } catch {
-      // Ignore clipboard permission errors
+      // Clipboard unavailable
     }
   }
 
-  const currentPlanCode = (catalog.tokenMeter?.planCode ?? "FREE").toUpperCase()
-  const proPlan = catalog.plans.find((p) => p.code === "PRO") ?? null
-  const premiumPlan = catalog.plans.find((p) => p.code === "PREMIUM") ?? null
-  const sceneKey = catalog.atmosphere?.sceneKey ?? "CERULEAN_NOON_SKY"
-  const glass = getAtmosphereVisuals(sceneKey)
-  const activeCampaignLabel =
-    (selectedPlan === "PREMIUM" ? premiumPlan?.campaignLabel : proPlan?.campaignLabel) ??
-    proPlan?.campaignLabel ??
-    null
-  const weatherPillLabel =
-    catalog.atmosphere?.temperatureC != null
-      ? `${catalog.atmosphere.regionLabel} · ${Math.round(catalog.atmosphere.temperatureC)}°C`
-      : glass.badgeText
+  const freePlan = useMemo(
+    () => catalog.plans.find((p) => p.code.toUpperCase() === "FREE"),
+    [catalog.plans],
+  )
+  const proPlan = useMemo(
+    () => catalog.plans.find((p) => p.code.toUpperCase() === "PRO"),
+    [catalog.plans],
+  )
+  const premiumPlan = useMemo(
+    () => catalog.plans.find((p) => p.code.toUpperCase() === "PREMIUM"),
+    [catalog.plans],
+  )
 
-  const renderPlanCard = (plan: BillingCatalogPlan) => {
-    const code = plan.code.toUpperCase()
+  const freeWeekly = freePlan?.weeklyTokenQuota ?? 187_500
+  const proWeekly = proPlan?.weeklyTokenQuota ?? 2_200_000
+  const premiumWeekly = premiumPlan?.weeklyTokenQuota ?? 7_000_000
+
+  const freeMonthlyLabel = formatMonthlyTokensVi(freeWeekly)
+  const proMonthlyLabel = formatMonthlyTokensVi(proWeekly)
+  const premiumMonthlyLabel = formatMonthlyTokensVi(premiumWeekly)
+  const proVsFreeMult = formatMultiplierVi(proWeekly, freeWeekly)
+  const premVsFreeMult = formatMultiplierVi(premiumWeekly, freeWeekly)
+  const premVsProMult = formatMultiplierVi(premiumWeekly, proWeekly)
+
+  const renderPlanColumn = (plan: BillingCatalogPlan) => {
+    const code = plan.code.toUpperCase() as "FREE" | "PRO" | "PREMIUM"
     const isFree = code === "FREE"
+    const isPro = code === "PRO"
+    const isPremium = code === "PREMIUM"
     const isCurrent = currentPlanCode === code
-    const isSelected = !isFree && selectedPlan === code
+    const isRecommended = !isFree && recommendedTarget === code
+    const cycleDiscPct = isFree
+      ? 0
+      : (plan.cycleDiscounts[String(cycleMonths) as "1" | "3" | "12"] ?? 0)
+    const displayMonthly = isFree
+      ? 0
+      : Math.round(plan.effectiveMonthlyVnd * (1 - cycleDiscPct / 100))
 
-    const cycleDiscountPct =
-      cycleMonths === 3
-        ? plan.cycleDiscounts["3"]
-        : cycleMonths === 12
-          ? plan.cycleDiscounts["12"]
-          : plan.cycleDiscounts["1"]
+    const cardQuote = isFree ? null : quotes[code]
+    const totalSavedVnd = cardQuote
+      ? cardQuote.prorationCreditVnd +
+        cardQuote.campaignDiscountVnd +
+        cardQuote.cycleDiscountVnd +
+        (cardQuote.couponValid ? cardQuote.couponDiscountVnd : 0)
+      : 0
 
-    const baseMonthly = plan.effectiveMonthlyVnd
-    const discountedMonthly = Math.floor((baseMonthly * (100 - cycleDiscountPct)) / 100)
-    const showStrikeMonthly =
-      !isFree && (plan.campaignActive || cycleDiscountPct > 0) && plan.listPriceVnd > discountedMonthly
+    // Quiet single typographic eyebrow (NO boxed badges, NO decorative dots)
+    const eyebrowText = isCurrent
+      ? "Gói hiện tại"
+      : isPro
+        ? plan.badgeLabel || "Phổ biến nhất"
+        : isPremium
+          ? "Chuyên sâu"
+          : null
 
-    // If this card is currently selected and has a valid coupon quote, reflect final net amount
-    const selectedFinalVnd = isSelected && quote ? quote.finalAmountVnd : discountedMonthly * cycleMonths
+    // Concise 1-line proration/savings note right above CTA (ZERO nested boxes!)
+    const checkoutNote = isFree
+      ? "Miễn phí mãi mãi, không cần thẻ"
+      : quoteLoading && !cardQuote
+        ? "Đang tính thực thanh toán…"
+        : cardQuote && cardQuote.prorationCreditVnd > 0
+          ? `Đã trừ ${formatVnd(cardQuote.prorationCreditVnd)} giá trị gói hiện tại`
+          : cardQuote && cardQuote.couponValid && cardQuote.couponDiscountVnd > 0
+            ? `Đã áp mã ${appliedCoupon} (−${formatVnd(cardQuote.couponDiscountVnd)})`
+            : cardQuote && cycleMonths > 1 && totalSavedVnd > 0
+              ? `Tổng ${cycleMonths} tháng: ${formatVnd(cardQuote.finalAmountVnd)} (tiết kiệm ${formatVnd(totalSavedVnd)})`
+              : "Thanh toán VietQR một lần"
+
+    // Crisp 1-click action label
+    const ctaLabel = isFree
+      ? isCurrent
+        ? "Đang sử dụng"
+        : "Gói cơ bản"
+      : isCurrent
+        ? cardQuote && cycleMonths > 1
+          ? `Gia hạn ${plan.displayName} · ${formatVnd(cardQuote.finalAmountVnd)}`
+          : `Gia hạn ${plan.displayName}`
+        : cardQuote && (cardQuote.prorationCreditVnd > 0 || cardQuote.couponDiscountVnd > 0 || cycleMonths > 1)
+          ? `Nâng cấp ${plan.displayName} · ${formatVnd(cardQuote.finalAmountVnd)}`
+          : `Nâng cấp ${plan.displayName}`
+
+    // Asymmetric feature lists with ZERO repetition of the quota line above
+    const features: string[] = isFree
+      ? [
+          "Hạn mức trải nghiệm cơ bản, cấp dần từng tuần",
+          "Tra cứu tổng quan doanh nghiệp & định giá nhanh",
+          "Phù hợp làm quen 1–2 mã cổ phiếu theo dõi",
+        ]
+      : isPro
+        ? [
+            "Soi sâu BCTC 4 quý, chuỗi giá trị & lợi thế cạnh tranh (MOAT)",
+            "Phân tích liền mạch cả danh mục không đứt mạch giữa phiên",
+            "Mở khóa toàn bộ hạn mức tuần mới tức thì ngay khi kích hoạt",
+            "Lưu trữ và đối chiếu lịch sử luận điểm nghiên cứu dài hạn",
+            "Huy hiệu Pro định danh trên Hồ sơ & Cộng đồng",
+          ]
+        : [
+            "Suy luận đa tầng toàn danh mục & so sánh định giá liên ngành",
+            "Đọc trọn vẹn hồ sơ vĩ mô, BCTC & kịch bản định giá nhiều quý",
+            `Dư địa phân tích gấp ${premVsProMult} Pro cho cường độ làm việc mỗi ngày`,
+            "Mở khóa toàn bộ hạn mức tuần mới tức thì ngay khi nâng cấp",
+            "Ưu tiên xử lý ổn định suốt khung giờ cao điểm phiên HOSE",
+            "Huy hiệu Premium vàng đồng độc quyền trên Hồ sơ & Cộng đồng",
+          ]
 
     return (
-      <div
-        key={code}
-        onClick={() => {
-          if (!isFree) setSelectedPlan(code as "PRO" | "PREMIUM")
-        }}
-        style={{
-          background: isSelected ? glass.cardSelectedBg : glass.cardBg,
-          borderColor: isSelected ? glass.cardSelectedBorder : glass.cardBorder,
-          boxShadow: isSelected
-            ? glass.cardSelectedGlow
-            : "inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 10px 28px -12px rgba(0, 0, 0, 0.45)",
-          backdropFilter: "blur(20px) saturate(150%)",
-          WebkitBackdropFilter: "blur(20px) saturate(150%)",
-        }}
-        className={`group relative overflow-hidden flex flex-col justify-between rounded-[18px] border p-5 transition-all duration-200 ${
-          isFree ? "" : "cursor-pointer hover:-translate-y-0.5"
+      <article
+        key={plan.code}
+        className={`flex flex-col rounded-[14px] border p-6 sm:p-7 transition-colors ${
+          isPremium
+            ? "border-line-strong border-t-2 border-t-gold bg-surface"
+            : isRecommended
+              ? "border-line-strong border-t-2 border-t-teal bg-surface"
+              : isFree
+                ? "border-line bg-surface/65"
+                : "border-line bg-surface"
         }`}
       >
-        {isSelected && (
-          <span
-            aria-hidden="true"
-            className="liquid-glass-sheen pointer-events-none absolute inset-y-0 left-0 w-24 bg-white/14 blur-[4px]"
-          />
-        )}
-        <div className="relative z-10">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <h3 className="text-[17px] font-semibold text-white tracking-tight">{plan.displayName}</h3>
-              {code !== "FREE" && <PlanIdentityBadge planCode={code} size="xs" />}
-            </div>
-            {plan.campaignLabel ? (
-              <span
-                style={{ background: glass.pillBg, color: glass.pillText }}
-                className="rounded-full border border-white/20 px-2.5 py-0.5 text-[11px] font-medium backdrop-blur-sm"
-              >
-                {plan.campaignLabel}
-              </span>
-            ) : plan.badgeLabel ? (
-              <span className="rounded-full border border-white/22 bg-white/12 px-2.5 py-0.5 text-[11px] font-medium text-white/95 backdrop-blur-sm">
-                {plan.badgeLabel}
-              </span>
-            ) : null}
-          </div>
+        {/* Row 1: Tier Name + Quiet Typographic Eyebrow */}
+        <div className="flex items-baseline justify-between gap-2">
+          <h3 className="text-[18px] font-semibold tracking-[-0.02em] text-ink">
+            {plan.displayName}
+          </h3>
+          {eyebrowText && (
+            <span
+              className={`text-[11px] font-semibold tracking-[0.04em] uppercase ${
+                isCurrent
+                  ? "text-muted"
+                  : isPremium
+                    ? "text-gold"
+                    : "text-teal"
+              }`}
+            >
+              {eyebrowText}
+            </span>
+          )}
+        </div>
 
-          <p className="mt-1.5 text-[12.5px] text-white/78 leading-relaxed min-h-[38px]">
-            {plan.tagline}
-          </p>
+        {/* Row 2: Concise Positioning */}
+        <p className="mt-2 min-h-[38px] text-[13px] leading-[1.5] text-secondary">
+          {isFree
+            ? "Trải nghiệm giới hạn cho nhà đầu tư mới tìm hiểu nền tảng."
+            : isPro
+              ? "Tối ưu cho nhà đầu tư chủ động theo sát doanh nghiệp mỗi ngày."
+              : "Năng lực nghiên cứu cường độ cao cho chuyên viên & nhà đầu tư chuyên sâu."}
+        </p>
 
-          <div className="mt-3.5 pt-3.5 border-t border-white/15">
-            {isFree ? (
-              <div className="flex items-baseline gap-1.5">
-                <span className="text-[26px] font-semibold font-mono text-white tnum">0đ</span>
-                <span className="text-[12px] text-white/65">/ vĩnh viễn</span>
-              </div>
-            ) : (
-              <div>
-                <div className="flex flex-wrap items-baseline gap-2">
-                  <span className="text-[26px] font-semibold font-mono text-white tnum">
-                    {formatVnd(
-                      isSelected && quote && appliedCoupon && quote.couponValid
-                        ? Math.round(selectedFinalVnd / cycleMonths)
-                        : discountedMonthly,
-                    )}
+        {/* Row 3: Price Anchor Line (original price crossed out + launch promo) & Clean Sans Price */}
+        <div className="mt-5">
+          <div className="min-h-[18px] flex items-center gap-2 text-[12px] leading-none tnum">
+            {!isFree &&
+            (plan.campaignActive || cycleDiscPct > 0) &&
+            plan.listPriceVnd > displayMonthly ? (
+              <>
+                <span className="text-muted line-through">
+                  {formatVnd(plan.listPriceVnd)}
+                </span>
+                {plan.campaignActive && plan.campaignLabel ? (
+                  <span className="font-semibold text-gain">
+                    {plan.campaignLabel}
                   </span>
-                  <span className="text-[12px] text-white/72">/ tháng</span>
-                  {showStrikeMonthly && (
-                    <span className="text-[12.5px] font-mono text-white/50 line-through tnum">
-                      {formatVnd(plan.listPriceVnd)}
-                    </span>
-                  )}
-                </div>
-                {cycleMonths > 1 && (
-                  <div className="mt-0.5 text-[11.5px] text-white/75 tnum">
-                    Thanh toán {cycleMonths} tháng: <strong className="text-white">{formatVnd(selectedFinalVnd)}</strong>
-                    {cycleDiscountPct > 0 && (
-                      <span className="ml-1.5 text-emerald-300 font-medium">(-{cycleDiscountPct}%)</span>
-                    )}
-                  </div>
-                )}
-              </div>
+                ) : cycleDiscPct > 0 ? (
+                  <span className="font-semibold text-gain">
+                    Tiết kiệm {cycleDiscPct}%
+                  </span>
+                ) : null}
+              </>
+            ) : (
+              <span className="text-muted">
+                {isFree ? "Không cần thẻ thanh toán" : "Giá niêm yết tiêu chuẩn"}
+              </span>
             )}
           </div>
 
-          <ul className="mt-4 space-y-2.5 text-[12.5px] text-white/88">
-            <li className="flex items-start gap-2">
-              <Check className="h-4 w-4 text-emerald-300 shrink-0 mt-0.5" aria-hidden="true" />
-              <span>
-                Hạn mức <strong className="font-mono text-white tnum">{formatCompactTokensVi(plan.weeklyTokenQuota)}</strong>{" "}
-                tokens quy đổi / tuần
-              </span>
-            </li>
-            <li className="flex items-start gap-2">
-              <Check className="h-4 w-4 text-emerald-300 shrink-0 mt-0.5" aria-hidden="true" />
-              <span>Mở 100% chế độ phân tích doanh nghiệp, MOAT & suy luận sâu</span>
-            </li>
-            <li className="flex items-start gap-2">
-              <Check className="h-4 w-4 text-emerald-300 shrink-0 mt-0.5" aria-hidden="true" />
-              <span>
-                {isFree
-                  ? "Tự động làm mới 0% mỗi Thứ Hai 00:00"
-                  : `Huy hiệu ${plan.displayName} trên Hồ sơ & Cộng đồng + Reset 0% ngay khi nâng cấp`}
-              </span>
-            </li>
-          </ul>
+          <div className="mt-1.5 flex items-baseline gap-1.5 flex-wrap">
+            <span className="text-[32px] font-semibold tracking-[-0.035em] leading-none text-ink tnum">
+              {isFree ? "0 ₫" : formatVnd(displayMonthly)}
+            </span>
+            <span className="text-[13px] text-muted">
+              {isFree ? "/ vĩnh viễn" : "/ tháng"}
+            </span>
+          </div>
         </div>
 
-        <div className="relative z-10 mt-5 pt-2">
-          {isFree ? (
-            <div className="h-9.5 rounded-[10px] border border-white/16 bg-white/8 grid place-items-center text-[12.5px] font-medium text-white/75 backdrop-blur-sm">
-              {isCurrent ? "Gói mặc định hiện tại" : "Gói cơ bản"}
-            </div>
-          ) : (
-            <button
-              type="button"
-              disabled={creatingOrder}
-              onClick={(e) => {
-                e.stopPropagation()
-                void handleStartOrder(code as "PRO" | "PREMIUM")
-              }}
-              className={`w-full h-10 rounded-[11px] text-[13px] font-semibold transition-all cursor-pointer disabled:opacity-50 ${
-                isSelected
-                  ? "bg-white text-slate-950 shadow-[0_8px_22px_rgba(0,0,0,0.28)] hover:bg-white/92"
-                  : "border border-white/28 bg-white/14 text-white backdrop-blur-md hover:bg-white/24"
-              }`}
-            >
-              {creatingOrder && isSelected ? (
-                <span className="inline-flex items-center gap-1.5">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                  <span>Đang tạo mã VietQR…</span>
-                </span>
-              ) : isCurrent ? (
-                `Gia hạn thêm ${plan.displayName}`
-              ) : (
-                `Chọn gói ${plan.displayName}`
-              )}
-            </button>
-          )}
+        {/* Row 4: Fixed 2-line Quota & Multiplier Stack (locks all 3 CTA buttons onto exact horizontal baseline) */}
+        <div className="mt-3 space-y-0.5 text-[13px] leading-[1.4] tnum">
+          <div className="font-semibold text-ink">
+            ~{isFree ? freeMonthlyLabel : isPro ? proMonthlyLabel : premiumMonthlyLabel} tokens / tháng
+          </div>
+          <div
+            className={`text-[12px] font-medium ${
+              isPremium ? "text-gold" : isPro ? "text-teal" : "text-muted"
+            }`}
+          >
+            {isFree
+              ? "Giới hạn trải nghiệm cơ bản"
+              : isPro
+                ? `Gấp ${proVsFreeMult} gói Free`
+                : `Gấp ${premVsFreeMult} Free · ${premVsProMult} Pro`}
+          </div>
         </div>
-      </div>
+
+        {/* Row 5: Quiet Single-Line Checkout / Proration Caption (zero nested box!) */}
+        <p
+          className={`mt-4 min-h-[18px] truncate text-[12px] leading-snug tnum ${
+            cardQuote && (cardQuote.prorationCreditVnd > 0 || cardQuote.couponDiscountVnd > 0)
+              ? "font-medium text-gain"
+              : "text-muted"
+          }`}
+          title={checkoutNote}
+        >
+          {checkoutNote}
+        </p>
+
+        {/* Row 6: Primary CTA ABOVE the feature list (Claude × Linear × Stripe baseline alignment) */}
+        <div className="mt-3">
+          <button
+            type="button"
+            disabled={isFree || creatingPlan !== null}
+            onClick={() => {
+              if (!isFree) void handleStartOrder(code)
+            }}
+            className={`min-h-[44px] w-full rounded-[9px] px-4 py-2.5 text-[13px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-mineral tnum ${
+              isFree
+                ? "cursor-default border border-line bg-paper/60 text-muted"
+                : isRecommended
+                  ? "btn-primary-tone cursor-pointer"
+                  : "cursor-pointer border border-line-strong bg-paper text-ink hover:bg-soft"
+            }`}
+          >
+            {creatingPlan === code ? (
+              <span className="inline-flex items-center justify-center gap-2">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Đang tạo mã VietQR…
+              </span>
+            ) : (
+              ctaLabel
+            )}
+          </button>
+        </div>
+
+        {/* Hairline Divider + Asymmetric Feature List */}
+        <div className="my-6 border-t border-line" />
+
+        <ul className="space-y-3 text-[13px] leading-[1.5] text-ink-2">
+          {features.map((text, idx) => (
+            <li key={idx} className="flex items-start gap-2.5">
+              <Check
+                className={`mt-1 h-3.5 w-3.5 shrink-0 ${
+                  isPremium ? "text-gold" : isPro ? "text-teal" : "text-muted"
+                }`}
+              />
+              <span>{text}</span>
+            </li>
+          ))}
+        </ul>
+      </article>
     )
   }
 
-  const innerContent = (
-    <div className="space-y-4">
-      {!hideHeroBanner && (
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-1">
-          <div className="space-y-1 max-w-[600px]">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2
-                style={{ color: glass.titleColor }}
-                className="text-[17px] sm:text-[18.5px] font-semibold tracking-tight leading-snug"
-              >
-                {catalog.atmosphere?.headlineVi ?? "Nâng cấp trải nghiệm phân tích AIInvest"}
-              </h2>
-              <span
-                style={{ background: glass.pillBg, color: glass.pillText }}
-                className="rounded-full border border-white/22 px-2.5 py-0.5 text-[11px] font-medium tnum backdrop-blur-sm"
-              >
-                {activeCampaignLabel || weatherPillLabel}
-              </span>
-              {activeCampaignLabel && (
-                <span className="rounded-full border border-white/16 bg-black/22 px-2.5 py-0.5 text-[11px] font-medium text-white/85 tnum backdrop-blur-sm">
-                  {weatherPillLabel}
-                </span>
-              )}
-            </div>
-            <p style={{ color: glass.subColor }} className="text-[13px] leading-relaxed">
-              {catalog.atmosphere?.sublineVi ??
-                "Mở khóa hạn mức Token tuần gấp 8.8 đến 28 lần · Thanh toán VietQR kích hoạt tự động trong 3 giây."}
-            </p>
-          </div>
-        </div>
-      )}
-
+  return (
+    <div className="space-y-5">
       {reasonBanner && (
-        <div className="rounded-[12px] border border-amber-300/45 bg-amber-950/55 backdrop-blur-md px-3.5 py-2.5 text-[12.5px] text-amber-50 flex items-center justify-between gap-3">
-          <span>{reasonBanner}</span>
-          <span className="text-[11.5px] text-amber-200/90 shrink-0">Câu hỏi của bạn vẫn đang được giữ nguyên</span>
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-warning/35 bg-surface px-4 py-3 text-[12.5px] text-ink"
+        >
+          <span className="font-medium">{reasonBanner}</span>
+          <span className="text-[12px] text-secondary">
+            Câu hỏi bạn đang soạn vẫn được giữ nguyên.
+          </span>
         </div>
       )}
 
       {paidSuccessBanner && (
         <div
           role="status"
-          className="rounded-[12px] border border-emerald-300/45 bg-emerald-950/60 backdrop-blur-md px-4 py-3 text-[13px] text-emerald-50 flex items-center gap-2.5"
+          aria-live="polite"
+          className="flex items-start gap-2.5 rounded-[10px] border border-gain/35 bg-surface px-4 py-3 text-[13px] text-ink"
         >
-          <CheckCircle2 className="h-5 w-5 text-emerald-300 shrink-0" aria-hidden="true" />
+          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-gain" />
           <span className="font-medium">{paidSuccessBanner}</span>
         </div>
       )}
@@ -540,337 +659,415 @@ export function PricingAndCheckoutPanel({
       {orderError && (
         <div
           role="alert"
-          className="rounded-[12px] border border-rose-300/45 bg-rose-950/60 backdrop-blur-md px-3.5 py-2.5 text-[12.5px] text-rose-100"
+          className="flex items-start gap-2 rounded-[10px] border border-loss/35 bg-surface px-4 py-3 text-[12.5px] text-loss"
         >
-          {orderError}
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{orderError}</span>
         </div>
       )}
 
-      {/* Active VietQR Scan View — Price & QR first, frosted optical glass over weather sky */}
-      {activeOrder &&
-      activeOrder.status !== "PAID" &&
-      activeOrder.status !== "PAID_LATE_REVIVED" &&
-      activeOrder.status !== "OVERPAID_FLAGGED" ? (() => {
-        const payableNowVnd =
-          activeOrder.status === "UNDERPAID"
-            ? activeOrder.remainingDeltaVnd
-            : activeOrder.finalAmountVnd
-        return (
-          <div
-            style={{
-              background: "rgba(9, 17, 32, 0.56)",
-              borderColor: "rgba(255, 255, 255, 0.24)",
-              boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.34), 0 18px 44px -14px rgba(0, 0, 0, 0.5)",
-              backdropFilter: "blur(22px) saturate(150%)",
-              WebkitBackdropFilter: "blur(22px) saturate(150%)",
-            }}
-            className="rounded-[18px] border p-5 space-y-5 text-white"
-          >
-            {/* Step 1: Price & Plan Hero Header */}
-            <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-white/15">
-              <div className="space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <PlanIdentityBadge planCode={activeOrder.planCode} size="xs" />
-                  <span className="text-[12.5px] font-medium text-white/80">
-                    {activeOrder.status === "UNDERPAID"
-                      ? "Thanh toán bù phần còn thiếu"
-                      : `Gói ${activeOrder.planCode} · ${activeOrder.cycleMonths} tháng`}
-                  </span>
-                </div>
-                <div className="flex flex-wrap items-baseline gap-2.5 pt-0.5">
-                  <span className="text-[28px] font-mono font-bold tracking-tight text-emerald-300 tnum leading-none">
-                    {formatVnd(payableNowVnd)}
-                  </span>
-                  <span className="text-[12.5px] text-white/75">
-                    Quét VietQR bằng ứng dụng Ngân hàng bất kỳ
-                  </span>
-                </div>
+      {/* ══════════════════════════════════════════════════════════════════
+          STATE A — INSTITUTIONAL VIETQR BANKING VOUCHER
+         ══════════════════════════════════════════════════════════════════ */}
+      {activeOrder ? (
+        <div className="rounded-[14px] border border-line-strong bg-surface p-5 sm:p-6 text-ink">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line pb-4">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2 text-[12px] text-secondary">
+                <span className="font-semibold text-ink">
+                  Gói {activeOrder.planCode} · {activeOrder.cycleMonths} tháng
+                </span>
+                <span className="text-line-strong">·</span>
+                <span className="inline-flex items-center gap-1 text-muted">
+                  <ShieldCheck className="h-3.5 w-3.5 text-gain" />
+                  Thanh toán một lần · Không gia hạn tự động
+                </span>
               </div>
+              <div className="flex flex-wrap items-baseline gap-2.5">
+                <span className="text-[28px] font-semibold tracking-[-0.03em] text-ink tnum">
+                  {formatVnd(
+                    activeOrder.isDeltaQr
+                      ? activeOrder.remainingDeltaVnd
+                      : activeOrder.finalAmountVnd,
+                  )}
+                </span>
+                <span className="text-[12.5px] text-secondary">
+                  Quét VietQR bằng ứng dụng Ngân hàng bất kỳ
+                </span>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setActiveOrder(null)
+                setManualCheckError(null)
+              }}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[8px] border border-line bg-paper px-3 py-1.5 text-[12px] font-medium text-ink-2 transition-colors hover:border-line-strong hover:text-ink"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>Đổi gói / Mã giảm giá</span>
+            </button>
+          </div>
+
+          {activeOrder.status === "UNDERPAID" && (
+            <div
+              role="alert"
+              className="mt-4 flex items-start gap-2.5 rounded-[10px] border border-warning/40 bg-warning/10 px-4 py-3 text-[12.5px] text-ink"
+            >
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+              <div>
+                <p className="font-semibold tnum">
+                  Đã nhận {formatVnd(activeOrder.paidAmountVnd)} — còn thiếu{" "}
+                  {formatVnd(activeOrder.remainingDeltaVnd)}
+                </p>
+                <p className="mt-0.5 text-secondary">
+                  Mã VietQR bên dưới đã tự động điền đúng số tiền còn thiếu với cùng nội dung chuyển khoản.
+                </p>
+              </div>
+            </div>
+          )}
+
+          <div className="mt-5 grid grid-cols-1 gap-6 md:grid-cols-[240px_1fr]">
+            <div className="flex flex-col items-center gap-3">
+              <div ref={qrContainerRef} className="rounded-[12px] bg-white p-2 border border-line">
+                <VietQrSvg
+                  payload={activeOrder.emvcoQrPayload}
+                  size={208}
+                  ariaLabel={`Mã VietQR thanh toán đơn ${activeOrder.orderCode}`}
+                />
+              </div>
+
               <button
                 type="button"
-                onClick={() => setActiveOrder(null)}
-                className="rounded-[9px] border border-white/24 bg-white/10 px-3 h-8 text-[12px] font-medium text-white/90 hover:bg-white/20 cursor-pointer shrink-0 whitespace-nowrap backdrop-blur-sm"
+                onClick={() => {
+                  const svg = qrContainerRef.current?.querySelector("svg") ?? null
+                  void downloadQrAsPng(svg, `AIInvest-VietQR-${activeOrder.orderCode}.png`)
+                }}
+                className="btn-primary-tone sm:hidden inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-[9px] px-4 text-[13px] font-semibold"
               >
-                Đổi gói / Mã giảm giá
+                <Download className="h-4 w-4" />
+                <span>Lưu ảnh QR để mở app Ngân hàng</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const svg = qrContainerRef.current?.querySelector("svg") ?? null
+                  void downloadQrAsPng(svg, `AIInvest-VietQR-${activeOrder.orderCode}.png`)
+                }}
+                className="hidden sm:inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-[8px] border border-line bg-paper px-3 text-[12px] font-medium text-ink-2 transition-colors hover:border-line-strong hover:text-ink"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Lưu ảnh QR về máy</span>
               </button>
             </div>
 
-            {activeOrder.status === "UNDERPAID" && (
-              <div className="rounded-[11px] border border-amber-300/45 bg-amber-950/55 px-3.5 py-2.5 text-[12.5px] text-amber-50 flex items-start gap-2.5">
-                <AlertTriangle className="h-4 w-4 text-amber-300 shrink-0 mt-0.5" aria-hidden="true" />
-                <div>
-                  Hệ thống đã ghi nhận <strong className="font-mono tnum">{formatVnd(activeOrder.paidAmountVnd)}</strong>{" "}
-                  trên tổng <strong className="font-mono tnum">{formatVnd(activeOrder.finalAmountVnd)}</strong>. Bạn chỉ
-                  cần quét mã QR bên dưới để chuyển bù đúng{" "}
-                  <strong className="font-mono text-amber-300 tnum">{formatVnd(activeOrder.remainingDeltaVnd)}</strong> là
-                  gói sẽ kích hoạt ngay!
-                </div>
-              </div>
-            )}
-
-            {/* Step 2: QR Hero (left/top) + Clean Single-Column Bank Details (right/bottom) */}
-            <div className="grid grid-cols-1 lg:grid-cols-[248px_minmax(0,1fr)] gap-6 items-start">
-              <div className="flex flex-col items-center gap-3 rounded-[15px] border border-white/20 bg-white/10 p-4 backdrop-blur-md">
-                <VietQrSvg
-                  payload={activeOrder.emvcoQrPayload}
-                  size={212}
-                  ariaLabel={`Mã VietQR đơn ${activeOrder.orderCode}`}
-                />
-                <button
-                  type="button"
-                  onClick={() => downloadQrAsPng(activeOrder.emvcoQrPayload, activeOrder.orderCode, payableNowVnd)}
-                  className="inline-flex items-center justify-center gap-1.5 w-full rounded-[9px] border border-white/25 bg-white/12 px-3 h-8.5 text-[12px] font-medium text-white hover:bg-white/22 cursor-pointer whitespace-nowrap"
-                >
-                  <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>Lưu ảnh QR về máy</span>
-                </button>
-              </div>
-
-              <div className="min-w-0 space-y-2.5">
-                <div className="text-[11.5px] font-medium text-white/75">
-                  Hoặc chuyển khoản thủ công theo đúng thông tin dưới đây:
-                </div>
-
-                {/* Row 1: Transfer Content (Mandatory) */}
-                <div className="rounded-[12px] border border-sky-300/45 bg-sky-500/16 px-3.5 py-2.5 flex items-center justify-between gap-3 backdrop-blur-sm">
+            <div className="flex flex-col justify-between gap-4">
+              <div className="divide-y divide-line rounded-[10px] border border-line bg-paper/55 px-4">
+                <div className="flex items-center justify-between gap-3 py-3.5">
                   <div className="min-w-0">
-                    <div className="text-[11px] text-sky-100/90">Nội dung chuyển khoản (Bắt buộc)</div>
-                    <div className="text-[16px] font-mono font-bold text-white tracking-wide mt-0.5 break-all">
+                    <div className="text-[11px] font-medium text-muted">
+                      Nội dung chuyển khoản (Bắt buộc)
+                    </div>
+                    <div className="mt-0.5 font-mono text-[16.5px] font-bold tracking-[0.04em] text-ink">
                       {activeOrder.orderCode}
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => void copyText("code", activeOrder.orderCode)}
-                    className="h-8 px-3 rounded-[8px] bg-white text-slate-950 text-[12px] font-semibold shrink-0 whitespace-nowrap cursor-pointer hover:bg-white/90"
+                    className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-[8px] border border-line bg-surface px-3 text-[12px] font-medium text-ink transition-colors hover:border-line-strong"
                   >
-                    {copiedField === "code" ? "Đã chép" : "Sao chép"}
-                  </button>
-                </div>
-
-                {/* Row 2: Exact Payable Amount */}
-                <div className="rounded-[12px] border border-white/18 bg-white/8 px-3.5 py-2.5 flex items-center justify-between gap-3 backdrop-blur-sm">
-                  <div className="min-w-0">
-                    <div className="text-[11px] text-white/65">Số tiền cần chuyển</div>
-                    <div className="text-[15.5px] font-mono font-semibold text-emerald-300 tnum mt-0.5">
-                      {formatVnd(payableNowVnd)}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void copyText("amt", String(payableNowVnd))}
-                    className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[8px] border border-white/22 bg-white/10 text-[11.5px] font-medium text-white/90 hover:bg-white/20 shrink-0 whitespace-nowrap cursor-pointer"
-                  >
-                    {copiedField === "amt" ? (
-                      "Đã chép"
+                    {copiedField === "code" ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-gain" />
+                        <span>Đã chép</span>
+                      </>
                     ) : (
                       <>
-                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                        <Copy className="h-3.5 w-3.5 text-secondary" />
                         <span>Sao chép</span>
                       </>
                     )}
                   </button>
                 </div>
 
-                {/* Row 3: Bank Account Number & Beneficiary */}
-                <div className="rounded-[12px] border border-white/18 bg-white/8 px-3.5 py-2.5 flex items-center justify-between gap-3 backdrop-blur-sm">
+                <div className="flex items-center justify-between gap-3 py-3.5">
                   <div className="min-w-0">
-                    <div className="text-[11px] text-white/65">
-                      Ngân hàng thụ hưởng · <span className="text-white/90 font-medium">{activeOrder.bankName}</span>
+                    <div className="text-[11px] font-medium text-muted">
+                      Số tiền cần chuyển chính xác
                     </div>
-                    <div className="text-[15px] font-mono font-semibold text-white tnum mt-0.5 break-all">
-                      {activeOrder.bankAccountNumber}
+                    <div className="mt-0.5 text-[16px] font-semibold text-gain tnum">
+                      {formatVnd(
+                        activeOrder.isDeltaQr
+                          ? activeOrder.remainingDeltaVnd
+                          : activeOrder.finalAmountVnd,
+                      )}
                     </div>
-                    <div className="text-[11.5px] text-white/70 mt-0.5 truncate">{activeOrder.bankAccountName}</div>
                   </div>
                   <button
                     type="button"
-                    onClick={() => void copyText("acct", activeOrder.bankAccountNumber)}
-                    className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[8px] border border-white/22 bg-white/10 text-[11.5px] font-medium text-white/90 hover:bg-white/20 shrink-0 whitespace-nowrap cursor-pointer"
+                    onClick={() =>
+                      void copyText(
+                        "amount",
+                        String(
+                          activeOrder.isDeltaQr
+                            ? activeOrder.remainingDeltaVnd
+                            : activeOrder.finalAmountVnd,
+                        ),
+                      )
+                    }
+                    className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-[8px] border border-line bg-surface px-3 text-[12px] font-medium text-ink transition-colors hover:border-line-strong"
                   >
-                    {copiedField === "acct" ? (
-                      "Đã chép"
+                    {copiedField === "amount" ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-gain" />
+                        <span>Đã chép</span>
+                      </>
                     ) : (
                       <>
-                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Chép STK</span>
+                        <Copy className="h-3.5 w-3.5 text-secondary" />
+                        <span>Sao chép</span>
                       </>
                     )}
                   </button>
                 </div>
 
-                {/* Footer Status + Active Pull Verification */}
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-                  <div className="flex items-center gap-2 text-[12px] text-white/80 tnum min-w-0">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-300 shrink-0" aria-hidden="true" />
-                    <span>
-                      {remainingOrderSec > 0
-                        ? `Đang chờ xác nhận tự động (${Math.floor(remainingOrderSec / 60)}:${String(
-                            remainingOrderSec % 60,
-                          ).padStart(2, "0")})`
-                        : "Mã hiển thị đã quá 15 phút — nếu bạn đã chuyển tiền, hệ thống vẫn tự kích hoạt khi tiền về"}
-                    </span>
+                <div className="flex items-center justify-between gap-3 py-3.5">
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-medium text-muted">
+                      Ngân hàng thụ hưởng · {activeOrder.bankName}
+                    </div>
+                    <div className="mt-0.5 font-mono text-[14.5px] font-semibold text-ink tnum">
+                      {activeOrder.bankAccountNumber}
+                    </div>
+                    <div className="text-[11.5px] text-secondary">
+                      {activeOrder.bankAccountName}
+                    </div>
                   </div>
-
                   <button
                     type="button"
-                    disabled={checkingPull}
-                    onClick={() => void checkLiveOrderStatus(activeOrder.orderCode, true)}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-white/28 bg-white/14 px-3.5 h-9 text-[12.5px] font-medium text-white hover:bg-white/24 disabled:opacity-50 cursor-pointer whitespace-nowrap backdrop-blur-sm"
+                    onClick={() => void copyText("account", activeOrder.bankAccountNumber)}
+                    className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-[8px] border border-line bg-surface px-3 text-[12px] font-medium text-ink transition-colors hover:border-line-strong"
                   >
-                    <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${checkingPull ? "animate-spin" : ""}`} aria-hidden="true" />
-                    <span>Tôi đã chuyển khoản — Kiểm tra ngay</span>
+                    {copiedField === "account" ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-gain" />
+                        <span>Đã chép</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5 text-secondary" />
+                        <span>Chép STK</span>
+                      </>
+                    )}
                   </button>
                 </div>
               </div>
+
+              <span className="sr-only" aria-live="polite">
+                {copiedField ? "Đã sao chép thông tin chuyển khoản vào bộ nhớ tạm" : ""}
+              </span>
+
+              {manualCheckError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-[9px] border border-warning/35 bg-warning/10 px-3.5 py-2.5 text-[12px] text-ink"
+                >
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" />
+                  <span>{manualCheckError}</span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
+                <div
+                  aria-live="polite"
+                  className="flex items-center gap-2 text-[12.5px] text-secondary"
+                >
+                  {secondsLeft > 0 ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-mineral" />
+                      <span>
+                        Đang chờ xác nhận tự động{" "}
+                        <span className="font-mono font-semibold text-ink tnum">
+                          ({formatCountdown(secondsLeft)})
+                        </span>
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Clock className="h-3.5 w-3.5 text-warning" />
+                      <span className="text-warning font-medium">
+                        Mã QR đã hết hạn — hãy tạo đơn mới nếu chưa chuyển.
+                      </span>
+                    </>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={checkingNow}
+                  onClick={() => void checkLiveOrderStatus(activeOrder.orderCode, true)}
+                  className="btn-primary-tone inline-flex min-h-[44px] w-full sm:w-auto items-center justify-center gap-2 rounded-[9px] px-4 py-2 text-[13px] font-semibold"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${checkingNow ? "animate-spin" : ""}`} />
+                  <span>Tôi đã chuyển khoản — Kiểm tra ngay</span>
+                </button>
+              </div>
             </div>
           </div>
-        )
-      })() : (
+        </div>
+      ) : (
+        /* ══════════════════════════════════════════════════════════════════
+           STATE B — FRAMELESS EDITORIAL PRICING GRID (CLAUDE × LINEAR)
+           Zero outer container, zero nested boxes, clean sans numerals
+           ══════════════════════════════════════════════════════════════════ */
         <>
-          {/* Cycle Selector & Dynamic Promo Code Frosted Glass Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-white/20 bg-black/26 backdrop-blur-md p-2.5">
-            <div className="inline-flex items-center rounded-[10px] bg-black/28 border border-white/12 p-1 gap-1">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            {/* Minimalist Segmented Billing Cycle Control */}
+            <div
+              role="radiogroup"
+              aria-label="Chu kỳ thanh toán"
+              className="inline-flex max-w-full items-center gap-1 rounded-[9px] border border-line bg-soft p-1"
+            >
               {([1, 3, 12] as const).map((m) => {
-                const disc = proPlan?.cycleDiscounts[String(m) as "1" | "3" | "12"] ?? 0
                 const active = cycleMonths === m
+                const savePct = m === 3 ? 10 : m === 12 ? 20 : 0
                 return (
                   <button
                     key={m}
                     type="button"
+                    role="radio"
+                    aria-checked={active}
                     onClick={() => setCycleMonths(m)}
-                    className={`h-8 px-3 rounded-[8px] text-[12.5px] font-medium transition-colors cursor-pointer ${
+                    className={`inline-flex min-h-[34px] items-center gap-1 whitespace-nowrap rounded-[6px] px-3 sm:px-3.5 py-1 text-[12.5px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-mineral ${
                       active
-                        ? "bg-white text-slate-950 shadow-sm"
-                        : "text-white/80 hover:text-white hover:bg-white/10"
+                        ? "bg-surface text-ink font-semibold shadow-xs border border-line/70"
+                        : "text-secondary hover:text-ink"
                     }`}
                   >
                     <span>{m} tháng</span>
-                    {disc > 0 && (
-                      <span
-                        className={`ml-1 text-[11px] font-mono tnum ${
-                          active ? "text-emerald-700 font-semibold" : "text-emerald-300"
-                        }`}
-                      >
-                        -{disc}%
-                      </span>
+                    {savePct > 0 && (
+                      <span className="text-[11px] font-semibold text-gain tnum">−{savePct}%</span>
                     )}
                   </button>
                 )
               })}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 flex-1 sm:flex-initial justify-end">
-              {appliedCoupon && quote?.couponValid ? (
-                <div className="inline-flex items-center gap-2 rounded-full border border-emerald-300/45 bg-emerald-500/20 px-3 h-8.5 text-[12px] font-medium text-emerald-100 backdrop-blur-sm">
-                  <Tag className="h-3.5 w-3.5 text-emerald-300" aria-hidden="true" />
-                  <span className="tnum">
-                    {appliedCoupon} (-{formatVnd(quote.couponDiscountVnd)})
-                  </span>
+            {/* Quiet Progressive Coupon Control */}
+            <div className="flex items-center gap-2">
+              {appliedCoupon && primaryQuote?.couponValid ? (
+                <div
+                  className="inline-flex items-center gap-1.5 rounded-[8px] border border-gain/35 bg-surface px-2.5 py-1.5 text-[12px] text-gain font-medium"
+                  aria-live="polite"
+                >
+                  <Tag className="h-3.5 w-3.5" />
+                  <span className="font-mono font-semibold">{appliedCoupon}</span>
+                  <span className="tnum">(−{formatVnd(primaryQuote.couponDiscountVnd)})</span>
                   <button
                     type="button"
-                    onClick={handleClearCoupon}
-                    aria-label="Gỡ mã giảm giá"
-                    className="hover:opacity-75 cursor-pointer"
+                    onClick={() => {
+                      setAppliedCoupon(null)
+                      setCouponInput("")
+                      setUnappliedCouponWarning(null)
+                    }}
+                    className="ml-0.5 rounded p-0.5 text-secondary hover:text-ink"
+                    aria-label="Gỡ mã ưu đãi"
                   >
-                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
+              ) : !couponOpen ? (
+                <button
+                  type="button"
+                  onClick={() => setCouponOpen(true)}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-[8px] px-2.5 text-[12.5px] font-medium text-secondary transition-colors hover:bg-soft hover:text-ink"
+                >
+                  <Tag className="h-3.5 w-3.5" />
+                  <span>Có mã ưu đãi?</span>
+                </button>
               ) : (
                 <div className="flex items-center gap-1.5">
                   <input
                     type="text"
                     value={couponInput}
                     onChange={(e) => {
-                      const next = e.target.value.toUpperCase()
-                      setCouponInput(next)
-                      if (!next.trim()) {
-                        setAppliedCoupon(null)
-                        setCouponFeedback(null)
-                        setOrderError(null)
-                      }
+                      setCouponInput(e.target.value.toUpperCase())
+                      setUnappliedCouponWarning(null)
                     }}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter") {
+                      if (
+                        e.key === "Enter" &&
+                        !e.nativeEvent.isComposing &&
+                        e.keyCode !== 229
+                      ) {
                         e.preventDefault()
                         handleApplyCoupon()
                       }
                     }}
-                    placeholder="Mã giảm giá (nếu có)"
-                    aria-label="Nhập mã giảm giá"
-                    className="h-8.5 w-44 rounded-[8px] border border-white/22 bg-black/28 px-3 text-[12.5px] font-mono uppercase text-white placeholder:font-sans placeholder:normal-case placeholder:text-white/55 focus:border-white/50 focus:outline-none backdrop-blur-sm"
+                    aria-label="Nhập mã ưu đãi"
+                    placeholder="Nhập mã ưu đãi"
+                    className="h-9 w-[152px] sm:w-[172px] rounded-[8px] border border-line-strong bg-surface px-2.5 font-mono text-[12px] text-ink placeholder:font-sans placeholder:text-muted focus:border-mineral focus:outline-none"
                   />
                   <button
                     type="button"
-                    disabled={quoteLoading || !couponInput.trim()}
                     onClick={handleApplyCoupon}
-                    className="h-8.5 px-3 rounded-[8px] border border-white/25 bg-white/14 text-[12.5px] font-medium text-white hover:bg-white/24 disabled:opacity-40 cursor-pointer backdrop-blur-sm"
+                    className="h-9 rounded-[8px] border border-line-strong bg-surface px-3 text-[12px] font-semibold text-ink hover:bg-soft"
                   >
                     Áp dụng
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCouponOpen(false)
+                      setCouponInput("")
+                      setAppliedCoupon(null)
+                      setUnappliedCouponWarning(null)
+                    }}
+                    aria-label="Đóng ô nhập mã ưu đãi"
+                    className="grid h-9 w-8 place-items-center rounded-[8px] text-secondary hover:text-ink"
+                  >
+                    <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
               )}
             </div>
           </div>
 
-          {couponFeedback && !quote?.couponValid && (
-            <div className="rounded-[9px] border border-rose-300/40 bg-rose-950/55 px-3 py-1.5 text-[12px] text-rose-100 backdrop-blur-sm">
-              {couponFeedback.text}
+          {(unappliedCouponWarning ||
+            (appliedCoupon &&
+              primaryQuote &&
+              !primaryQuote.couponValid &&
+              primaryQuote.couponRejectionMessage)) && (
+            <div
+              role="alert"
+              aria-live="polite"
+              className="flex items-center gap-2 rounded-[9px] border border-warning/40 bg-surface px-3.5 py-2.5 text-[12px] text-ink"
+            >
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warning" />
+              <span>{unappliedCouponWarning || primaryQuote?.couponRejectionMessage}</span>
             </div>
           )}
 
-          {/* Proration & Net Breakdown Frosted Receipt Bar */}
-          {quote && (quote.prorationCreditVnd > 0 || quote.couponDiscountVnd > 0 || quote.campaignDiscountVnd > 0) && (
-            <div className="rounded-[12px] border border-white/20 bg-black/30 backdrop-blur-md px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12.5px] tnum text-white/85">
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-                <span>
-                  Giá niêm yết ({selectedPlan} · {cycleMonths} tháng):{" "}
-                  <strong className="font-mono text-white">{formatVnd(quote.listAmountVnd)}</strong>
-                </span>
-                {quote.campaignDiscountVnd + quote.cycleDiscountVnd > 0 && (
-                  <span className="text-emerald-300">
-                    Ưu đãi gói: -{formatVnd(quote.campaignDiscountVnd + quote.cycleDiscountVnd)}
-                  </span>
-                )}
-                {quote.prorationCreditVnd > 0 && (
-                  <span className="text-sky-300">
-                    Khấu trừ gói hiện tại: -{formatVnd(quote.prorationCreditVnd)}
-                  </span>
-                )}
-                {quote.couponDiscountVnd > 0 && (
-                  <span className="text-emerald-300">Mã {appliedCoupon}: -{formatVnd(quote.couponDiscountVnd)}</span>
-                )}
-              </div>
-              <div className="font-semibold text-white">
-                Thực thanh toán: <span className="font-mono text-[14.5px] text-emerald-300">{formatVnd(quote.finalAmountVnd)}</span>
-              </div>
-            </div>
-          )}
-
-          {/* 3-Column Full-Card Optical Weather Glassmorphism Plan Cards */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-            {catalog.plans.map((p) => renderPlanCard(p))}
+          {/* Frameless 3-Column Pricing Grid directly on canvas */}
+          <div className={`grid grid-cols-1 gap-5 md:grid-cols-3 ${mode === "inline" ? "pt-1" : ""}`}>
+            {freePlan && renderPlanColumn(freePlan)}
+            {proPlan && renderPlanColumn(proPlan)}
+            {premiumPlan && renderPlanColumn(premiumPlan)}
           </div>
         </>
       )}
     </div>
-  )
-
-  if (embeddedInStage) {
-    return innerContent
-  }
-
-  return (
-    <AtmosphericWeatherStage atmosphere={catalog.atmosphere} className="rounded-[22px] p-5 sm:p-6">
-      {innerContent}
-    </AtmosphericWeatherStage>
   )
 }
 
 export function UpgradeCheckoutModal({
   open,
   catalog,
-  initialPlanCode = "PRO",
+  initialPlanCode,
+  initialOrder = null,
   reasonBanner,
   onClose,
   onActivated,
@@ -878,140 +1075,195 @@ export function UpgradeCheckoutModal({
   open: boolean
   catalog: BillingCatalogResponse | null
   initialPlanCode?: "PRO" | "PREMIUM"
+  initialOrder?: BillingOrderItem | null
   reasonBanner?: string | null
   onClose: () => void
   onActivated?: (meter: TokenMeterSnapshot) => void
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null)
-  const titleId = useId()
+  const [liveCatalog, setLiveCatalog] = useState<BillingCatalogResponse | null>(catalog)
+  const [pendingOrderActive, setPendingOrderActive] = useState(false)
+  const [confirmCloseOpen, setConfirmCloseOpen] = useState(false)
+
+  useEffect(() => {
+    if (catalog) setLiveCatalog(catalog)
+  }, [catalog])
+
+  useEffect(() => {
+    if (!open) {
+      setPendingOrderActive(false)
+      setConfirmCloseOpen(false)
+      return
+    }
+    void billingApi.trackFunnel("MODAL_OPENED", initialPlanCode ?? "PRO")
+    if (!liveCatalog) {
+      void billingApi.getCatalog().then(setLiveCatalog).catch(() => {})
+    }
+  }, [open, initialPlanCode, liveCatalog])
+
+  const requestSafeClose = useCallback(() => {
+    if (pendingOrderActive) {
+      setConfirmCloseOpen(true)
+      return
+    }
+    onClose()
+  }, [pendingOrderActive, onClose])
 
   useEffect(() => {
     const dialog = dialogRef.current
     if (!dialog) return
-    if (open && !dialog.open) {
-      dialog.showModal()
-      void billingApi.trackFunnel("MODAL_OPENED", initialPlanCode)
-    } else if (!open && dialog.open) {
+    if (open) {
+      if (!dialog.open) dialog.showModal()
+    } else if (dialog.open) {
       dialog.close()
     }
-  }, [open, initialPlanCode])
+  }, [open])
 
-  // Progressive enhancement fallback for closedby="any" light-dismiss in Safari
   useEffect(() => {
     const dialog = dialogRef.current
     if (!dialog || !open) return
-    let pressedOutside = false
-    const isOutside = (e: PointerEvent) => {
-      const r = dialog.getBoundingClientRect()
-      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom
-    }
-    const onDown = (e: PointerEvent) => {
-      pressedOutside = isOutside(e)
-    }
-    const onUp = (e: PointerEvent) => {
-      if (pressedOutside && isOutside(e)) {
-        dialog.close()
-      }
-      pressedOutside = false
-    }
-    const onNativeClose = () => {
-      dialog.returnValue = ""
-      onClose()
-    }
-    dialog.addEventListener("pointerdown", onDown)
-    dialog.addEventListener("pointerup", onUp)
-    dialog.addEventListener("close", onNativeClose)
-    return () => {
-      dialog.removeEventListener("pointerdown", onDown)
-      dialog.removeEventListener("pointerup", onUp)
-      dialog.removeEventListener("close", onNativeClose)
-    }
-  }, [open, onClose])
 
-  const activeCatalog = useMemo(() => catalog, [catalog])
-  const modalGlass = getAtmosphereVisuals(activeCatalog?.atmosphere?.sceneKey)
-  const modalCampaignLabel =
-    activeCatalog?.plans.find((p) => p.code === initialPlanCode)?.campaignLabel ??
-    activeCatalog?.plans.find((p) => p.code === "PRO")?.campaignLabel ??
-    null
-  const modalWeatherBadge =
-    activeCatalog?.atmosphere?.temperatureC != null
-      ? `${activeCatalog.atmosphere.regionLabel} · ${Math.round(activeCatalog.atmosphere.temperatureC)}°C`
-      : modalGlass.badgeText
+    const onCancel = (e: Event) => {
+      e.preventDefault()
+      requestSafeClose()
+    }
+
+    const supportsClosedBy = "closedBy" in HTMLDialogElement.prototype
+    let pointerDownOnBackdrop = false
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.button !== 0) return
+      const rect = dialog.getBoundingClientRect()
+      pointerDownOnBackdrop =
+        e.target === dialog &&
+        (e.clientX < rect.left ||
+          e.clientX > rect.right ||
+          e.clientY < rect.top ||
+          e.clientY > rect.bottom)
+    }
+    const onPointerUp = (e: PointerEvent) => {
+      if (e.button !== 0) return
+      if (pointerDownOnBackdrop && e.target === dialog) {
+        requestSafeClose()
+      }
+      pointerDownOnBackdrop = false
+    }
+
+    dialog.addEventListener("cancel", onCancel)
+    if (!supportsClosedBy || pendingOrderActive) {
+      dialog.addEventListener("pointerdown", onPointerDown)
+      dialog.addEventListener("pointerup", onPointerUp)
+    }
+    return () => {
+      dialog.removeEventListener("cancel", onCancel)
+      dialog.removeEventListener("pointerdown", onPointerDown)
+      dialog.removeEventListener("pointerup", onPointerUp)
+    }
+  }, [open, pendingOrderActive, requestSafeClose])
+
+  const activeCatalog = liveCatalog ?? catalog
+  const currentPlanCode = (activeCatalog?.tokenMeter?.planCode ?? "FREE").toUpperCase()
+  const modalHeading =
+    currentPlanCode === "PRO"
+      ? "Nâng cấp lên AIInvest Premium"
+      : currentPlanCode === "PREMIUM"
+        ? "Gia hạn gói AIInvest Premium"
+        : "Chọn gói nghiên cứu AIInvest"
 
   return (
     <dialog
       ref={dialogRef}
-      aria-labelledby={titleId}
-      {...({ closedby: "any" } as Record<string, string>)}
-      className="m-auto w-[min(980px,calc(100vw-24px))] max-h-[calc(100dvh-28px)] rounded-[22px] border-0 bg-transparent p-0 text-white shadow-[0_32px_90px_rgba(0,0,0,0.58)] overflow-y-auto"
+      {...(pendingOrderActive ? { closedby: "none" } : { closedby: "any" })}
+      aria-labelledby="upgrade-checkout-modal-title"
+      onClose={() => {
+        if (open) onClose()
+      }}
+      className="fixed inset-0 m-auto max-h-[92dvh] w-[min(1000px,calc(100vw-20px))] max-w-none overflow-y-auto overscroll-contain rounded-[16px] border border-line-strong bg-paper p-0 text-ink shadow-[0_24px_64px_rgba(15,23,42,0.28)] backdrop:bg-[#080C12]/68 backdrop:backdrop-blur-[2px]"
     >
-      <AtmosphericWeatherStage
-        atmosphere={activeCatalog?.atmosphere ?? null}
-        className="rounded-[22px] min-h-full"
-      >
-        {/* Seamless Frosted Glass Modal Header over the unified full-modal weather sky */}
-        <div className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-white/15 bg-black/22 backdrop-blur-xl px-5 sm:px-6 py-4">
-          <div className="min-w-0 space-y-0.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1
-                id={titleId}
-                style={{ color: modalGlass.titleColor }}
-                className="text-[17px] sm:text-[18.5px] font-semibold tracking-tight leading-snug"
+      {open && (
+        <div className="bg-paper">
+          {/* Clean Sticky Editorial Header */}
+          <div className="sticky top-0 z-20 flex items-center justify-between gap-4 border-b border-line bg-surface px-5 sm:px-6 py-4">
+            <div className="min-w-0">
+              <h2
+                id="upgrade-checkout-modal-title"
+                className="truncate text-[17.5px] font-semibold tracking-[-0.02em] text-ink"
               >
-                Nâng cấp Gói cước & Hạn mức Nghiên cứu AI
-              </h1>
-              <span
-                style={{ background: modalGlass.pillBg, color: modalGlass.pillText }}
-                className="rounded-full border border-white/22 px-2.5 py-0.5 text-[11px] font-medium tnum shrink-0"
-              >
-                {modalCampaignLabel || modalWeatherBadge}
-              </span>
-              {modalCampaignLabel && (
-                <span className="rounded-full border border-white/16 bg-black/24 px-2.5 py-0.5 text-[11px] font-medium text-white/85 tnum shrink-0">
-                  {modalWeatherBadge}
-                </span>
-              )}
+                {modalHeading}
+              </h2>
+              <p className="mt-0.5 text-[12.5px] text-secondary">
+                Thanh toán VietQR một lần · Kích hoạt tức thì · Không tự động gia hạn
+              </p>
             </div>
-            <p style={{ color: modalGlass.subColor }} className="text-[12.5px] leading-snug truncate">
-              {activeCatalog?.atmosphere?.sublineVi ??
-                "Mở rộng hạn mức phân tích doanh nghiệp · Thanh toán VietQR kích hoạt tự động"}
-            </p>
-          </div>
-          <form method="dialog" className="shrink-0">
-            <button
-              type="submit"
-              value="close"
-              autoFocus
-              aria-label="Đóng cửa sổ nâng cấp"
-              className="grid h-8.5 w-8.5 place-items-center rounded-full border border-white/25 bg-black/25 text-white/90 backdrop-blur-md hover:bg-white/20 hover:text-white cursor-pointer transition-colors"
-            >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </button>
-          </form>
-        </div>
 
-        <div className="p-5 sm:p-6">
-          {activeCatalog ? (
-            <PricingAndCheckoutPanel
-              key={initialPlanCode}
-              catalog={activeCatalog}
-              initialPlanCode={initialPlanCode}
-              reasonBanner={reasonBanner}
-              hideHeroBanner
-              embeddedInStage
-              onActivated={(meter) => {
-                onActivated?.(meter)
-              }}
-            />
-          ) : (
-            <div className="py-16 flex items-center justify-center gap-2 text-[13px] text-white/80">
-              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              <span>Đang tải bảng gói cước…</span>
+            <button
+              type="button"
+              onClick={requestSafeClose}
+              aria-label="Đóng cửa sổ nâng cấp"
+              className="grid h-8 w-8 shrink-0 place-items-center rounded-[8px] border border-line bg-paper text-secondary transition-colors hover:border-line-strong hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-mineral"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          {confirmCloseOpen && (
+            <div
+              role="alertdialog"
+              aria-label="Xác nhận đóng cửa sổ thanh toán"
+              className="mx-5 sm:mx-6 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-warning/45 bg-surface px-4 py-3 text-[12.5px] text-ink"
+            >
+              <span className="font-medium">
+                Đơn VietQR đang chờ xác nhận. Nếu bạn đã chuyển khoản, hệ thống vẫn tự kích hoạt và bạn có thể mở lại QR ở trang Gói cước.
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setConfirmCloseOpen(false)}
+                  className="btn-primary-tone h-8 rounded-[8px] px-3 text-[12px] font-semibold"
+                >
+                  Tiếp tục xem QR
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmCloseOpen(false)
+                    setPendingOrderActive(false)
+                    onClose()
+                  }}
+                  className="h-8 rounded-[8px] border border-line bg-paper px-3 text-[12px] font-medium text-ink-2 hover:text-ink"
+                >
+                  Đóng tạm
+                </button>
+              </div>
             </div>
           )}
+
+          <div className="p-5 sm:p-6">
+            {activeCatalog ? (
+              <PricingAndCheckoutPanel
+                catalog={activeCatalog}
+                initialPlanCode={initialPlanCode}
+                initialOrder={initialOrder}
+                reasonBanner={reasonBanner}
+                mode="modal"
+                onOrderChanged={(ord) =>
+                  setPendingOrderActive(
+                    Boolean(ord && (ord.status === "PENDING" || ord.status === "UNDERPAID")),
+                  )
+                }
+                onActivated={(meter) => {
+                  setPendingOrderActive(false)
+                  onActivated?.(meter)
+                }}
+              />
+            ) : (
+              <div className="flex items-center justify-center gap-2 py-16 text-[13px] text-secondary">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>Đang tải bảng giá AIInvest…</span>
+              </div>
+            )}
+          </div>
         </div>
-      </AtmosphericWeatherStage>
+      )}
     </dialog>
   )
 }

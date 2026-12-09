@@ -8,7 +8,11 @@ export type CtaSceneKey =
   | 'AMBER_SUNSET_SKY'
   | 'VELVET_STARLIGHT_NIGHT'
   | 'MISTY_RAIN_GLASS'
-  | 'FESTIVE_ROYAL_GLASS';
+  | 'FESTIVE_ROYAL_GLASS'
+  | 'MINERAL_FROST_GLASS'
+  | 'CHAMPAGNE_DUSK_GLASS'
+  | 'OBSIDIAN_AURA_GLASS'
+  | 'EMERALD_ACCUMULATION_GLASS';
 
 export type SeasonKey = 'SPRING' | 'SUMMER' | 'AUTUMN' | 'WINTER';
 
@@ -530,6 +534,10 @@ const VALID_SCENE_OVERRIDES = new Set<CtaSceneKey>([
   'VELVET_STARLIGHT_NIGHT',
   'MISTY_RAIN_GLASS',
   'FESTIVE_ROYAL_GLASS',
+  'MINERAL_FROST_GLASS',
+  'CHAMPAGNE_DUSK_GLASS',
+  'OBSIDIAN_AURA_GLASS',
+  'EMERALD_ACCUMULATION_GLASS',
 ]);
 
 export function resolveCtaAtmosphere(params: {
@@ -575,28 +583,44 @@ export function resolveCtaAtmosphere(params: {
 
   const copyMap: Record<CtaSceneKey, { headlineVi: string; sublineVi: string }> = {
     GOLDEN_MORNING_SKY: {
-      headlineVi: 'Đón ngày mới minh mẫn',
-      sublineVi: 'Mở rộng x8.8 hạn mức phân tích doanh nghiệp cùng Pro',
+      headlineVi: 'Mở rộng năng lực nghiên cứu AIInvest',
+      sublineVi: 'Đọc sâu BCTC 4 quý & danh mục không đứt mạch suốt phiên giao dịch',
     },
     CERULEAN_NOON_SKY: {
-      headlineVi: 'Nâng cấp AIInvest Pro',
-      sublineVi: 'Soi sâu báo cáo tài chính & chuỗi giá trị không gián đoạn',
+      headlineVi: 'Nâng tầm hạn mức phân tích chuyên sâu',
+      sublineVi: 'Soi sâu báo cáo tài chính, lợi thế cạnh tranh & định giá liên tục',
     },
     AMBER_SUNSET_SKY: {
-      headlineVi: 'Chiều thư thả tổng kết danh mục',
-      sublineVi: 'Đọc sâu luận điểm dài hạn với hạn mức x8.8 lần',
+      headlineVi: 'Tổng kết danh mục & chuẩn bị kịch bản phiên tới',
+      sublineVi: 'Mở rộng hạn mức nhiều lần để phân tích trọn danh mục không giới hạn nhịp',
     },
     VELVET_STARLIGHT_NIGHT: {
-      headlineVi: 'Đêm tĩnh lặng lọc cổ phiếu',
-      sublineVi: 'Nâng cấp Pro để không đứt mạch suy luận chuyên sâu',
+      headlineVi: 'Lọc cổ phiếu chuyên sâu không giới hạn nhịp',
+      sublineVi: 'Mở rộng hạn mức nghiên cứu để duy trì mạch suy luận đa tầng liên tục',
     },
     MISTY_RAIN_GLASS: {
-      headlineVi: `${regionLabel} đang đón mưa dịu`,
-      sublineVi: 'Pha tách trà ấm, thong thả đọc sâu doanh nghiệp cùng Pro',
+      headlineVi: 'Tập trung nghiên cứu sâu toàn danh mục',
+      sublineVi: 'Hạn mức nghiên cứu mở rộng cho phiên phân tích BCTC & vĩ mô liền mạch',
     },
     FESTIVE_ROYAL_GLASS: {
-      headlineVi: 'Ưu đãi đặc biệt mùa lễ hội',
+      headlineVi: 'Ưu đãi đặc biệt mùa sự kiện',
       sublineVi: 'Mở rộng toàn diện hạn mức nghiên cứu AIInvest Pro & Premium',
+    },
+    MINERAL_FROST_GLASS: {
+      headlineVi: 'Nâng cấp năng lực phân tích định chế',
+      sublineVi: 'Hạn mức nghiên cứu lớn hơn nhiều lần cho quyết định đầu tư nhất quán',
+    },
+    CHAMPAGNE_DUSK_GLASS: {
+      headlineVi: 'Hạn mức chuyên sâu cho nhà đầu tư tích sản',
+      sublineVi: 'Phân tích BCTC đa quý, so sánh ngành và kiểm định luận điểm liền mạch',
+    },
+    OBSIDIAN_AURA_GLASS: {
+      headlineVi: 'Năng lực nghiên cứu AI ở cường độ tối đa',
+      sublineVi: 'Duy trì nhịp phân tích liên tục cho toàn bộ danh mục theo dõi của bạn',
+    },
+    EMERALD_ACCUMULATION_GLASS: {
+      headlineVi: 'Tăng tốc nghiên cứu doanh nghiệp bền vững',
+      sublineVi: 'Mở rộng hạn mức nhiều lần với thanh toán VietQR một lần, kích hoạt tức thì',
     },
   };
 

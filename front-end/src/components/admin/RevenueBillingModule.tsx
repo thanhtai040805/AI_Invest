@@ -1,11 +1,12 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react"
 import {
   AlertTriangle,
   CheckCircle2,
   RefreshCw,
   RotateCcw,
+  Search,
   Sliders,
   Sparkles,
   Tag,
@@ -17,37 +18,75 @@ import {
   type AdminRevenueDashboardResponse,
   type AdminSessionInfo,
 } from "@/lib/api/admin"
-import type { CtaSceneKey } from "@/lib/api/billing"
 import { AtmosphericUpgradeCTA } from "@/components/billing/AtmosphericUpgradeCTA"
+import { formatMonthlyTokensVi } from "@/components/billing/PlanIdentityBadge"
 import {
   CobaltButton,
   CobaltPanel,
   CobaltSelect,
-  OdometerValue,
+  HoldToConfirmButton,
   PanelDataBoundary,
   StatusBadge,
 } from "./AdminPrimitives"
+import {
+  ExecutiveFinOpsRibbon,
+  FINOPS_PALETTE,
+  MrrBridgeWaterfallSvg,
+  PaywallConversionFunnelSvg,
+  RevenueCogsMarginSvgChart,
+  SubscriberMarginHealthStrip,
+  fmtFinOpsVnd as fmtVnd,
+  type MarginZoneFilter,
+} from "./RevenueFinOpsCharts"
 import type { StepUpTriggerPayload } from "./UserManagementModule"
 
-// Validated 4-Slot Categorical Palette (validate_palette.js 5/5 PASS: CVD ΔE 13.7, Normal ΔE 27.1)
-const PALETTE = {
-  revenueCobalt: "#1E56D9",
-  cogsTerracotta: "#C2410C",
-  marginTeal: "#0D9488",
-  promoViolet: "#7C3AED",
-} as const
-
-function fmtVnd(n: number): string {
-  return `${Math.round(n).toLocaleString("vi-VN")} ₫`
+function isoToLocalDatetimeInput(iso: string | null | undefined): string {
+  if (!iso) return ""
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ""
+  const pad = (n: number) => String(n).padStart(2, "0")
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
-function fmtCompactVnd(n: number): string {
-  const abs = Math.abs(n)
-  const sign = n < 0 ? "-" : ""
-  if (abs >= 1_000_000_000) return `${sign}${(abs / 1_000_000_000).toFixed(2)} tỷ`
-  if (abs >= 1_000_000) return `${sign}${(abs / 1_000_000).toFixed(2)} tr`
-  if (abs >= 1_000) return `${sign}${Math.round(abs / 1_000).toLocaleString("vi-VN")}K`
-  return `${sign}${Math.round(abs)} ₫`
+function formatAdminOrderStatusVi(status: string): string {
+  switch (status.toUpperCase()) {
+    case "PAID":
+      return "Đã thanh toán"
+    case "PAID_LATE_REVIVED":
+      return "Tiền về muộn (Đã phục hồi)"
+    case "OVERPAID_FLAGGED":
+      return "Chuyển dư / Cần xử lý"
+    case "UNDERPAID":
+      return "Chuyển thiếu · Chờ bù"
+    case "PENDING":
+      return "Chờ quét QR"
+    case "REFUNDED":
+      return "Đã hoàn tiền"
+    case "EXPIRED":
+      return "Hết hạn"
+    case "SUPERSEDED":
+      return "Đã thay thế"
+    default:
+      return status
+  }
+}
+
+function formatSurplusStatusVi(status: string): string {
+  switch (status.toUpperCase()) {
+    case "PENDING_USER_CHOICE":
+    case "SELF_SERVICE_EXTEND":
+      return "Chờ KH chọn"
+    case "HIGH_VALUE_LOCKED":
+      return "Khóa chờ hoàn tiền"
+    case "REFUND_REQUESTED":
+      return "KH đã gửi STK hoàn"
+    case "REFUNDED":
+      return "Đã hoàn tiền dư"
+    case "EXTENDED_DAYS":
+      return "Đã quy đổi ngày"
+    default:
+      return status
+  }
 }
 
 function fmtTokens(n: number): string {
@@ -56,198 +95,39 @@ function fmtTokens(n: number): string {
   return String(n)
 }
 
-const CTA_SCENE_OPTIONS: Array<{ value: string; label: string; sceneKey: CtaSceneKey }> = [
-  { value: "", label: "Tự động theo Thời tiết & Khung giờ thực", sceneKey: "CERULEAN_NOON_SKY" },
-  { value: "GOLDEN_MORNING_SKY", label: "Kính Nắng Sớm Ban Mai", sceneKey: "GOLDEN_MORNING_SKY" },
-  { value: "CERULEAN_NOON_SKY", label: "Kính Ngọc Lam Giữa Ngày", sceneKey: "CERULEAN_NOON_SKY" },
-  { value: "AMBER_SUNSET_SKY", label: "Kính Ráng Chiều Hoàng Hôn", sceneKey: "AMBER_SUNSET_SKY" },
-  { value: "VELVET_STARLIGHT_NIGHT", label: "Kính Đêm Sao Tĩnh Lặng", sceneKey: "VELVET_STARLIGHT_NIGHT" },
-  { value: "MISTY_RAIN_GLASS", label: "Kính Sương Mưa Đọng Giọt", sceneKey: "MISTY_RAIN_GLASS" },
-  { value: "FESTIVE_ROYAL_GLASS", label: "Kính Lễ Hội Vàng Kim (Tết / Sự kiện)", sceneKey: "FESTIVE_ROYAL_GLASS" },
-]
-
-/**
- * Paired Single-Axis Chart (Strict DataViz Compliance: NEVER dual-axis on one plot!):
- * Top Plot: Net Revenue (VND) vs AI COGS (VND) grouped bars with 2px gap & 4px rounded tops.
- * Bottom Aligned Plot: Gross Margin (%) single-axis curve (0%..100%).
- */
-function RevenueVsCogsPairedChart({
-  series,
-}: {
-  series: AdminRevenueDashboardResponse["dailySeries"]
-}) {
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null)
-  const visible = series.slice(-21)
-  const maxVnd = useMemo(
-    () => Math.max(100_000, ...visible.map((d) => Math.max(d.netRevenueVnd, d.aiCogsVnd))),
-    [visible],
-  )
-
-  const hovered = hoverIdx !== null ? visible[hoverIdx] ?? null : null
-
-  return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h3 className="text-[14px] font-semibold text-[#0F172A]">
-            Doanh Thu Thực Thu vs. Giá Vốn AI Hàng Ngày & Biên Lợi Nhuận Gộp
-          </h3>
-          <p className="text-[11.5px] text-[#64748B]">
-            Hai hệ trục độc lập đồng bộ ngày (tránh sai lệch thị giác trục kép) · Rê chuột để soi từng phiên
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3 text-[11.5px] text-[#334155]">
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-[2px]" style={{ backgroundColor: PALETTE.revenueCobalt }} />
-            <span>Doanh thu thuần</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-[2px]" style={{ backgroundColor: PALETTE.cogsTerracotta }} />
-            <span>Giá vốn AI (COGS)</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: PALETTE.marginTeal }} />
-            <span>Biên lãi gộp (%)</span>
-          </span>
-        </div>
-      </div>
-
-      <div className="h-6 flex items-center justify-between rounded-[6px] bg-[#F8FAFC] px-3 text-[11.5px] font-mono tabular-nums text-[#0F172A]">
-        {hovered ? (
-          <>
-            <span className="font-semibold">{hovered.date}</span>
-            <span>Thu: {fmtVnd(hovered.netRevenueVnd)}</span>
-            <span>Vốn AI: {fmtVnd(hovered.aiCogsVnd)}</span>
-            <span>
-              Lãi gộp: {fmtVnd(hovered.grossProfitVnd)}
-              {hovered.grossMarginPct !== null ? ` (${hovered.grossMarginPct}%)` : ""}
-            </span>
-          </>
-        ) : (
-          <span className="font-sans text-[#64748B]">
-            Rê chuột lên cột ngày bất kỳ để xem đối chiếu Doanh thu — Giá vốn AI — Lãi gộp
-          </span>
-        )}
-      </div>
-
-      {/* Plot 1: Single-Axis VND Magnitude */}
-      <div className="relative h-40 w-full flex items-end gap-1 pt-4 pb-1 px-1.5 border-b border-[#E2E8F0] overflow-hidden">
-        {visible.map((d, idx) => {
-          const revH = Math.round((d.netRevenueVnd / maxVnd) * 124)
-          const cogsH = Math.round((d.aiCogsVnd / maxVnd) * 124)
-          const isHov = hoverIdx === idx
-          return (
-            <div
-              key={d.date}
-              onPointerEnter={() => setHoverIdx(idx)}
-              onPointerLeave={() => setHoverIdx(null)}
-              className={`flex-1 min-w-0 h-full flex items-end justify-center gap-[2px] rounded-t-[4px] px-0.5 cursor-pointer transition-colors ${
-                isHov ? "bg-[#EFF4FF]" : ""
-              }`}
-            >
-              <div
-                style={{
-                  height: `${Math.max(d.netRevenueVnd > 0 ? 4 : 1, revH)}px`,
-                  backgroundColor: PALETTE.revenueCobalt,
-                }}
-                className="w-2 max-w-[44%] rounded-t-[4px] transition-all"
-              />
-              <div
-                style={{
-                  height: `${Math.max(d.aiCogsVnd > 0 ? 4 : 1, cogsH)}px`,
-                  backgroundColor: PALETTE.cogsTerracotta,
-                }}
-                className="w-2 max-w-[44%] rounded-t-[4px] transition-all"
-              />
-            </div>
-          )
-        })}
-      </div>
-
-      {/* Plot 2: Aligned Single-Axis Gross Margin % Strip */}
-      <div className="flex items-center gap-1 px-1.5 pt-1 overflow-hidden">
-        {visible.map((d, idx) => {
-          const m = d.grossMarginPct
-          const clamped = m === null ? null : Math.max(0, Math.min(100, m))
-          return (
-            <div
-              key={`m-${d.date}`}
-              onPointerEnter={() => setHoverIdx(idx)}
-              onPointerLeave={() => setHoverIdx(null)}
-              className="flex-1 min-w-0 flex flex-col items-center gap-1 cursor-pointer"
-            >
-              <div className="h-8 w-2 rounded-full bg-[#F1F5F9] flex items-end overflow-hidden">
-                {clamped !== null && (
-                  <div
-                    style={{
-                      height: `${Math.max(12, clamped)}%`,
-                      backgroundColor: m !== null && m < 30 ? PALETTE.cogsTerracotta : PALETTE.marginTeal,
-                    }}
-                    className="w-full rounded-full"
-                  />
-                )}
-              </div>
-              <span className="text-[9.5px] font-mono tabular-nums text-[#64748B]">
-                {d.date.slice(8)}
-              </span>
-            </div>
-          )
-        })}
-      </div>
-    </div>
-  )
-}
-
-function MrrWaterfallPanel({
-  waterfall,
-}: {
-  waterfall: AdminRevenueDashboardResponse["mrrWaterfall"]
-}) {
-  const items = [
-    { label: "MRR Đầu kỳ", value: waterfall.openingMrrVnd, color: "#475569", prefix: "" },
-    { label: "Thuê bao mới", value: waterfall.newMrrVnd, color: PALETTE.revenueCobalt, prefix: "+" },
-    { label: "Nâng cấp gói", value: waterfall.expansionMrrVnd, color: PALETTE.marginTeal, prefix: "+" },
-    { label: "Hết hạn / Rời bỏ", value: waterfall.churnedMrrVnd, color: PALETTE.cogsTerracotta, prefix: "-" },
-    { label: "MRR Cuối kỳ", value: waterfall.closingMrrVnd, color: "#0F172A", prefix: "" },
-  ]
-  const maxVal = Math.max(100_000, ...items.map((i) => Math.abs(i.value)))
-
-  return (
-    <div className="space-y-3">
-      <div>
-        <h3 className="text-[14px] font-semibold text-[#0F172A]">
-          Cấu Thành Biến Động Doanh Thu Định Kỳ (MRR Waterfall)
-        </h3>
-        <p className="text-[11.5px] text-[#64748B]">
-          Bóc tách động lực tăng trưởng thuê bao định kỳ chuẩn hóa theo tháng
-        </p>
-      </div>
-
-      <div className="space-y-2.5 pt-1">
-        {items.map((it) => {
-          const widthPct = Math.min(100, Math.max(it.value > 0 ? 4 : 1, (Math.abs(it.value) / maxVal) * 100))
-          return (
-            <div key={it.label} className="space-y-1">
-              <div className="flex items-center justify-between text-[12px]">
-                <span className="font-medium text-[#334155]">{it.label}</span>
-                <span className="font-mono font-semibold tabular-nums text-[#0F172A]">
-                  {it.prefix}
-                  {fmtVnd(it.value)}
-                </span>
-              </div>
-              <div className="h-2.5 w-full rounded-full bg-[#F1F5F9] overflow-hidden">
-                <div
-                  style={{ width: `${widthPct}%`, backgroundColor: it.color }}
-                  className="h-full rounded-full transition-all duration-300"
-                />
-              </div>
-            </div>
-          )
-        })}
-      </div>
-    </div>
-  )
+const PREVIEW_THEME_VARS: Record<"light" | "dark", CSSProperties> = {
+  light: {
+    "--color-paper": "#f5f6f3",
+    "--color-surface": "#ffffff",
+    "--color-soft": "#eef1ef",
+    "--color-raised": "#e8ecea",
+    "--color-line": "#d7ddd9",
+    "--color-line-strong": "#c4ccc7",
+    "--color-ink": "#18201d",
+    "--color-ink-2": "#47544f",
+    "--color-secondary": "#47544f",
+    "--color-muted": "#5d6964",
+    "--color-mineral": "#3d5d6e",
+    "--color-teal": "#35574e",
+    "--color-gold": "#8a6829",
+    "--color-gain": "#247350",
+  } as CSSProperties,
+  dark: {
+    "--color-paper": "#0b0e14",
+    "--color-surface": "#11161f",
+    "--color-soft": "#171d28",
+    "--color-raised": "#1e2634",
+    "--color-line": "#202938",
+    "--color-line-strong": "#2d394c",
+    "--color-ink": "#edf2f7",
+    "--color-ink-2": "#c2cedb",
+    "--color-secondary": "#9aa8b8",
+    "--color-muted": "#768699",
+    "--color-mineral": "#38bdf8",
+    "--color-teal": "#2dd4bf",
+    "--color-gold": "#f5b942",
+    "--color-gain": "#34d399",
+  } as CSSProperties,
 }
 
 export function RevenueBillingModule({
@@ -287,9 +167,13 @@ export function RevenueBillingModule({
   const [cpMaxUses, setCpMaxUses] = useState("100")
   const [cpAllowStack, setCpAllowStack] = useState(false)
 
-  // Reconciliation order filter
+  // Reconciliation order filter & Margin radar zone filter
+  const [marginZoneFilter, setMarginZoneFilter] = useState<MarginZoneFilter>("ALL")
+  const [previewTheme, setPreviewTheme] = useState<"light" | "dark">("light")
   const [orderStatusFilter, setOrderStatusFilter] = useState("ALL")
+  const [orderSearch, setOrderSearch] = useState("")
   const [manualMatchOrderCode, setManualMatchOrderCode] = useState<Record<string, string>>({})
+  const planFormInitializedRef = useRef(false)
 
   const canWrite = session.permissions.includes("finops:quota")
 
@@ -300,7 +184,7 @@ export function RevenueBillingModule({
       setPlanListPrice(p.listPriceVnd)
       setPlanSalePrice(p.salePriceVnd !== null ? String(p.salePriceVnd) : "")
       setPlanCampaignLabel(p.campaignLabel ?? "")
-      setPlanCampaignEnds(p.campaignEndsAtIso ? p.campaignEndsAtIso.slice(0, 16) : "")
+      setPlanCampaignEnds(isoToLocalDatetimeInput(p.campaignEndsAtIso))
       setPlanWeeklyQuota(p.weeklyTokenQuota)
       setPlanCtaTheme(p.ctaThemeOverride ?? "")
       setDisc3m(p.cycleDiscounts["3"])
@@ -310,7 +194,7 @@ export function RevenueBillingModule({
   )
 
   const loadDashboard = useCallback(
-    async (fxOverride?: number) => {
+    async (fxOverride?: number, rehydratePlanForm = false) => {
       setLoading(true)
       setError(null)
       try {
@@ -322,7 +206,10 @@ export function RevenueBillingModule({
         })
         setData(snap)
         setFxInput(String(snap.usdVndRate))
-        applyPlanToForm(snap.plans, editingPlanCode)
+        if (rehydratePlanForm || !planFormInitializedRef.current) {
+          applyPlanToForm(snap.plans, editingPlanCode)
+          planFormInitializedRef.current = true
+        }
       } catch (err) {
         setError((err as { message?: string })?.message ?? "Không thể tải dữ liệu Doanh thu & Gói cước.")
       } finally {
@@ -348,7 +235,10 @@ export function RevenueBillingModule({
         if (cancelled) return
         setData(snap)
         setFxInput(String(snap.usdVndRate))
-        applyPlanToForm(snap.plans, editingPlanCode)
+        if (!planFormInitializedRef.current) {
+          applyPlanToForm(snap.plans, editingPlanCode)
+          planFormInitializedRef.current = true
+        }
       } catch (err) {
         if (!cancelled) {
           setError((err as { message?: string })?.message ?? "Không thể tải dữ liệu Doanh thu & Gói cước.")
@@ -393,7 +283,7 @@ export function RevenueBillingModule({
       execute: async (token) => {
         await adminApi.updateBillingPlan(editingPlanCode, body, token)
         onNotify(`Đã phát hành cấu hình mới cho gói ${editingPlanCode} mà không cần deploy code!`)
-        void loadDashboard()
+        void loadDashboard(undefined, true)
       },
     })
   }
@@ -519,26 +409,42 @@ export function RevenueBillingModule({
     return { proBase, netPro, worstCogs, worstProfit, worstMarginPct }
   }, [data?.plans, cpType, cpValue, cpMaxVnd])
 
+  const filteredSubscribers = useMemo(() => {
+    if (!data) return []
+    if (marginZoneFilter === "ALL") return data.subscriberEconomics
+    return data.subscriberEconomics.filter((sub) => {
+      const isCrit = sub.lowMarginAlert || sub.marginPct < 30
+      if (marginZoneFilter === "CRIT") return isCrit
+      if (marginZoneFilter === "WATCH") return !isCrit && sub.marginPct < 65
+      return !isCrit && sub.marginPct >= 65
+    })
+  }, [data, marginZoneFilter])
+
   const filteredOrders = useMemo(() => {
     if (!data) return []
-    if (orderStatusFilter === "ALL") return data.recentOrders
-    return data.recentOrders.filter((o) => o.status === orderStatusFilter)
-  }, [data, orderStatusFilter])
-
-  const previewSceneKey: CtaSceneKey =
-    CTA_SCENE_OPTIONS.find((o) => o.value === planCtaTheme)?.sceneKey ?? "CERULEAN_NOON_SKY"
+    const q = orderSearch.trim().toLowerCase()
+    return data.recentOrders.filter((o) => {
+      if (orderStatusFilter !== "ALL" && o.status !== orderStatusFilter) return false
+      if (!q) return true
+      return (
+        o.orderCode.toLowerCase().includes(q) ||
+        o.userDisplayName.toLowerCase().includes(q) ||
+        o.userEmailMask.toLowerCase().includes(q)
+      )
+    })
+  }, [data, orderStatusFilter, orderSearch])
 
   return (
     <PanelDataBoundary loading={loading && !data} error={error} onRetry={() => void loadDashboard()}>
       {data && (
         <div className="space-y-4">
-          {/* Sub-Navigation & Global Filter Bar */}
+          {/* Sub-Navigation & Scoped Filter Bar */}
           <CobaltPanel className="p-3 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div role="tablist" aria-label="Phân hệ Doanh thu và Gói cước" className="flex flex-wrap items-center gap-1.5">
               {(
                 [
                   { id: "analytics", label: "Tổng quan Lãi/Lỗ & Radar", icon: TrendingUp },
-                  { id: "plans", label: "Bảng giá & Liquid-Glass CTA Studio", icon: Sparkles },
+                  { id: "plans", label: "Bảng giá & Cấu hình Gói cước", icon: Sparkles },
                   { id: "coupons", label: `Mã Giảm Giá (${data.coupons.length})`, icon: Tag },
                   {
                     id: "reconcile",
@@ -553,8 +459,10 @@ export function RevenueBillingModule({
                   <button
                     key={t.id}
                     type="button"
+                    role="tab"
+                    aria-selected={active}
                     onClick={() => setSubTab(t.id)}
-                    className={`inline-flex items-center gap-1.5 h-8.5 px-3 rounded-[6px] text-[12.5px] font-medium transition-colors cursor-pointer ${
+                    className={`inline-flex items-center gap-1.5 h-8.5 px-3 rounded-[6px] text-[12.5px] font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1E56D9] ${
                       active
                         ? "bg-[#1E56D9] text-white"
                         : "text-[#334155] hover:bg-[#F1F5F9]"
@@ -568,145 +476,84 @@ export function RevenueBillingModule({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <CobaltSelect
-                value={String(days)}
-                onChange={(v) => setDays(Number(v))}
-                options={[
-                  { value: "7", label: "7 ngày qua" },
-                  { value: "30", label: "30 ngày qua" },
-                  { value: "90", label: "90 ngày qua" },
-                ]}
-              />
-              <CobaltSelect
-                value={planFilter}
-                onChange={setPlanFilter}
-                options={[
-                  { value: "ALL", label: "Tất cả gói" },
-                  { value: "PRO", label: "Chỉ gói Pro" },
-                  { value: "PREMIUM", label: "Chỉ gói Premium" },
-                ]}
-              />
-              <div className="inline-flex items-center gap-1 rounded-[6px] border border-[#CBD5E1] bg-white px-2 h-8 text-[11.5px]">
+              {subTab === "analytics" && (
+                <>
+                  <CobaltSelect
+                    ariaLabel="Khoảng thời gian thống kê"
+                    value={String(days)}
+                    onChange={(v) => setDays(Number(v))}
+                    options={[
+                      { value: "7", label: "7 ngày qua" },
+                      { value: "30", label: "30 ngày qua" },
+                      { value: "90", label: "90 ngày qua" },
+                    ]}
+                  />
+                  <CobaltSelect
+                    ariaLabel="Lọc theo gói thuê bao"
+                    value={planFilter}
+                    onChange={setPlanFilter}
+                    options={[
+                      { value: "ALL", label: "Tất cả gói" },
+                      { value: "PRO", label: "Chỉ gói Pro" },
+                      { value: "PREMIUM", label: "Chỉ gói Premium" },
+                    ]}
+                  />
+                </>
+              )}
+              <label className="inline-flex items-center gap-1 rounded-[6px] border border-[#CBD5E1] bg-white px-2 h-8 text-[11.5px] focus-within:border-[#1E56D9]">
                 <span className="text-[#64748B]">USD/VND:</span>
                 <input
                   type="number"
+                  aria-label="Tỷ giá quy đổi USD sang VND"
                   value={fxInput}
                   onChange={(e) => setFxInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                      e.preventDefault()
+                      void loadDashboard(Number(fxInput) || 26_500)
+                    }
+                  }}
                   onBlur={() => void loadDashboard(Number(fxInput) || 26_500)}
                   className="w-16 font-mono font-semibold text-[#0F172A] outline-none tabular-nums"
                 />
-              </div>
-              <CobaltButton variant="secondary" size="sm" onClick={() => void loadDashboard()}>
-                <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+              </label>
+              <CobaltButton
+                variant="secondary"
+                size="sm"
+                title="Làm mới dữ liệu tài chính"
+                ariaLabel="Làm mới dữ liệu tài chính"
+                onClick={() => void loadDashboard()}
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} aria-hidden="true" />
               </CobaltButton>
             </div>
           </CobaltPanel>
 
           {subTab === "analytics" && (
             <>
-              {/* 6 Executive KPI Strip */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-6 gap-3">
-                <CobaltPanel className="p-3.5 space-y-1">
-                  <div className="text-[11.5px] font-medium text-[#64748B]">Doanh thu thuần thực thu</div>
-                  <div className="text-[19px] font-bold font-mono tabular-nums text-[#0F172A]">
-                    <OdometerValue value={data.kpis.netCollectedRevenueVnd} suffix="₫" />
-                  </div>
-                  <div className="text-[11px] text-[#475569] tabular-nums">
-                    {data.kpis.revenueGrowthPct >= 0 ? "+" : ""}
-                    {data.kpis.revenueGrowthPct}% so kỳ trước · Hoàn: {fmtCompactVnd(data.kpis.refundedVnd)}
-                  </div>
-                </CobaltPanel>
+              {/* 1. Connected 4-Column CFO Executive Ribbon + 21-day Sparklines + AI Cost Efficiency Bar */}
+              <ExecutiveFinOpsRibbon
+                data={data}
+                onJumpReconcile={() => setSubTab("reconcile")}
+              />
 
-                <CobaltPanel className="p-3.5 space-y-1">
-                  <div className="text-[11.5px] font-medium text-[#64748B]">Lãi gộp AI & Biên gộp</div>
-                  <div className="flex items-baseline gap-2">
-                    <span className="text-[20px] font-bold font-mono tabular-nums text-[#0F172A]">
-                      {fmtCompactVnd(data.kpis.grossProfitVnd)}
-                    </span>
-                    <StatusBadge
-                      tone={
-                        data.kpis.grossMarginPct >= 65
-                          ? "good"
-                          : data.kpis.grossMarginPct >= 40
-                            ? "warn"
-                            : "crit"
-                      }
-                    >
-                      {data.kpis.grossMarginPct}%
-                    </StatusBadge>
-                  </div>
-                  <div className="text-[11px] text-[#475569] tabular-nums">
-                    Vốn Paid: {fmtCompactVnd(data.kpis.paidUsersAiCostVnd)} · Nuôi Free:{" "}
-                    {fmtCompactVnd(data.kpis.freeUsersAiCostVnd)}
-                  </div>
-                </CobaltPanel>
-
-                <CobaltPanel className="p-3.5 space-y-1">
-                  <div className="text-[11.5px] font-medium text-[#64748B]">MRR / ARR định kỳ</div>
-                  <div className="text-[19px] font-bold font-mono tabular-nums text-[#1E56D9]">
-                    <OdometerValue value={data.kpis.mrrVnd} suffix="₫" />
-                  </div>
-                  <div className="text-[11px] text-[#475569] tabular-nums">
-                    ARR: {fmtCompactVnd(data.kpis.arrVnd)} / năm
-                  </div>
-                </CobaltPanel>
-
-                <CobaltPanel className="p-3.5 space-y-1">
-                  <div className="text-[11.5px] font-medium text-[#64748B]">Thuê bao & Chuyển đổi</div>
-                  <div className="text-[20px] font-bold font-mono tabular-nums text-[#0F172A]">
-                    {data.kpis.paidSubscribersCount}{" "}
-                    <span className="text-[12px] font-normal text-[#64748B]">
-                      ({data.kpis.proSubscribers} Pro · {data.kpis.premiumSubscribers} Prem)
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-[#475569] tabular-nums">
-                    Conv: {data.kpis.freeToPaidConversionPct}% · Churn: {data.kpis.churnRatePct}%
-                  </div>
-                </CobaltPanel>
-
-                <CobaltPanel className="p-3.5 space-y-1">
-                  <div className="text-[11.5px] font-medium text-[#64748B]">Trợ giá Sale & Coupon</div>
-                  <div className="text-[20px] font-bold font-mono tabular-nums text-[#0F172A]">
-                    {fmtCompactVnd(data.kpis.promoBurnTotalVnd)}
-                  </div>
-                  <div className="text-[11px] text-[#0D9488] tabular-nums">
-                    Thu về từ đơn có mã: {fmtCompactVnd(data.kpis.couponDrivenNetRevenueVnd)}
-                  </div>
-                </CobaltPanel>
-
-                <CobaltPanel className="p-3.5 space-y-1">
-                  <div className="text-[11.5px] font-medium text-[#64748B]">Đối soát & Hao hụt Stream</div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-[20px] font-bold font-mono tabular-nums text-[#0F172A]">
-                      {data.kpis.attentionItemsCount}
-                    </span>
-                    <StatusBadge tone={data.kpis.attentionItemsCount === 0 ? "good" : "warn"}>
-                      {data.kpis.attentionItemsCount === 0 ? "Khớp 100%" : "Cần rà soát"}
-                    </StatusBadge>
-                  </div>
-                  <div className="text-[11px] text-[#475569] tabular-nums">
-                    Hao hụt lỗi stream: {fmtCompactVnd(data.kpis.wastedAiCostVnd)} ({data.kpis.wasteRatioPct}%)
-                  </div>
-                </CobaltPanel>
-              </div>
-
-              {/* Charts Row 1: Revenue vs COGS Paired Chart + MRR Waterfall */}
+              {/* 2. Charts Row 1: Paired Single-Axis Revenue/COGS + Margin Curve SVG & Stepped MRR Bridge Waterfall */}
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
                 <CobaltPanel className="lg:col-span-8 p-4">
-                  <RevenueVsCogsPairedChart series={data.dailySeries} />
+                  <RevenueCogsMarginSvgChart series={data.dailySeries} />
                 </CobaltPanel>
                 <CobaltPanel className="lg:col-span-4 p-4">
-                  <MrrWaterfallPanel waterfall={data.mrrWaterfall} />
+                  <MrrBridgeWaterfallSvg waterfall={data.mrrWaterfall} />
                 </CobaltPanel>
               </div>
 
-              {/* Charts Row 2: Subscriber Unit Economics Radar + Paywall Funnel */}
+              {/* 3. Charts Row 2: Subscriber Margin Health Strip + Radar Table & Tapered Paywall Funnel */}
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
                 <CobaltPanel className="lg:col-span-8 p-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 className="text-[14px] font-semibold text-[#0F172A]">
-                        Radar Lãi/Lỗ Từng Thuê Bao (Subscriber Unit Economics Matrix)
+                        Radar Lãi/Lỗ Từng Thuê Bao
                       </h3>
                       <p className="text-[11.5px] text-[#64748B]">
                         Sắp xếp từ biên lợi nhuận thấp nhất lên cao nhất để phát hiện tức thời tài khoản tiêu thụ vượt biên (&lt; 30%)
@@ -715,9 +562,19 @@ export function RevenueBillingModule({
                     <StatusBadge tone="cobalt">{data.subscriberEconomics.length} thuê bao Active</StatusBadge>
                   </div>
 
+                  <SubscriberMarginHealthStrip
+                    subscribers={data.subscriberEconomics}
+                    zoneFilter={marginZoneFilter}
+                    onChangeZone={setMarginZoneFilter}
+                  />
+
                   {data.subscriberEconomics.length === 0 ? (
                     <div className="py-10 text-center text-[12.5px] text-[#64748B]">
                       Chưa có thuê bao trả phí đang hoạt động trong bộ lọc hiện tại.
+                    </div>
+                  ) : filteredSubscribers.length === 0 ? (
+                    <div className="py-8 text-center text-[12.5px] text-[#64748B]">
+                      Không có thuê bao nào nằm trong nhóm biên lãi đang chọn.
                     </div>
                   ) : (
                     <div className="overflow-x-auto">
@@ -735,111 +592,104 @@ export function RevenueBillingModule({
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[#F1F5F9]">
-                          {data.subscriberEconomics.map((sub) => (
-                            <tr key={sub.userId} className="hover:bg-[#F8FAFC]">
-                              <td className="py-2 pr-3">
-                                <div className="font-medium text-[#0F172A]">{sub.displayName}</div>
-                                <div className="text-[10.5px] font-mono text-[#64748B]">{sub.emailMask}</div>
-                              </td>
-                              <td className="py-2 px-2">
-                                <StatusBadge tone={sub.planCode === "PREMIUM" ? "warn" : "cobalt"}>
-                                  {sub.planCode} ({sub.cycleMonths}M)
-                                </StatusBadge>
-                              </td>
-                              <td className="py-2 px-2 text-right font-mono text-[#0F172A]">
-                                {fmtVnd(sub.monthlyRevenueVnd)}
-                              </td>
-                              <td className="py-2 px-2 text-right font-mono text-[#C2410C]">
-                                {fmtVnd(sub.aiCogsVnd)}
-                              </td>
-                              <td className="py-2 px-2 text-right font-mono font-semibold text-[#0F172A]">
-                                {fmtVnd(sub.netProfitVnd)}
-                              </td>
-                              <td className="py-2 px-2 text-right">
-                                <StatusBadge
-                                  tone={sub.lowMarginAlert ? "crit" : sub.marginPct < 55 ? "warn" : "good"}
-                                >
-                                  {sub.marginPct}%
-                                </StatusBadge>
-                              </td>
-                              <td className="py-2 px-2 text-right font-mono text-[#334155]">
-                                {sub.weekUsedPct}% ({fmtTokens(sub.weekUsedTokens)})
-                              </td>
-                              {canWrite && (
-                                <td className="py-2 pl-2 text-right">
-                                  <CobaltButton
-                                    variant="ghost"
-                                    size="sm"
-                                    onClick={() =>
-                                      triggerReconcile({
-                                        action: "RESET_USER_WEEKLY_METER",
-                                        targetUserId: sub.userId,
-                                        summary: `Làm mới đồng hồ Token tuần về 0% cho ${sub.emailMask}`,
-                                      })
-                                    }
-                                  >
-                                    <RotateCcw className="w-3 h-3 mr-1" />
-                                    Reset 0%
-                                  </CobaltButton>
+                          {filteredSubscribers.map((sub) => {
+                            const costRatioPct =
+                              sub.monthlyRevenueVnd > 0
+                                ? Math.min(100, Math.max(2, Math.round((sub.aiCogsVnd / sub.monthlyRevenueVnd) * 100)))
+                                : sub.aiCogsVnd > 0
+                                  ? 100
+                                  : 0
+                            const costBarColor =
+                              sub.lowMarginAlert || sub.marginPct < 30
+                                ? FINOPS_PALETTE.crimson
+                                : sub.marginPct < 65
+                                  ? FINOPS_PALETTE.amber
+                                  : FINOPS_PALETTE.teal
+                            const weekBarPct = Math.min(100, Math.max(0, sub.weekUsedPct))
+                            return (
+                              <tr key={sub.userId} className="hover:bg-[#F8FAFC]">
+                                <td className="py-2 pr-3">
+                                  <div className="font-medium text-[#0F172A]">{sub.displayName}</div>
+                                  <div className="text-[10.5px] font-mono text-[#64748B]">{sub.emailMask}</div>
                                 </td>
-                              )}
-                            </tr>
-                          ))}
+                                <td className="py-2 px-2">
+                                  <StatusBadge tone={sub.planCode === "PREMIUM" ? "warn" : "cobalt"}>
+                                    {sub.planCode} ({sub.cycleMonths}M)
+                                  </StatusBadge>
+                                </td>
+                                <td className="py-2 px-2 text-right font-mono text-[#0F172A]">
+                                  {fmtVnd(sub.monthlyRevenueVnd)}
+                                </td>
+                                <td className="py-2 px-2 text-right">
+                                  <div className="font-mono text-[#C2410C]">{fmtVnd(sub.aiCogsVnd)}</div>
+                                  <div
+                                    title={`Vốn AI bằng ${costRatioPct}% doanh thu tháng`}
+                                    className="mt-1 ml-auto h-1 w-14 rounded-full bg-[#F1F5F9] overflow-hidden"
+                                  >
+                                    <div
+                                      style={{ width: `${costRatioPct}%`, backgroundColor: costBarColor }}
+                                      className="h-full rounded-full"
+                                    />
+                                  </div>
+                                </td>
+                                <td className="py-2 px-2 text-right font-mono font-semibold text-[#0F172A]">
+                                  {fmtVnd(sub.netProfitVnd)}
+                                </td>
+                                <td className="py-2 px-2 text-right">
+                                  <StatusBadge
+                                    tone={sub.lowMarginAlert || sub.marginPct < 30 ? "crit" : sub.marginPct < 65 ? "warn" : "good"}
+                                  >
+                                    {sub.marginPct}%
+                                  </StatusBadge>
+                                </td>
+                                <td className="py-2 px-2 text-right">
+                                  <div className="font-mono text-[#334155]">
+                                    {sub.weekUsedPct}% ({fmtTokens(sub.weekUsedTokens)})
+                                  </div>
+                                  <div className="mt-1 ml-auto h-1 w-16 rounded-full bg-[#F1F5F9] overflow-hidden">
+                                    <div
+                                      style={{
+                                        width: `${weekBarPct}%`,
+                                        backgroundColor:
+                                          weekBarPct >= 90
+                                            ? FINOPS_PALETTE.crimson
+                                            : weekBarPct >= 70
+                                              ? FINOPS_PALETTE.amber
+                                              : FINOPS_PALETTE.cobalt,
+                                      }}
+                                      className="h-full rounded-full"
+                                    />
+                                  </div>
+                                </td>
+                                {canWrite && (
+                                  <td className="py-2 pl-2 text-right">
+                                    <CobaltButton
+                                      variant="ghost"
+                                      size="sm"
+                                      onClick={() =>
+                                        triggerReconcile({
+                                          action: "RESET_USER_WEEKLY_METER",
+                                          targetUserId: sub.userId,
+                                          summary: `Làm mới đồng hồ Token tuần về 0% cho ${sub.emailMask}`,
+                                        })
+                                      }
+                                    >
+                                      <RotateCcw className="w-3 h-3 mr-1" />
+                                      Reset 0%
+                                    </CobaltButton>
+                                  </td>
+                                )}
+                              </tr>
+                            )
+                          })}
                         </tbody>
                       </table>
                     </div>
                   )}
                 </CobaltPanel>
 
-                <CobaltPanel className="lg:col-span-4 p-4 space-y-3">
-                  <div>
-                    <h3 className="text-[14px] font-semibold text-[#0F172A]">
-                      Phễu Chuyển Đổi Paywall & Độ Trễ VietQR
-                    </h3>
-                    <p className="text-[11.5px] text-[#64748B]">
-                      Đo hành trình từ lúc chạm ngưỡng đồng hồ đến khi tiền về mở khóa
-                    </p>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <div className="rounded-[6px] bg-[#F8FAFC] border border-[#E2E8F0] p-2.5">
-                      <div className="text-[10.5px] text-[#64748B]">Tốc độ mở khóa P50</div>
-                      <div className="text-[16px] font-mono font-bold text-[#0F172A] tabular-nums">
-                        {data.funnel.p50UnlockSeconds !== null ? `${data.funnel.p50UnlockSeconds}s` : "—"}
-                      </div>
-                    </div>
-                    <div className="rounded-[6px] bg-[#F8FAFC] border border-[#E2E8F0] p-2.5">
-                      <div className="text-[10.5px] text-[#64748B]">Tốc độ mở khóa P95</div>
-                      <div className="text-[16px] font-mono font-bold text-[#0F172A] tabular-nums">
-                        {data.funnel.p95UnlockSeconds !== null ? `${data.funnel.p95UnlockSeconds}s` : "—"}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="space-y-2.5 pt-1">
-                    {(() => {
-                      const topCount = Math.max(1, ...data.funnel.stages.map((s) => s.count))
-                      return data.funnel.stages.map((st) => (
-                        <div key={st.key} className="space-y-1">
-                          <div className="flex items-center justify-between text-[12px]">
-                            <span className="text-[#334155]">{st.label}</span>
-                            <span className="font-mono font-semibold tabular-nums text-[#0F172A]">
-                              {st.count.toLocaleString("vi-VN")}
-                            </span>
-                          </div>
-                          <div className="h-2 rounded-full bg-[#F1F5F9] overflow-hidden">
-                            <div
-                              style={{
-                                width: `${Math.max(st.count > 0 ? 4 : 0, (st.count / topCount) * 100)}%`,
-                                backgroundColor: PALETTE.revenueCobalt,
-                              }}
-                              className="h-full rounded-full"
-                            />
-                          </div>
-                        </div>
-                      ))
-                    })()}
-                  </div>
+                <CobaltPanel className="lg:col-span-4 p-4">
+                  <PaywallConversionFunnelSvg funnel={data.funnel} />
                 </CobaltPanel>
               </div>
             </>
@@ -852,7 +702,7 @@ export function RevenueBillingModule({
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E2E8F0]">
                   <div>
                     <h3 className="text-[15px] font-semibold text-[#0F172A]">
-                      Cấu Hình Trực Tiếp Gói Cước, Giá Chiến Dịch & Cảnh Kính CTA
+                      Cấu Hình Trực Tiếp Gói Cước & Giá Chiến Dịch
                     </h3>
                     <p className="text-[12px] text-[#64748B]">
                       Mọi thay đổi phát hành có hiệu lực tức thời trên toàn sàn mà không cần sửa code hay build lại
@@ -896,8 +746,8 @@ export function RevenueBillingModule({
                       disabled={editingPlanCode === "FREE" || !canWrite}
                       value={planSalePrice}
                       onChange={(e) => setPlanSalePrice(e.target.value)}
-                      placeholder="VD: 79000"
-                      className="w-full h-9 rounded-[6px] border border-[#CBD5E1] px-3 font-mono text-[#0F172A] disabled:bg-[#F1F5F9]"
+                      placeholder="VD: 75000"
+                      className="w-full h-9 rounded-[6px] border border-[#CBD5E1] px-3 font-mono text-[#0F172A] placeholder:font-sans disabled:bg-[#F1F5F9]"
                     />
                   </label>
 
@@ -908,7 +758,7 @@ export function RevenueBillingModule({
                       disabled={editingPlanCode === "FREE" || !canWrite}
                       value={planCampaignLabel}
                       onChange={(e) => setPlanCampaignLabel(e.target.value)}
-                      placeholder="VD: Ưu đãi Khai Xuân -20%"
+                      placeholder="VD: Ưu đãi ra mắt"
                       className="w-full h-9 rounded-[6px] border border-[#CBD5E1] px-3 text-[#0F172A] disabled:bg-[#F1F5F9]"
                     />
                   </label>
@@ -924,8 +774,13 @@ export function RevenueBillingModule({
                     />
                   </label>
 
-                  <label className="space-y-1">
-                    <span className="font-medium text-[#334155]">Hạn mức Token Quy đổi / Tuần</span>
+                  <label className="space-y-1 sm:col-span-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-medium text-[#334155]">Hạn mức Token Quy đổi / Tuần</span>
+                      <span className="text-[11.5px] font-medium text-[#1E56D9] tabular-nums">
+                        Hiển thị trên bảng giá: ~{formatMonthlyTokensVi(planWeeklyQuota)} tokens / tháng
+                      </span>
+                    </div>
                     <input
                       type="number"
                       disabled={!canWrite}
@@ -933,22 +788,6 @@ export function RevenueBillingModule({
                       onChange={(e) => setPlanWeeklyQuota(Number(e.target.value))}
                       className="w-full h-9 rounded-[6px] border border-[#CBD5E1] px-3 font-mono text-[#0F172A]"
                     />
-                  </label>
-
-                  <label className="space-y-1">
-                    <span className="font-medium text-[#334155]">Chủ đề Kính Khí Quyển CTA</span>
-                    <select
-                      disabled={!canWrite}
-                      value={planCtaTheme}
-                      onChange={(e) => setPlanCtaTheme(e.target.value)}
-                      className="w-full h-9 rounded-[6px] border border-[#CBD5E1] px-2.5 text-[#0F172A] bg-white"
-                    >
-                      {CTA_SCENE_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
                   </label>
 
                   {editingPlanCode !== "FREE" && (
@@ -989,57 +828,113 @@ export function RevenueBillingModule({
 
               {/* Live Preview & Margin Guardrail Panel */}
               <CobaltPanel className="lg:col-span-5 p-5 space-y-4">
-                <div>
-                  <h3 className="text-[14.5px] font-semibold text-[#0F172A]">
-                    Xem Trước Trực Tiếp Liquid-Glass CTA & Kiểm Định Biên Lãi
-                  </h3>
-                  <p className="text-[12px] text-[#64748B]">
-                    Mô phỏng chính xác giao diện kính quang học người dùng nhìn thấy
-                  </p>
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h3 className="text-[14.5px] font-semibold text-[#0F172A]">
+                      Xem Trước Trực Tiếp CTA ({editingPlanCode}) & Biên Lãi
+                    </h3>
+                    <p className="text-[12px] text-[#64748B]">
+                      Đúng gói đang chỉnh sửa, hạn mức quy đổi tháng và giá hiệu lực
+                    </p>
+                  </div>
+                  <div className="inline-flex rounded-[6px] border border-[#CBD5E1] bg-[#F8FAFC] p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewTheme("light")}
+                      className={`rounded-[4px] px-2 py-1 font-medium transition-colors cursor-pointer ${
+                        previewTheme === "light"
+                          ? "bg-white text-[#0F172A] shadow-xs"
+                          : "text-[#64748B] hover:text-[#0F172A]"
+                      }`}
+                    >
+                      Sáng
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewTheme("dark")}
+                      className={`rounded-[4px] px-2 py-1 font-medium transition-colors cursor-pointer ${
+                        previewTheme === "dark"
+                          ? "bg-[#0F172A] text-white"
+                          : "text-[#64748B] hover:text-[#0F172A]"
+                      }`}
+                    >
+                      Tối
+                    </button>
+                  </div>
                 </div>
 
-                <AtmosphericUpgradeCTA
-                  atmosphere={{
-                    sceneKey: previewSceneKey,
-                    season: "WINTER",
-                    regionLabel: "TP.HCM",
-                    isRainy: previewSceneKey === "MISTY_RAIN_GLASS",
-                    temperatureC: 27,
-                    headlineVi:
-                      previewSceneKey === "FESTIVE_ROYAL_GLASS"
-                        ? "Ưu đãi đặc biệt mùa lễ hội"
-                        : previewSceneKey === "MISTY_RAIN_GLASS"
-                          ? "TP.HCM đang đón mưa dịu"
-                          : "Nâng cấp trải nghiệm phân tích AIInvest",
-                    sublineVi: "Mở rộng hạn mức nghiên cứu chuyên sâu · Thanh toán VietQR tức thời 3 giây",
-                  }}
-                  proPlan={{
-                    code: "PRO",
-                    displayName: "Pro",
-                    tagline: "",
-                    badgeLabel: "Phổ biến nhất",
-                    listPriceVnd: editingPlanCode === "PRO" ? planListPrice : 99_000,
-                    salePriceVnd:
-                      editingPlanCode === "PRO" && planSalePrice.trim()
+                {(() => {
+                  const previewTarget: "PRO" | "PREMIUM" =
+                    editingPlanCode === "PREMIUM" ? "PREMIUM" : "PRO"
+                  const freeRef = data.plans.find((p) => p.code === "FREE")
+                  const proRef = data.plans.find((p) => p.code === "PRO")
+                  const livePrice =
+                    editingPlanCode === "FREE"
+                      ? (proRef?.salePriceVnd ?? proRef?.listPriceVnd ?? 75_000)
+                      : planSalePrice.trim() !== ""
                         ? Number(planSalePrice)
-                        : null,
-                    effectiveMonthlyVnd:
-                      editingPlanCode === "PRO" && planSalePrice.trim()
-                        ? Number(planSalePrice)
-                        : editingPlanCode === "PRO"
-                          ? planListPrice
-                          : 99_000,
-                    campaignActive: Boolean(editingPlanCode === "PRO" && planSalePrice.trim()),
-                    campaignLabel: planCampaignLabel.trim() || null,
-                    campaignEndsAtIso: null,
-                    weeklyTokenQuota: planWeeklyQuota,
-                    cycleDiscounts: { "1": 0, "3": disc3m, "12": disc12m },
-                    entitlements: { fullAccess: true },
-                  }}
-                  currentPlanCode="FREE"
-                  variant="popover"
-                  onUpgradeClick={() => {}}
-                />
+                        : planListPrice
+                  const liveListPrice =
+                    editingPlanCode === "FREE"
+                      ? (proRef?.listPriceVnd ?? 99_000)
+                      : planListPrice
+                  const liveWeeklyQuota =
+                    editingPlanCode === "FREE"
+                      ? (proRef?.weeklyTokenQuota ?? 2_200_000)
+                      : planWeeklyQuota
+                  const liveFreeWeekly =
+                    editingPlanCode === "FREE"
+                      ? planWeeklyQuota
+                      : (freeRef?.weeklyTokenQuota ?? 187_500)
+                  const liveProWeekly =
+                    editingPlanCode === "PRO"
+                      ? planWeeklyQuota
+                      : (proRef?.weeklyTokenQuota ?? 2_200_000)
+                  return (
+                    <div
+                      style={PREVIEW_THEME_VARS[previewTheme]}
+                      className={`rounded-[10px] border p-3.5 space-y-3 ${
+                        previewTheme === "dark"
+                          ? "border-[#202938] bg-[#11161F]"
+                          : "border-[#E2E8F0] bg-[#FFFFFF]"
+                      }`}
+                    >
+                      <AtmosphericUpgradeCTA
+                        currentPlanCode={previewTarget === "PREMIUM" ? "PRO" : "FREE"}
+                        targetPlanCode={previewTarget}
+                        priceVnd={livePrice}
+                        listPriceVnd={liveListPrice}
+                        campaignLabel={planCampaignLabel.trim() || null}
+                        targetWeeklyQuota={liveWeeklyQuota}
+                        freeWeeklyQuota={liveFreeWeekly}
+                        proWeeklyQuota={liveProWeekly}
+                        variant="popover"
+                        onClick={() => {}}
+                      />
+                      <div className="max-w-[232px]">
+                        <div
+                          className={`mb-1 text-[10.5px] font-medium ${
+                            previewTheme === "dark" ? "text-[#9AA8B8]" : "text-[#64748B]"
+                          }`}
+                        >
+                          Bản thu gọn trên thanh điều hướng (Sidebar):
+                        </div>
+                        <AtmosphericUpgradeCTA
+                          currentPlanCode={previewTarget === "PREMIUM" ? "PRO" : "FREE"}
+                          targetPlanCode={previewTarget}
+                          priceVnd={livePrice}
+                          listPriceVnd={liveListPrice}
+                          campaignLabel={planCampaignLabel.trim() || null}
+                          targetWeeklyQuota={liveWeeklyQuota}
+                          freeWeeklyQuota={liveFreeWeekly}
+                          proWeeklyQuota={liveProWeekly}
+                          variant="sidebar"
+                          onClick={() => {}}
+                        />
+                      </div>
+                    </div>
+                  )
+                })()}
 
                 {(() => {
                   const worstMonthlyCogs = Math.round(
@@ -1106,17 +1001,19 @@ export function RevenueBillingModule({
                         className="w-full h-9 rounded-[6px] border border-[#CBD5E1] px-3 font-mono uppercase text-[#0F172A]"
                       />
                     </label>
-                    <label className="space-y-1">
-                      <span className="font-medium text-[#334155]">Hình thức giảm</span>
-                      <select
+                    <div className="space-y-1">
+                      <span className="block font-medium text-[#334155]">Hình thức giảm</span>
+                      <CobaltSelect
+                        ariaLabel="Hình thức giảm giá"
                         value={cpType}
-                        onChange={(e) => setCpType(e.target.value as "PERCENTAGE" | "FIXED_VND")}
-                        className="w-full h-9 rounded-[6px] border border-[#CBD5E1] px-2.5 bg-white text-[#0F172A]"
-                      >
-                        <option value="PERCENTAGE">Theo phần trăm (%)</option>
-                        <option value="FIXED_VND">Trừ tiền mặt (VND)</option>
-                      </select>
-                    </label>
+                        onChange={(v) => setCpType(v as "PERCENTAGE" | "FIXED_VND")}
+                        className="w-full"
+                        options={[
+                          { value: "PERCENTAGE", label: "Theo phần trăm (%)" },
+                          { value: "FIXED_VND", label: "Trừ tiền mặt (VND)" },
+                        ]}
+                      />
+                    </div>
                     <label className="space-y-1">
                       <span className="font-medium text-[#334155]">
                         Mức giảm ({cpType === "PERCENTAGE" ? "1–100%" : "VND"})
@@ -1135,7 +1032,7 @@ export function RevenueBillingModule({
                         value={cpMaxVnd}
                         onChange={(e) => setCpMaxVnd(e.target.value)}
                         placeholder="Không giới hạn"
-                        className="w-full h-9 rounded-[6px] border border-[#CBD5E1] px-3 font-mono text-[#0F172A]"
+                        className="w-full h-9 rounded-[6px] border border-[#CBD5E1] px-3 font-mono text-[#0F172A] placeholder:font-sans"
                       />
                     </label>
                     <label className="space-y-1">
@@ -1145,7 +1042,7 @@ export function RevenueBillingModule({
                         value={cpMaxUses}
                         onChange={(e) => setCpMaxUses(e.target.value)}
                         placeholder="Để trống = Không giới hạn"
-                        className="w-full h-9 rounded-[6px] border border-[#CBD5E1] px-3 font-mono text-[#0F172A]"
+                        className="w-full h-9 rounded-[6px] border border-[#CBD5E1] px-3 font-mono text-[#0F172A] placeholder:font-sans"
                       />
                     </label>
                     <label className="space-y-1">
@@ -1230,15 +1127,22 @@ export function RevenueBillingModule({
                                 <div className="text-[10.5px] text-[#64748B]">{c.description}</div>
                               )}
                             </td>
-                            <td className="py-2.5 px-2 font-mono font-semibold text-[#0D9488]">
+                            <td className="py-2.5 px-2 font-mono font-semibold text-[#0E856F]">
                               {c.discountType === "PERCENTAGE"
                                 ? `-${c.discountValue}%`
                                 : `-${fmtVnd(c.discountValue)}`}
                             </td>
-                            <td className="py-2.5 px-2 font-mono text-[#334155]">
-                              {c.usedCount} đã thanh toán
-                              {c.reservedCount > 0 ? ` (+${c.reservedCount} giữ QR)` : ""} /{" "}
-                              {c.maxRedemptions ?? "∞"}
+                            <td className="py-2.5 px-2 text-[#334155]">
+                              <span className="font-mono font-semibold">{c.usedCount}</span> đã thanh toán
+                              {c.reservedCount > 0 ? (
+                                <>
+                                  {" "}
+                                  (<span className="font-mono">+{c.reservedCount}</span> giữ QR)
+                                </>
+                              ) : (
+                                ""
+                              )}{" "}
+                              / <span className="font-mono">{c.maxRedemptions ?? "∞"}</span>
                             </td>
                             <td className="py-2.5 px-2 text-[#475569]">
                               {c.allowStackWithCampaign ? "Có" : "Không"}
@@ -1277,7 +1181,7 @@ export function RevenueBillingModule({
               {data.orphanWebhooks.length > 0 && (
                 <CobaltPanel className="p-4 space-y-3 border-[#F59E0B]">
                   <div className="flex items-center gap-2">
-                    <AlertTriangle className="w-4 h-4 text-[#D97706]" />
+                    <AlertTriangle className="w-4 h-4 text-[#B45309]" />
                     <h3 className="text-[14px] font-semibold text-[#0F172A]">
                       Giao Dịch Ngân Hàng Cần Rà Soát / Thiếu Mã Đơn ({data.orphanWebhooks.length})
                     </h3>
@@ -1300,7 +1204,7 @@ export function RevenueBillingModule({
                             <td className="py-2 pr-3 font-mono text-[#0F172A]">
                               {w.provider} · {w.gatewayTxId}
                             </td>
-                            <td className="py-2 px-2 text-right font-mono font-semibold text-[#0D9488]">
+                            <td className="py-2 px-2 text-right font-mono font-semibold text-[#0E856F]">
                               {fmtVnd(w.amountVnd)}
                             </td>
                             <td className="py-2 px-2 font-mono text-[11px] text-[#334155]">
@@ -1314,6 +1218,7 @@ export function RevenueBillingModule({
                                 <div className="inline-flex items-center gap-1.5">
                                   <input
                                     type="text"
+                                    aria-label={`Nhập mã đơn cần khớp cho giao dịch ${w.gatewayTxId}`}
                                     placeholder="AII..."
                                     value={manualMatchOrderCode[w.id] ?? w.orderCode ?? ""}
                                     onChange={(e) =>
@@ -1366,19 +1271,33 @@ export function RevenueBillingModule({
                   <h3 className="text-[14.5px] font-semibold text-[#0F172A]">
                     Sổ Cái Đơn Hàng VietQR & Xử Lý Tiền Dư / Hoàn Tiền ({filteredOrders.length})
                   </h3>
-                  <CobaltSelect
-                    value={orderStatusFilter}
-                    onChange={setOrderStatusFilter}
-                    options={[
-                      { value: "ALL", label: "Tất cả trạng thái" },
-                      { value: "PAID", label: "Đã thanh toán (PAID)" },
-                      { value: "PAID_LATE_REVIVED", label: "Tiền về muộn tự phục hồi" },
-                      { value: "OVERPAID_FLAGGED", label: "Chuyển dư / Chuyển đúp" },
-                      { value: "UNDERPAID", label: "Chuyển thiếu (UNDERPAID)" },
-                      { value: "PENDING", label: "Đang chờ quét QR" },
-                      { value: "REFUNDED", label: "Đã hoàn tiền" },
-                    ]}
-                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative">
+                      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#64748B]" />
+                      <input
+                        type="search"
+                        aria-label="Tìm theo mã đơn, tên hoặc email khách hàng"
+                        value={orderSearch}
+                        onChange={(e) => setOrderSearch(e.target.value)}
+                        placeholder="Tìm mã đơn / khách hàng…"
+                        className="h-8 w-52 rounded-[6px] border border-[#CBD5E1] bg-white pl-8 pr-2.5 text-[12px] text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#1E56D9] focus:outline-none"
+                      />
+                    </div>
+                    <CobaltSelect
+                      ariaLabel="Lọc trạng thái đơn hàng"
+                      value={orderStatusFilter}
+                      onChange={setOrderStatusFilter}
+                      options={[
+                        { value: "ALL", label: "Tất cả trạng thái" },
+                        { value: "PAID", label: "Đã thanh toán" },
+                        { value: "PAID_LATE_REVIVED", label: "Tiền về muộn tự phục hồi" },
+                        { value: "OVERPAID_FLAGGED", label: "Chuyển dư / Chuyển đúp" },
+                        { value: "UNDERPAID", label: "Chuyển thiếu" },
+                        { value: "PENDING", label: "Đang chờ quét QR" },
+                        { value: "REFUNDED", label: "Đã hoàn tiền" },
+                      ]}
+                    />
+                  </div>
                 </div>
 
                 {filteredOrders.length === 0 ? (
@@ -1420,7 +1339,7 @@ export function RevenueBillingModule({
                               <td className="py-2.5 px-2 font-medium text-[#334155]">
                                 {o.planCode} · {o.cycleMonths}M
                                 {o.couponCodeSnapshot && (
-                                  <span className="ml-1 text-[10.5px] font-mono text-[#0D9488]">
+                                  <span className="ml-1 text-[10.5px] font-mono text-[#0E856F]">
                                     ({o.couponCodeSnapshot})
                                   </span>
                                 )}
@@ -1434,12 +1353,14 @@ export function RevenueBillingModule({
                               <td className="py-2.5 px-2 text-[11px]">
                                 {o.surplusVnd > 0 ? (
                                   <div>
-                                    <span className="font-mono font-semibold text-[#D97706]">
-                                      +{fmtVnd(o.surplusVnd)} ({o.surplusStatus})
+                                    <span className="font-mono font-semibold text-[#B45309]">
+                                      +{fmtVnd(o.surplusVnd)}{" "}
+                                      <span className="font-sans">({formatSurplusStatusVi(o.surplusStatus)})</span>
                                     </span>
                                     {bankObj && (
-                                      <div className="font-mono text-[#475569]">
-                                        {bankObj.bankName} · {bankObj.accountNumber} ·{" "}
+                                      <div className="text-[#475569]">
+                                        {bankObj.bankName} ·{" "}
+                                        <span className="font-mono">{bankObj.accountNumber}</span> ·{" "}
                                         {bankObj.accountHolder}
                                       </div>
                                     )}
@@ -1458,7 +1379,7 @@ export function RevenueBillingModule({
                                         : "neutral"
                                   }
                                 >
-                                  {o.status}
+                                  {formatAdminOrderStatusVi(o.status)}
                                 </StatusBadge>
                               </td>
                               {canWrite && (
@@ -1504,19 +1425,18 @@ export function RevenueBillingModule({
                                     {(o.status === "PAID" ||
                                       o.status === "PAID_LATE_REVIVED" ||
                                       o.status === "OVERPAID_FLAGGED") && (
-                                      <CobaltButton
-                                        variant="ghost"
-                                        size="sm"
-                                        onClick={() =>
+                                      <HoldToConfirmButton
+                                        variant="danger"
+                                        label="Giữ hoàn hủy"
+                                        doneLabel="Đang mở Sudo"
+                                        onConfirm={() =>
                                           triggerReconcile({
                                             action: "FULL_ORDER_REFUND",
                                             orderCode: o.orderCode,
                                             summary: `Hoàn tiền toàn phần & thu hồi gói đơn ${o.orderCode}`,
                                           })
                                         }
-                                      >
-                                        Hoàn hủy đơn
-                                      </CobaltButton>
+                                      />
                                     )}
                                   </div>
                                 </td>

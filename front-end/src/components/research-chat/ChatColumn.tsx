@@ -36,6 +36,7 @@ interface ChatColumnProps {
   onSelectLinkedSession?: (sessionId: string) => void
   tokenMeter?: TokenMeterSnapshot | null
   atmosphere?: CtaAtmosphere | null
+  freePlan?: BillingCatalogPlan | null
   proPlan?: BillingCatalogPlan | null
   premiumPlan?: BillingCatalogPlan | null
   onRequestUpgrade?: (targetPlan: "PRO" | "PREMIUM", reasonBanner?: string) => void
@@ -143,6 +144,7 @@ export function ChatColumn({
   onSelectLinkedSession,
   tokenMeter,
   atmosphere,
+  freePlan,
   proPlan,
   premiumPlan,
   onRequestUpgrade,
@@ -197,7 +199,12 @@ export function ChatColumn({
   }
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (
+      e.key === "Enter" &&
+      !e.shiftKey &&
+      !e.nativeEvent.isComposing &&
+      e.keyCode !== 229
+    ) {
       e.preventDefault()
       submitDraft()
     }
@@ -231,6 +238,7 @@ export function ChatColumn({
           <WeeklyTokenMeter
             meter={tokenMeter}
             atmosphere={atmosphere ?? null}
+            freePlan={freePlan}
             proPlan={proPlan}
             premiumPlan={premiumPlan}
             onRequestUpgrade={(targetPlan) => onRequestUpgrade(targetPlan)}

@@ -1,7 +1,10 @@
 "use client"
 
-import { useMemo } from "react"
-import { encodeQrMatrix, qrMatrixToSvgPath } from "@/lib/qrEncoder"
+/**
+ * Refined Quiet-Luxury identity badges & billing display formatters.
+ * Strictly zero qrEncoder / canvas dependencies so importing this file across
+ * Shell, Community, Profile, and Admin adds < 1 KB to the route bundle.
+ */
 
 export function PlanIdentityBadge({
   planCode,
@@ -15,17 +18,21 @@ export function PlanIdentityBadge({
 
   const sizeCls =
     size === "xs"
-      ? "h-[17px] px-1.5 text-[9.5px] tracking-[0.04em]"
-      : "h-[20px] px-2 text-[10.5px] tracking-[0.04em]"
+      ? "h-[18px] px-1.5 text-[9.5px] tracking-[0.06em]"
+      : "h-[20px] px-2 text-[10px] tracking-[0.06em]"
 
   if (code === "PREMIUM") {
     return (
       <span
         title="Thành viên AIInvest Premium"
-        className={`inline-flex items-center gap-1 rounded-full font-semibold uppercase select-none shrink-0 border border-[#D4A037]/55 bg-[#1B1710] text-[#F7CE68] shadow-[inset_0_1px_0_rgba(255,232,163,0.28)] ${sizeCls}`}
+        className={`inline-flex items-center gap-1 rounded-[5px] font-semibold uppercase select-none shrink-0 border border-gold/45 bg-gold/12 text-gold ${sizeCls}`}
       >
-        <svg aria-hidden="true" viewBox="0 0 12 12" className="h-2.5 w-2.5 fill-current shrink-0">
-          <path d="M6 1.1L7.35 4.4L10.9 4.75L8.2 7.1L9.0 10.6L6 8.75L3.0 10.6L3.8 7.1L1.1 4.75L4.65 4.4Z" />
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 10 10"
+          className="h-[8px] w-[8px] fill-current shrink-0"
+        >
+          <path d="M5 0.8L8.8 5L5 9.2L1.2 5Z" />
         </svg>
         <span>Premium</span>
       </span>
@@ -35,75 +42,54 @@ export function PlanIdentityBadge({
   return (
     <span
       title="Thành viên AIInvest Pro"
-      className={`inline-flex items-center gap-1 rounded-full font-semibold uppercase select-none shrink-0 border border-[#3B82F6]/45 bg-[#163B9A] text-[#EFF6FF] shadow-[inset_0_1px_0_rgba(255,255,255,0.26)] ${sizeCls}`}
+      className={`inline-flex items-center gap-1 rounded-[5px] font-semibold uppercase select-none shrink-0 border border-teal/35 bg-teal/10 text-teal ${sizeCls}`}
     >
-      <svg aria-hidden="true" viewBox="0 0 12 12" className="h-2.5 w-2.5 fill-current shrink-0">
-        <path d="M6 1.2L7.1 4.9L10.8 6L7.1 7.1L6 10.8L4.9 7.1L1.2 6L4.9 4.9Z" />
+      <svg
+        aria-hidden="true"
+        viewBox="0 0 10 10"
+        className="h-[7px] w-[7px] fill-current shrink-0"
+      >
+        <rect x="2.2" y="2.2" width="5.6" height="5.6" rx="1" transform="rotate(45 5 5)" />
       </svg>
       <span>Pro</span>
     </span>
   )
 }
 
-export function VietQrSvg({
-  payload,
-  size = 212,
-  ariaLabel = "Mã thanh toán VietQR Napas247",
-}: {
-  payload: string
-  size?: number
-  ariaLabel?: string
-}) {
-  const encoded = useMemo(() => {
-    if (!payload || !payload.trim()) return null
-    try {
-      const matrix = encodeQrMatrix(payload.trim())
-      return qrMatrixToSvgPath(matrix, 2)
-    } catch {
-      return null
-    }
-  }, [payload])
-
-  if (!encoded) {
-    return (
-      <div
-        style={{ width: size, height: size }}
-        className="grid place-items-center rounded-[14px] border border-line bg-soft text-[12px] text-secondary"
-      >
-        Đang khởi tạo mã QR…
-      </div>
-    )
-  }
-
-  return (
-    <svg
-      role="img"
-      aria-label={ariaLabel}
-      width={size}
-      height={size}
-      viewBox={`0 0 ${encoded.viewBoxSize} ${encoded.viewBoxSize}`}
-      shapeRendering="crispEdges"
-      className="rounded-[12px] bg-white p-2 shadow-[0_6px_24px_rgba(15,23,42,0.12)] select-none"
-    >
-      <rect width={encoded.viewBoxSize} height={encoded.viewBoxSize} fill="#FFFFFF" />
-      <path d={encoded.pathD} fill="#0F172A" />
-    </svg>
-  )
-}
-
 export function formatVnd(amount: number): string {
-  return `${Math.round(amount).toLocaleString("vi-VN")}đ`
+  return `${Math.round(amount).toLocaleString("vi-VN")}\u00A0₫`
 }
 
 export function formatCompactTokensVi(tokens: number): string {
   if (tokens >= 1_000_000) {
     const val = tokens / 1_000_000
-    return `${val % 1 === 0 ? val.toFixed(0) : val.toFixed(1).replace(".", ",")}M`
+    const rounded = Math.round(val * 10) / 10
+    return `${rounded % 1 === 0 ? rounded.toFixed(0) : rounded.toFixed(1).replace(".", ",")}M`
   }
   if (tokens >= 1_000) {
     return `${Math.round(tokens / 1_000)}K`
   }
   return tokens.toLocaleString("vi-VN")
+}
+
+/**
+ * Convert weekly quota into monthly marketing equivalent (4 weeks / month).
+ * e.g. 250K/week -> "1M", 2.2M/week -> "8,8M", 7M/week -> "28M".
+ */
+export function formatMonthlyTokensVi(weeklyQuota: number): string {
+  return formatCompactTokensVi(Math.max(0, weeklyQuota) * 4)
+}
+
+/**
+ * Format clean Vietnamese multiplier string (e.g. 8.8 -> "8,8×", 28 -> "28×", 3.18 -> "3,2×").
+ */
+export function formatMultiplierVi(targetQuota: number, baseQuota: number): string {
+  if (!Number.isFinite(targetQuota) || !Number.isFinite(baseQuota) || baseQuota <= 0) {
+    return "1×"
+  }
+  const ratio = targetQuota / baseQuota
+  const rounded = Math.round(ratio * 10) / 10
+  return `${rounded % 1 === 0 ? rounded.toFixed(0) : rounded.toFixed(1).replace(".", ",")}×`
 }
 
 export function formatResetCountdownVi(secondsUntilReset: number): string {

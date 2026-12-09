@@ -45,7 +45,11 @@ import {
 } from "@/lib/api/billing"
 import { AtmosphericUpgradeCTA } from "./billing/AtmosphericUpgradeCTA"
 import { PlanIdentityBadge } from "./billing/PlanIdentityBadge"
-import { UpgradeCheckoutModal } from "./billing/UpgradeCheckoutModal"
+
+const UpgradeCheckoutModal = dynamic(
+  () => import("./billing/UpgradeCheckoutModal").then((m) => m.UpgradeCheckoutModal),
+  { ssr: false }
+)
 
 const StockDetailModal = dynamic(
   () => import("./StockDetailView").then((m) => m.StockDetailModal),
@@ -80,7 +84,7 @@ const nav: NavGroup[] = [
     items: [
       { label: "Khớp lệnh", route: "/trade", icon: ChartCandlestick },
       { label: "Danh mục", route: "/portfolio", icon: BriefcaseBusiness },
-      { label: "Gói cước & Hạn mức", route: "/billing", icon: CreditCard },
+      { label: "Gói & Hạn mức", route: "/billing", icon: CreditCard },
     ],
   },
 ]
@@ -224,9 +228,30 @@ function UserMenu() {
             >
               <span>Gói cước & Hạn mức</span>
               {meterPct != null && (
-                <span className="font-mono text-[11px] text-secondary tnum">{Math.round(meterPct)}%</span>
+                <span className="font-mono text-[11px] text-secondary tnum">
+                  Đã dùng {Math.round(meterPct)}%
+                </span>
               )}
             </Link>
+            {planCode.toUpperCase() !== "PREMIUM" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false)
+                  openGlobalUpgradeModal({
+                    initialPlanCode: planCode.toUpperCase() === "PRO" ? "PREMIUM" : "PRO",
+                  })
+                }}
+                className="flex items-center justify-between w-full px-3 h-8 text-[13px] font-medium text-teal hover:bg-soft transition-colors duration-[120ms]"
+              >
+                <span>
+                  {planCode.toUpperCase() === "PRO" ? "Lên gói Premium" : "Nâng cấp Pro"}
+                </span>
+                <span className="font-mono text-[10.5px] text-secondary">
+                  {planCode.toUpperCase() === "PRO" ? "×3,2 Pro" : "×11,7 Free"}
+                </span>
+              </button>
+            )}
             {user?.role && user.role !== "USER" && (
               <Link
                 to="/admin"
@@ -362,7 +387,7 @@ function TopBar({ onSearch }: { onSearch: () => void }) {
         onChange={(event) => {
           if (event.target.value) navigate(event.target.value)
         }}
-        className="h-8 min-w-0 max-w-[152px] truncate whitespace-nowrap overflow-hidden rounded-[7px] border border-line bg-surface px-2 text-[12px] font-medium text-ink md:hidden"
+        className="h-8 flex-1 min-w-0 max-w-[178px] truncate whitespace-nowrap overflow-hidden rounded-[7px] border border-line bg-surface pl-2 pr-1 text-[11.5px] font-medium text-ink md:hidden"
       >
         {!activeRoute && (
           <option value="" disabled>
@@ -637,20 +662,32 @@ function Sidebar({
         ))}
       </nav>
 
-      {/* Living Liquid-Glass Upgrade CTA (hidden for Premium subscribers) */}
-      {catalog && (meter?.planCode ?? "FREE").toUpperCase() !== "PREMIUM" && (
-        <div className="px-2.5 pb-2 shrink-0">
-          <AtmosphericUpgradeCTA
-            atmosphere={catalog.atmosphere}
-            proPlan={catalog.plans.find((p) => p.code === "PRO") ?? null}
-            premiumPlan={catalog.plans.find((p) => p.code === "PREMIUM") ?? null}
-            currentPlanCode={meter?.planCode ?? "FREE"}
-            variant="sidebar"
-            collapsed={collapsed}
-            onUpgradeClick={(targetPlan) => openGlobalUpgradeModal({ initialPlanCode: targetPlan })}
-          />
-        </div>
-      )}
+      {/* Dual-Luminance Optical Glass Upgrade CTA (hidden for Premium subscribers) */}
+      {catalog && (meter?.planCode ?? "FREE").toUpperCase() !== "PREMIUM" && (() => {
+        const curCode = (meter?.planCode ?? "FREE").toUpperCase()
+        const targetCode: "PRO" | "PREMIUM" = curCode === "PRO" ? "PREMIUM" : "PRO"
+        const freePlan = catalog.plans.find((p) => p.code.toUpperCase() === "FREE")
+        const proPlan = catalog.plans.find((p) => p.code.toUpperCase() === "PRO")
+        const targetPlan = catalog.plans.find((p) => p.code.toUpperCase() === targetCode)
+        return (
+          <div className="px-2.5 pb-2 shrink-0">
+            <AtmosphericUpgradeCTA
+              atmosphere={catalog.atmosphere}
+              currentPlanCode={curCode}
+              targetPlanCode={targetCode}
+              priceVnd={targetPlan?.effectiveMonthlyVnd}
+              listPriceVnd={targetPlan?.listPriceVnd}
+              campaignLabel={targetPlan?.campaignActive ? targetPlan.campaignLabel : null}
+              targetWeeklyQuota={targetPlan?.weeklyTokenQuota}
+              freeWeeklyQuota={freePlan?.weeklyTokenQuota ?? 187_500}
+              proWeeklyQuota={proPlan?.weeklyTokenQuota ?? 2_200_000}
+              variant="sidebar"
+              collapsed={collapsed}
+              onClick={() => openGlobalUpgradeModal({ initialPlanCode: targetCode })}
+            />
+          </div>
+        )
+      })()}
 
       {/* Bottom Collapse / Expand Control */}
       <div className="border-t border-line px-2.5 py-2 shrink-0">
@@ -1040,17 +1077,19 @@ export function Shell({ children }: { children: ReactNode }) {
         </div>
       </div>
       {cmd && <CommandPalette onClose={() => setCmd(false)} />}
-      <UpgradeCheckoutModal
-        open={upgradeModal.open}
-        catalog={billingCatalog}
-        initialPlanCode={upgradeModal.targetPlan}
-        reasonBanner={upgradeModal.reasonBanner}
-        onClose={() => setUpgradeModal((prev) => ({ ...prev, open: false, reasonBanner: null }))}
-        onActivated={(freshMeter) => {
-          setTokenMeter(freshMeter)
-          void billingApi.getCatalog(true).then(setBillingCatalog).catch(() => {})
-        }}
-      />
+      {upgradeModal.open && (
+        <UpgradeCheckoutModal
+          open={upgradeModal.open}
+          catalog={billingCatalog}
+          initialPlanCode={upgradeModal.targetPlan}
+          reasonBanner={upgradeModal.reasonBanner}
+          onClose={() => setUpgradeModal((prev) => ({ ...prev, open: false, reasonBanner: null }))}
+          onActivated={(freshMeter) => {
+            setTokenMeter(freshMeter)
+            void billingApi.getCatalog(true).then(setBillingCatalog).catch(() => {})
+          }}
+        />
+      )}
       {modalState.symbol && (
         <StockDetailModal
           open={Boolean(modalState.symbol)}
