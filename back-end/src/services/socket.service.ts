@@ -291,6 +291,24 @@ class SocketService {
         }
       });
 
+      socket.on('billing:watch_order', (payload?: { orderCode?: string; token?: string }) => {
+        const token =
+          typeof payload?.token === 'string' && payload.token ? payload.token : handshakeToken;
+        if (!token) return;
+        try {
+          const decoded = jwt.verify(token, config.jwt.accessSecret) as { userId?: string };
+          if (!decoded?.userId) return;
+          socket.join(`user:${decoded.userId}`);
+          const orderCode =
+            typeof payload?.orderCode === 'string' ? payload.orderCode.trim().toUpperCase() : '';
+          if (/^AII[A-Z0-9]{6,10}$/.test(orderCode)) {
+            socket.join(`billing:order:${orderCode}:${decoded.userId}`);
+          }
+        } catch {
+          // Expired token handled gracefully via HTTP visibilitychange / adaptive poll fallback
+        }
+      });
+
       console.log(`[Socket.IO] Client connected: ${socket.id} (total: ${this.io.engine.clientsCount})`);
 
       socket.on('subscribe:symbol', async (symbol: string) => {
@@ -625,6 +643,15 @@ class SocketService {
 
   emitIndexUpdate(name: string, data: unknown): void {
     this.io.to('market:overview').emit(`market:index:${name.toUpperCase()}`, data);
+  }
+
+  emitBillingEvent(userId: string, orderCode: string | null, event: string, data: unknown): void {
+    if (!this.io) return;
+    let target = this.io.to(`user:${userId}`);
+    if (orderCode) {
+      target = target.to(`billing:order:${orderCode.toUpperCase()}:${userId}`);
+    }
+    target.emit(event, data);
   }
 
   shutdown(): void {

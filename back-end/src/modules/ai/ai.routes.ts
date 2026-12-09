@@ -152,7 +152,11 @@ const researchFeedbackSchema = z
 
 function handleGatewayError(err: unknown, res: Response, next: NextFunction): void {
   if (err instanceof SagGatewayError) {
-    res.status(err.statusCode).json({ error: err.message, code: err.code });
+    res.status(err.statusCode).json({
+      error: err.message,
+      code: err.code,
+      ...(err.details ?? {}),
+    });
     return;
   }
   next(err);

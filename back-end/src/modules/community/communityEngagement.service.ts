@@ -765,7 +765,7 @@ export async function getFundamentalLeaderboard(limit = 10) {
       )
   `.catch(() => []);
 
-  return rows
+  const topRows = rows
     .map((row) => {
       const rep = computeCommunityReputation({
         newsCommentsCount: row.newsCommentsCount,
@@ -786,6 +786,27 @@ export async function getFundamentalLeaderboard(limit = 10) {
     })
     .sort((a, b) => b.reputationScore - a.reputationScore || b.newsCommentsCount - a.newsCommentsCount)
     .slice(0, limit);
+
+  const userIds = topRows.map((r) => r.id);
+  const activeSubs =
+    userIds.length > 0 && typeof (prisma as any).userSubscription?.findMany === 'function'
+      ? await prisma.userSubscription
+          .findMany({
+            where: {
+              userId: { in: userIds },
+              status: 'ACTIVE',
+              currentPeriodEnd: { gt: new Date() },
+            },
+            select: { userId: true, planCode: true },
+          })
+          .catch(() => [])
+      : [];
+  const planByUser = new Map(activeSubs.map((s) => [s.userId, s.planCode]));
+
+  return topRows.map((r) => ({
+    ...r,
+    planCode: planByUser.get(r.id) ?? 'FREE',
+  }));
 }
 
 export async function getAnalystProfile(targetUserId: string) {
@@ -797,7 +818,7 @@ export async function getAnalystProfile(targetUserId: string) {
     throw new CommunityError(404, 'PROFILE_NOT_FOUND', 'Không tìm thấy hồ sơ thành viên.');
   }
 
-  const [posts, newsComments, newsVotesCount] = await Promise.all([
+  const [posts, newsComments, newsVotesCount, activeSub] = await Promise.all([
     prisma.post.findMany({
       where: { authorId: targetUserId, postKind: 'USER_THESIS' },
       orderBy: { createdAt: 'desc' },
@@ -821,6 +842,19 @@ export async function getAnalystProfile(targetUserId: string) {
       },
     }),
     prisma.communityNewsReaction.count({ where: { userId: targetUserId } }),
+    typeof (prisma as any).userSubscription?.findFirst === 'function'
+      ? prisma.userSubscription
+          .findFirst({
+            where: {
+              userId: targetUserId,
+              status: 'ACTIVE',
+              currentPeriodEnd: { gt: new Date() },
+            },
+            orderBy: { currentPeriodEnd: 'desc' },
+            select: { planCode: true },
+          })
+          .catch(() => null)
+      : Promise.resolve(null),
   ]);
 
   const reactionCount = posts.reduce((acc, p) => acc + p.likesCount, 0);
@@ -834,6 +868,7 @@ export async function getAnalystProfile(targetUserId: string) {
   return {
     id: user.id,
     displayName: user.displayName?.trim() || user.email.split('@')[0],
+    planCode: activeSub?.planCode ?? 'FREE',
     joinedAt: user.createdAt.toISOString(),
     rank: rep.rank,
     reputationScore: rep.reputationScore,

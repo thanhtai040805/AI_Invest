@@ -1,4 +1,5 @@
 import { API_BASE, apiClient, tokenStore } from "./client"
+import type { TokenMeterSnapshot } from "./billing"
 import {
   createSseParser,
   type DeleteResearchSessionResponse,
@@ -129,11 +130,14 @@ export interface SseDoneEvent {
   messageId?: string
   answer: string
   metadata: ResearchChatMetadata
+  tokenMeter?: TokenMeterSnapshot
 }
 
 export interface SseErrorEvent {
   code?: string
   message: string
+  status?: number
+  tokenMeter?: TokenMeterSnapshot
 }
 
 async function refreshAccessToken(): Promise<string | null> {
@@ -197,14 +201,23 @@ export async function streamResearchChat(
   if (!response.ok) {
     let message = `Yêu cầu thất bại (HTTP ${response.status}).`
     let code = `HTTP_${response.status}`
+    let tokenMeter: TokenMeterSnapshot | undefined
     try {
-      const body = (await response.json()) as { code?: string; message?: string; error?: string }
+      const body = (await response.json()) as {
+        code?: string
+        message?: string
+        error?: string
+        tokenMeter?: TokenMeterSnapshot
+      }
       if (body?.message || body?.error) message = String(body.message || body.error)
       if (body?.code) code = String(body.code)
+      if (body?.tokenMeter && typeof body.tokenMeter === "object") {
+        tokenMeter = body.tokenMeter
+      }
     } catch {
       // ignore non-json error response
     }
-    callbacks.onError?.({ code, message })
+    callbacks.onError?.({ code, message, status: response.status, tokenMeter })
     throw new Error(message)
   }
 
@@ -278,6 +291,10 @@ export async function streamResearchChat(
 
     if (frame.event === "done" && parsed) {
       receivedDone = true
+      const rawMeter =
+        parsed.tokenMeter && typeof parsed.tokenMeter === "object"
+          ? (parsed.tokenMeter as TokenMeterSnapshot)
+          : undefined
       callbacks.onDone?.({
         messageId: parsed.messageId ? String(parsed.messageId) : undefined,
         answer: String(parsed.answer ?? ""),
@@ -285,6 +302,7 @@ export async function streamResearchChat(
           parsed.metadata && typeof parsed.metadata === "object"
             ? (parsed.metadata as ResearchChatMetadata)
             : {},
+        tokenMeter: rawMeter,
       })
       return
     }

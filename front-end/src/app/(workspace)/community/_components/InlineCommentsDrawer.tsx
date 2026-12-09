@@ -3,6 +3,7 @@
 import { useState, type FormEvent } from "react"
 import { MessageSquare, Send } from "lucide-react"
 import { Link } from "@/lib/router"
+import { PlanIdentityBadge } from "@/components/billing/PlanIdentityBadge"
 import { Button } from "@/components/ui"
 import { extractApiErrorMessage, type CommunityCommentDto } from "@/lib/api"
 
@@ -109,12 +110,15 @@ export function InlineCommentsDrawer({
                 return (
                   <li key={c.id} className="rounded-[8px] border border-line/70 bg-paper/70 px-3 py-2">
                     <div className="flex items-center justify-between gap-2 text-[11.5px]">
-                      <Link
-                        to={`/profile/${encodeURIComponent(c.authorId)}`}
-                        className="font-semibold text-ink hover:text-mineral hover:underline truncate"
-                      >
-                        {authorName}
-                      </Link>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <Link
+                          to={`/profile/${encodeURIComponent(c.authorId)}`}
+                          className="font-semibold text-ink hover:text-mineral hover:underline truncate"
+                        >
+                          {authorName}
+                        </Link>
+                        <PlanIdentityBadge planCode={c.author?.planCode} size="xs" />
+                      </div>
                       <span className="text-muted shrink-0 font-mono text-[10.5px]">
                         {formatTimeVi(c.createdAt)}
                       </span>

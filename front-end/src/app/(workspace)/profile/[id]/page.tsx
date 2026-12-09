@@ -5,6 +5,7 @@ import { Award, MessageSquareText } from "lucide-react"
 import { Page } from "@/components/Shell"
 import { Link } from "@/lib/router"
 import { Button, EmptyState, Panel, PanelHead, Pill } from "@/components/ui"
+import { PlanIdentityBadge } from "@/components/billing/PlanIdentityBadge"
 import { communityApi, type AnalystProfileResponse } from "@/lib/api"
 import { useResource } from "@/lib/api/use-resource"
 
@@ -58,7 +59,10 @@ function AnalystProfileView({ id }: { id: string }) {
                     .toUpperCase() || "NĐ"}
                 </div>
                 <div>
-                  <h2 className="text-[17px] font-semibold text-ink">{profile.displayName}</h2>
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-[17px] font-semibold text-ink">{profile.displayName}</h2>
+                    <PlanIdentityBadge planCode={profile.planCode} size="sm" />
+                  </div>
                   <p className="mt-0.5 text-[12px] text-secondary">
                     Tham gia từ{" "}
                     {new Date(profile.joinedAt).toLocaleDateString("vi-VN", {

@@ -14,6 +14,12 @@ import type { AuditBadgeToken } from "./markdownParser"
 import { MarkdownCitationView } from "./MarkdownCitationView"
 import { ResearchActivityTimeline } from "./ResearchActivityTimeline"
 import type { StageProgressItem } from "./types"
+import type {
+  BillingCatalogPlan,
+  CtaAtmosphere,
+  TokenMeterSnapshot,
+} from "@/lib/api/billing"
+import { WeeklyTokenMeter } from "@/components/billing/WeeklyTokenMeter"
 
 interface ChatColumnProps {
   messages: ResearchChatMessage[]
@@ -28,6 +34,12 @@ interface ChatColumnProps {
   onStopStream: () => void
   onBadgeClick: (badge: AuditBadgeToken, messageId?: string) => void
   onSelectLinkedSession?: (sessionId: string) => void
+  tokenMeter?: TokenMeterSnapshot | null
+  atmosphere?: CtaAtmosphere | null
+  proPlan?: BillingCatalogPlan | null
+  premiumPlan?: BillingCatalogPlan | null
+  onRequestUpgrade?: (targetPlan: "PRO" | "PREMIUM", reasonBanner?: string) => void
+  restoredDraftSignal?: { text: string; seq: number } | null
 }
 
 // Strip backend-prepended raw Stage-7 markdown banner so UI renders at most ONE clean human note
@@ -129,10 +141,24 @@ export function ChatColumn({
   onStopStream,
   onBadgeClick,
   onSelectLinkedSession,
+  tokenMeter,
+  atmosphere,
+  proPlan,
+  premiumPlan,
+  onRequestUpgrade,
+  restoredDraftSignal,
 }: ChatColumnProps) {
   const [draft, setDraft] = useState("")
+  const [lastRestoredSeq, setLastRestoredSeq] = useState(0)
   const scrollEndRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+
+  if (restoredDraftSignal && restoredDraftSignal.seq !== lastRestoredSeq) {
+    setLastRestoredSeq(restoredDraftSignal.seq)
+    if (restoredDraftSignal.text) {
+      setDraft(restoredDraftSignal.text)
+    }
+  }
 
   const isEmptyState = messages.length === 0 && !streaming
 
@@ -152,6 +178,15 @@ export function ChatColumn({
   const submitDraft = () => {
     const clean = draft.trim()
     if (!clean || streaming) return
+    if (tokenMeter && tokenMeter.usedPct >= 100) {
+      // Zero-Prompt-Loss: keep the user's typed question intact and open Upgrade Modal!
+      const targetPlan = tokenMeter.planCode.toUpperCase() === "PRO" ? "PREMIUM" : "PRO"
+      onRequestUpgrade?.(
+        targetPlan,
+        `Bạn đã dùng hết 100% hạn mức Token tuần của gói ${tokenMeter.planDisplayName}.`,
+      )
+      return
+    }
     setDraft("")
     onSendPrompt(clean)
   }
@@ -190,6 +225,18 @@ export function ChatColumn({
         aria-label="Nhập câu hỏi phân tích doanh nghiệp"
         className="flex-1 min-h-[28px] max-h-[180px] resize-none bg-transparent py-1 text-[15px] leading-[1.5] text-ink placeholder:text-muted focus:outline-none disabled:opacity-60"
       />
+
+      {tokenMeter && onRequestUpgrade && (
+        <div className="pb-0.5">
+          <WeeklyTokenMeter
+            meter={tokenMeter}
+            atmosphere={atmosphere ?? null}
+            proPlan={proPlan}
+            premiumPlan={premiumPlan}
+            onRequestUpgrade={(targetPlan) => onRequestUpgrade(targetPlan)}
+          />
+        </div>
+      )}
 
       {streaming ? (
         <button

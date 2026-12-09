@@ -14,6 +14,14 @@ import {
   type ResearchSessionSummary,
 } from "@/lib/api/researchChat"
 import { vietnamDate } from "@/lib/financial-date"
+import {
+  billingApi,
+  publishTokenMeterUpdate,
+  subscribeTokenMeterUpdates,
+  type BillingCatalogResponse,
+  type TokenMeterSnapshot,
+} from "@/lib/api/billing"
+import { UpgradeCheckoutModal } from "@/components/billing/UpgradeCheckoutModal"
 import { ChatColumn } from "./ChatColumn"
 import { EvidenceInspector } from "./EvidenceInspector"
 import type { AuditBadgeToken } from "./markdownParser"
@@ -72,6 +80,17 @@ export function ResearchChatWorkspace() {
   const [activeTab, setActiveTab] = useState<InspectorTabId>("tables")
   const [inspectorFocus, setInspectorFocus] = useState<InspectorFocus | null>(null)
 
+  const [billingCatalog, setBillingCatalog] = useState<BillingCatalogResponse | null>(null)
+  const [tokenMeter, setTokenMeter] = useState<TokenMeterSnapshot | null>(null)
+  const [upgradeModalState, setUpgradeModalState] = useState<{
+    open: boolean
+    targetPlan: "PRO" | "PREMIUM"
+    reasonBanner: string | null
+  }>({ open: false, targetPlan: "PRO", reasonBanner: null })
+  const [restoredDraftSignal, setRestoredDraftSignal] = useState<{ text: string; seq: number } | null>(
+    null,
+  )
+
   const abortRef = useRef<AbortController | null>(null)
 
   const loadSessionDetail = useCallback(async (sessionId: string) => {
@@ -123,8 +142,21 @@ export function ResearchChatWorkspace() {
       }
     }
     void init()
+    billingApi
+      .getCatalog()
+      .then((cat) => {
+        if (!cancelled) {
+          setBillingCatalog(cat)
+          if (cat.tokenMeter) setTokenMeter(cat.tokenMeter)
+        }
+      })
+      .catch(() => {})
+    const unsubMeter = subscribeTokenMeterUpdates((m) => {
+      if (!cancelled) setTokenMeter(m)
+    })
     return () => {
       cancelled = true
+      unsubMeter()
       abortRef.current?.abort()
     }
   }, [])
@@ -278,6 +310,10 @@ export function ResearchChatWorkspace() {
             },
             onDone: (done) => {
               finished = true
+              if (done.tokenMeter) {
+                setTokenMeter(done.tokenMeter)
+                publishTokenMeterUpdate(done.tokenMeter)
+              }
               const assistantId = done.messageId || `local-assistant-${Date.now()}`
               const finalContent = done.answer || accumulatedText
               const doneMeta: ResearchChatMetadata = {
@@ -303,6 +339,26 @@ export function ResearchChatWorkspace() {
               void refreshSessions()
             },
             onError: (err) => {
+              if (err.tokenMeter) {
+                setTokenMeter(err.tokenMeter)
+                publishTokenMeterUpdate(err.tokenMeter)
+              }
+              if (err.code === "WEEKLY_TOKEN_QUOTA_REACHED" || err.status === 402) {
+                // Zero-Prompt-Loss on race-condition 402: revert optimistic user message & restore draft
+                setMessages((prev) => prev.filter((m) => m.id !== userMsg.id))
+                setRestoredDraftSignal({ text: clean, seq: Date.now() })
+                const nextTarget =
+                  (err.tokenMeter?.planCode ?? tokenMeter?.planCode ?? "FREE").toUpperCase() === "PRO"
+                    ? "PREMIUM"
+                    : "PRO"
+                setUpgradeModalState({
+                  open: true,
+                  targetPlan: nextTarget,
+                  reasonBanner: err.message,
+                })
+                setStages(createInitialStages())
+                return
+              }
               setStreamError(err.code ? `[${err.code}] ${err.message}` : err.message)
               setStages((prev) =>
                 prev.map((item) => (item.status === "running" ? { ...item, status: "error" } : item)),
@@ -346,7 +402,9 @@ export function ResearchChatWorkspace() {
       } catch (err) {
         if ((err as { name?: string })?.name !== "AbortError") {
           const msg = err instanceof Error ? err.message : "Kết nối bị gián đoạn."
-          setStreamError((prev) => prev || msg)
+          if (!msg.includes("100% hạn mức")) {
+            setStreamError((prev) => prev || msg)
+          }
         }
       } finally {
         abortRef.current = null
@@ -356,7 +414,7 @@ export function ResearchChatWorkspace() {
         setStreamStartedAt(null)
       }
     },
-    [activeSessionId, memoryMode, refreshSessions, streaming, todayDate],
+    [activeSessionId, memoryMode, refreshSessions, streaming, todayDate, tokenMeter?.planCode],
   )
 
   const handleDeleteSession = useCallback(
@@ -608,8 +666,33 @@ export function ResearchChatWorkspace() {
           onStopStream={handleStopStream}
           onBadgeClick={handleBadgeClick}
           onSelectLinkedSession={handleSelectLinkedSession}
+          tokenMeter={tokenMeter}
+          atmosphere={billingCatalog?.atmosphere ?? null}
+          proPlan={billingCatalog?.plans.find((p) => p.code === "PRO") ?? null}
+          premiumPlan={billingCatalog?.plans.find((p) => p.code === "PREMIUM") ?? null}
+          restoredDraftSignal={restoredDraftSignal}
+          onRequestUpgrade={(targetPlan, reasonBanner) =>
+            setUpgradeModalState({
+              open: true,
+              targetPlan,
+              reasonBanner: reasonBanner ?? null,
+            })
+          }
         />
       </div>
+
+      <UpgradeCheckoutModal
+        open={upgradeModalState.open}
+        catalog={billingCatalog}
+        initialPlanCode={upgradeModalState.targetPlan}
+        reasonBanner={upgradeModalState.reasonBanner}
+        onClose={() => setUpgradeModalState((prev) => ({ ...prev, open: false, reasonBanner: null }))}
+        onActivated={(freshMeter) => {
+          setTokenMeter(freshMeter)
+          setStreamError(null)
+          void billingApi.getCatalog(true).then(setBillingCatalog).catch(() => {})
+        }}
+      />
 
       {/* Collapsible Right Slide-Over Evidence Drawer */}
       {drawerOpen && (

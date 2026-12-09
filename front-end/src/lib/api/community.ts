@@ -202,6 +202,7 @@ export interface UnifiedFeedResponse {
 export interface FundamentalAnalystRank {
   id: string
   displayName: string
+  planCode?: string
   postCount: number
   reactionCount: number
   newsCommentsCount: number
@@ -216,7 +217,7 @@ export interface CommunityCommentDto {
   authorId: string
   content: string
   createdAt: string
-  author?: { id: string; displayName?: string | null }
+  author?: { id: string; displayName?: string | null; planCode?: string }
 }
 
 export interface AnalyzeNewsApiResponse {
@@ -235,6 +236,7 @@ export interface AnalyzeNewsApiResponse {
 export interface AnalystProfileResponse {
   id: string
   displayName: string
+  planCode?: string
   joinedAt: string
   rank: string
   reputationScore: number
