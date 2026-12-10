@@ -52,8 +52,9 @@ class ModelConfigUpdate(BaseModel):
     llm_timeout_ms: int | None = Field(default=None, ge=1_000, le=600_000)
     llm_max_retries: int | None = Field(default=None, ge=0, le=10)
 
-    decision_provider: Literal["siliconflow", "disabled"] | None = None
+    decision_provider: Literal["deepinfra", "siliconflow", "disabled"] | None = None
     decision_model: str | None = Field(default=None, min_length=1, max_length=200)
+    decision_api_key: str | None = Field(default=None, max_length=500)
     siliconflow_api_key: str | None = Field(default=None, max_length=500)
 
     embedding_model: str | None = Field(default=None, min_length=1, max_length=200)
@@ -147,7 +148,7 @@ class ModelConfigUpdate(BaseModel):
             raise ValueError("Decision model ID 不能为空")
         return value.strip()
 
-    @field_validator("siliconflow_api_key", "mineru_official_api_token", "mineru_api_key")
+    @field_validator("decision_api_key", "siliconflow_api_key", "mineru_official_api_token", "mineru_api_key")
     @classmethod
     def normalize_optional_secret(cls, value: str | None) -> str | None:
         return value.strip() if value is not None else None

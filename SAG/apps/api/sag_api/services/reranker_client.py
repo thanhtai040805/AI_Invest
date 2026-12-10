@@ -225,42 +225,6 @@ class CrossEncoderRerankerClient:
         timeout_s = max(self._timeout, 6.0)
         timeout = httpx.Timeout(timeout_s, connect=min(2.5, timeout_s))
 
-        from sag_api.core.litellm_policy import is_deepinfra_host_breaker_open, trip_deepinfra_host_breaker
-
-        sf_key = (settings.siliconflow_api_key or "").strip()
-        is_deepinfra_target = self._provider == "deepinfra" or "deepinfra" in url.casefold()
-
-        async def _post_siliconflow_rerank() -> list[float] | None:
-            if not sf_key:
-                return None
-            sf_url = f"{(settings.siliconflow_base_url or 'https://api.siliconflow.com/v1').rstrip('/')}/rerank"
-            sf_model = self._model if "/" in self._model else "Qwen/Qwen3-Reranker-0.6B"
-            sf_headers = {"Authorization": f"Bearer {sf_key}", "Content-Type": "application/json"}
-            sf_body = {
-                "model": sf_model,
-                "query": query,
-                "documents": list(documents),
-                "top_n": len(documents),
-                "return_documents": False,
-            }
-            if self._http_client is not None:
-                sf_resp = await self._http_client.post(sf_url, headers=sf_headers, json=sf_body, timeout=timeout)
-            else:
-                async with httpx.AsyncClient(timeout=timeout) as sf_client:
-                    sf_resp = await sf_client.post(sf_url, headers=sf_headers, json=sf_body)
-            sf_resp.raise_for_status()
-            return self._parse_scores(sf_resp.json(), len(documents))
-
-        if is_deepinfra_target and sf_key and is_deepinfra_host_breaker_open():
-            try:
-                return await _post_siliconflow_rerank()
-            except Exception as sf_exc:  # noqa: BLE001
-                log.warning(
-                    "SiliconFlow rerank failover failed (%s); falling back to hybrid RRF",
-                    type(sf_exc).__name__,
-                )
-                return None
-
         try:
             if self._http_client is not None:
                 resp = await self._http_client.post(url, headers=headers, json=body, timeout=timeout)
@@ -278,12 +242,6 @@ class CrossEncoderRerankerClient:
             )
             return None
         except Exception as exc:  # noqa: BLE001
-            if is_deepinfra_target and sf_key:
-                trip_deepinfra_host_breaker(300.0)
-                try:
-                    return await _post_siliconflow_rerank()
-                except Exception:  # noqa: BLE001
-                    pass
             log.warning(
                 "Cross-encoder reranker (%s) failed (%s); falling back to hybrid RRF",
                 self._provider,

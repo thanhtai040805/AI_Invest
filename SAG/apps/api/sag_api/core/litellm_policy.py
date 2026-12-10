@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -20,25 +19,6 @@ from sag_api.core.config import Settings
 # Force LiteLLM onto httpx.AsyncClient (native OS getaddrinfo) instead of aiohttp+aiodns,
 # preventing `aiodns.error.DNSError: (11, 'Could not contact DNS servers')` on Windows/WSL2.
 os.environ.setdefault("DISABLE_AIOHTTP_TRANSPORT", "True")
-
-_DEEPINFRA_HOST_BREAKER_UNTIL: float = 0.0
-
-
-def is_deepinfra_host_breaker_open() -> bool:
-    """Return True when `api.deepinfra.com` recently suffered a TCP/connect timeout."""
-    return time.monotonic() < _DEEPINFRA_HOST_BREAKER_UNTIL
-
-
-def trip_deepinfra_host_breaker(duration_seconds: float = 300.0) -> None:
-    """Open the process-wide DeepInfra host breaker so LLM, Embedding & Reranker fail over immediately."""
-    global _DEEPINFRA_HOST_BREAKER_UNTIL
-    _DEEPINFRA_HOST_BREAKER_UNTIL = max(_DEEPINFRA_HOST_BREAKER_UNTIL, time.monotonic() + max(1.0, duration_seconds))
-
-
-def reset_deepinfra_host_breaker() -> None:
-    """Reset the shared DeepInfra host breaker (used in unit tests)."""
-    global _DEEPINFRA_HOST_BREAKER_UNTIL
-    _DEEPINFRA_HOST_BREAKER_UNTIL = 0.0
 
 _COMPLETION_CALL_TYPES = {"completion", "acompletion"}
 _DEEPSEEK_V4_MODELS = {"deepseek-v4-flash", "deepseek-v4-pro"}
