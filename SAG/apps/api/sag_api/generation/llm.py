@@ -11,11 +11,8 @@ import asyncio
 import inspect
 import json
 import random
-import time
 from collections.abc import AsyncIterator, Mapping
 from typing import Any
-
-import httpx
 
 from sag_agent import CancellationToken, ModelChunk, ModelRequest, Usage
 from sag_agent import ToolCall as RuntimeToolCall
@@ -30,9 +27,7 @@ from sag_api.core.errors import (
 from sag_api.core.litellm_policy import (
     _with_json_object,
     apply_litellm_completion_policy,
-    is_deepinfra_host_breaker_open,
     should_downgrade_json_schema,
-    trip_deepinfra_host_breaker,
 )
 from sag_api.core.logging import get_logger
 from sag_api.core.token_usage import extract_chat_usage, record_llm_usage
@@ -207,7 +202,6 @@ def _is_host_or_transport_failure(err: Exception) -> bool:
 class LLMClient:
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
-        self._primary_circuit_open_until: float = 0.0
 
     @property
     def configured(self) -> bool:
@@ -227,10 +221,8 @@ class LLMClient:
         response_format: dict[str, Any] | None = None,
         extra_body: Mapping[str, Any] | None = None,
         model_override: str | None = None,
-        api_base_override: str | None = None,
-        api_key_override: str | None = None,
         failover_managed: bool = False,
-        timeout_cap_seconds: float | httpx.Timeout | None = None,
+        timeout_cap_seconds: float | None = None,
     ) -> Any:
         effective_model = self._settings.routed_llm_model
         if model_override and model_override.strip():
@@ -239,15 +231,12 @@ class LLMClient:
                 effective_model = f"openai/{raw_override}"
             else:
                 effective_model = raw_override
-        req_timeout: float | httpx.Timeout = self._settings.llm_timeout_ms / 1000
+        req_timeout: float = self._settings.llm_timeout_ms / 1000
         if timeout_cap_seconds is not None:
-            if isinstance(timeout_cap_seconds, httpx.Timeout):
-                req_timeout = timeout_cap_seconds
-            else:
-                req_timeout = min(float(req_timeout), float(timeout_cap_seconds))
+            req_timeout = min(float(req_timeout), float(timeout_cap_seconds))
         request: dict[str, Any] = {
             "model": effective_model,
-            "api_key": api_key_override or self._settings.llm_api_key,
+            "api_key": self._settings.llm_api_key,
             "timeout": req_timeout,
             "num_retries": 0 if failover_managed else self._settings.llm_max_retries,
             "messages": messages,
@@ -265,9 +254,8 @@ class LLMClient:
             merged_eb = dict(self._settings.llm_extra_body) if self._settings.llm_extra_body else {}
             merged_eb.update(extra_body)
             request["extra_body"] = merged_eb
-        eff_base = api_base_override or self._settings.llm_base_url
-        if eff_base:
-            request["api_base"] = eff_base
+        if self._settings.llm_base_url:
+            request["api_base"] = self._settings.llm_base_url
         normalized = apply_litellm_completion_policy(self._settings, request)
         try:
             return await _litellm_completion(**normalized)
@@ -313,33 +301,8 @@ class LLMClient:
         primary_label = (model_override or self._settings.llm_model).strip()
         route_key = model_override or self._settings.routed_llm_model
         fallbacks = _fallback_models_for_busy_error(route_key, self._settings.llm_base_url)
-        sf_key = (self._settings.siliconflow_api_key or "").strip()
-        sf_base = (self._settings.siliconflow_base_url or "https://api.siliconflow.com/v1").strip()
-        is_deepinfra_primary = bool(
-            self._settings.llm_base_url and "deepinfra" in self._settings.llm_base_url.casefold()
-        )
-        has_sf_cross_failover = bool(is_deepinfra_primary and sf_key)
-        attempt_cap: float | httpx.Timeout | None = (
-            httpx.Timeout(35.0, connect=5.5) if has_sf_cross_failover else (25.0 if fallbacks else None)
-        )
+        attempt_cap: float | None = 25.0 if fallbacks else None
         last_err: Exception | None = None
-
-        now_mono = time.monotonic()
-        if has_sf_cross_failover and (now_mono < self._primary_circuit_open_until or is_deepinfra_host_breaker_open()):
-            res = await self._create_completion(
-                messages,
-                stream=stream,
-                tools=tools,
-                tool_choice=tool_choice,
-                response_format=response_format,
-                extra_body=extra_body,
-                model_override="deepseek-ai/DeepSeek-V4-Flash",
-                api_base_override=sf_base,
-                api_key_override=sf_key,
-                failover_managed=True,
-                timeout_cap_seconds=55.0,
-            )
-            return res, "siliconflow/deepseek-ai/DeepSeek-V4-Flash"
 
         for attempt in range(_BUSY_PRIMARY_JITTER_RETRIES + 1):
             try:
@@ -360,31 +323,8 @@ class LLMClient:
                 if not _is_busy_rate_limit_error(err):
                     raise
                 is_transport_or_5xx = _is_host_or_transport_failure(err)
-                if has_sf_cross_failover and is_transport_or_5xx:
-                    # Trip shared 300s circuit breaker so LLM, Embedding & Reranker all fail over immediately
-                    self._primary_circuit_open_until = time.monotonic() + 300.0
-                    trip_deepinfra_host_breaker(300.0)
-                    log.warning(
-                        "Primary LLM host %s failed (%s); opening 300s breaker -> SiliconFlow DeepSeek-V4-Flash",
-                        self._settings.llm_base_url,
-                        type(err).__name__,
-                    )
-                    res = await self._create_completion(
-                        messages,
-                        stream=stream,
-                        tools=tools,
-                        tool_choice=tool_choice,
-                        response_format=response_format,
-                        extra_body=extra_body,
-                        model_override="deepseek-ai/DeepSeek-V4-Flash",
-                        api_base_override=sf_base,
-                        api_key_override=sf_key,
-                        failover_managed=True,
-                        timeout_cap_seconds=55.0,
-                    )
-                    return res, "siliconflow/deepseek-ai/DeepSeek-V4-Flash"
                 if fallbacks and is_transport_or_5xx:
-                    # On read/connect timeout when healthy fallback models exist, fail over immediately
+                    # On read/connect timeout when healthy DeepInfra fallback models exist, fail over immediately
                     break
                 if attempt < _BUSY_PRIMARY_JITTER_RETRIES:
                     delay = _busy_backoff_delay(attempt)
@@ -424,23 +364,6 @@ class LLMClient:
                 if _is_busy_rate_limit_error(fb_err):
                     await asyncio.sleep(_busy_backoff_delay(0))
                 continue
-        if has_sf_cross_failover:
-            self._primary_circuit_open_until = time.monotonic() + 300.0
-            trip_deepinfra_host_breaker(300.0)
-            res = await self._create_completion(
-                messages,
-                stream=stream,
-                tools=tools,
-                tool_choice=tool_choice,
-                response_format=response_format,
-                extra_body=extra_body,
-                model_override="deepseek-ai/DeepSeek-V4-Flash",
-                api_base_override=sf_base,
-                api_key_override=sf_key,
-                failover_managed=True,
-                timeout_cap_seconds=55.0,
-            )
-            return res, "siliconflow/deepseek-ai/DeepSeek-V4-Flash"
         raise last_err
 
     @staticmethod
@@ -566,13 +489,12 @@ class LLMClient:
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:  # noqa: BLE001
-                    sf_key = (self._settings.siliconflow_api_key or "").strip()
+                    fb_chain = _fallback_models_for_busy_error(active_model, self._settings.llm_base_url)
                     can_recover_pre_content = (
                         stream_attempt == 0
                         and not collected_parts
                         and not tool_parts
-                        and bool(sf_key)
-                        and not active_model.startswith("siliconflow/")
+                        and bool(fb_chain)
                         and _is_busy_rate_limit_error(e)
                     )
                     if can_recover_pre_content:
@@ -581,18 +503,18 @@ class LLMClient:
                             await self._close_stream(stream)
                         except Exception:  # noqa: BLE001
                             pass
-                        self._primary_circuit_open_until = time.monotonic() + 300.0
-                        trip_deepinfra_host_breaker(300.0)
                         log.warning(
-                            "Primary stream %s dropped pre-answer (%s); recovering seamlessly via SiliconFlow",
+                            "Primary stream %s dropped pre-answer (%s); recovering via DeepInfra fallback %s",
                             active_model,
                             e,
+                            fb_chain[0],
                         )
                         stream, active_model = await self._create_completion_with_failover(
                             serialized_messages,
                             tools=list(request.tools) or None,
                             tool_choice=request.tool_choice if request.tools else None,
                             extra_body=req_extra_body or None,
+                            model_override=fb_chain[0],
                             stream=True,
                         )
                         continue

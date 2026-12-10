@@ -965,4 +965,12 @@ AIInvest is an autonomous quantitative investment and stock-research organizatio
   - Raised `sync_vsa_signals` daily lookback from `180` to `380` calendar days (`full_history` warm-up from `2019-01-01`) to guarantee full 200-session `MA200` coverage; kept VSA v2 candle flags (`VALIDATED_OOS_SIGNALS = frozenset()`, `mo_mua = false`) strictly isolated from `VALIDATED_TRADING_OOS_SIGNALS = frozenset({"trading_top5_r2_20d"})`.
   - Unlocked `/discovery` Tab Trading as **"Dẫn dắt Nén nền (20P)"** with fail-closed `tradingModel` detection (`locked` until DB columns are populated), mandatory `VN-Index > MA50` regime banner (locking Top-5 OOS badges into *"Chế độ Phòng thủ"* when `VN-Index ≤ MA50`), and transparent 4-pillar columns (`Điểm R2`, `Vị trí 60P`, `Lực mua 20P`, `Nén VCP`, `Biến động ATR20`).
 
+## 2026-12-10 — Pure DeepInfra Consolidation (Retire SiliconFlow, Migrate Tier-0 Decision Gate to `nace-ai/drex-max`)
+
+- **100% DeepInfra Runtime (`config.py`, `decision_router.py`, `token_usage.py`, `generation/llm.py`, `reranker_client.py`, `litellm_policy.py`, `settings_service.py`, `docker-compose.yml`, `SAG/compose.yaml`, `*.env.example`)**:
+  - Retired SiliconFlow completely across LLM, Embedding, Reranker, and Tier-0 SystemOne Decision Routing to eliminate `$0`-balance `HTTP 402` cross-failover cascades and consolidate all SAG AI inference onto a single DeepInfra API key/billing account.
+  - Switched `decision_provider` default to `"deepinfra"` (`https://api.deepinfra.com/v1/systemone`) and `decision_model` default to **`nace-ai/drex-max`** (auto-reusing `SAG_LLM_API_KEY` / `DEEPINFRA_API_KEY`, 0ms fail-open when unset, and auto-migrating legacy `Kev-4b` / `typesafe/jev-1.14` configs to `nace-ai/drex-max`).
+  - Added DeepInfra `type=decision` pricing to `DEFAULT_MODEL_PRICING_PER_1M_USD` (`nace-ai/drex-max` & `nace-ai/drex-max-finance` at `$0.12/1M` input and `$0.00` output; `cloudflare/clef-flash` at `$0.038/1M` input and `$0.00` output) and removed dead DeepInfra -> SiliconFlow cross-failover hooks (retaining pure-DeepInfra jittered backoff + low-cost fallback chain `GLM-4.7-Flash` -> `NVIDIA-Nemotron-3.5-Lightning` -> `Ling-3.0-flash-Fin` + pre-answer stream recovery).
+
+
 

@@ -31,7 +31,7 @@ flowchart LR
 ```mermaid
 flowchart LR
   UI["Giao diện /research-chat\nSSE Live Thinking & Evidence Drawer\n(Tables · Citations · 3-Layer KG)"] -->|"POST /api/v1/ai/research-chat/stream\n120-msg History + Checkpoint"| BFF["Express 4 BFF Gateway\nsagResearchChat.service.ts"]
-  BFF -->|"Tier-0 Kev-4b Gate +\nAlways-On UserMemory Recall"| MEM["2-Tier Session & User Memory\n<=16K Verbatim Prefix + Checkpoint\n+ FinancialZeroMemLedger + Mem0-g"]
+  BFF -->|"Tier-0 DeepInfra drex-max Gate +\nAlways-On UserMemory Recall"| MEM["2-Tier Session & User Memory\n<=16K Verbatim Prefix + Checkpoint\n+ FinancialZeroMemLedger + Mem0-g"]
   MEM --> S0["Stage 0: Scope-Gated Pulse & Story Spine\nCOMPANY / SECTOR / MARKET / OPEN\n+ 360° Deduplicated Relationship Map (0 LLM)"]
   S0 --> S1["Stage 1: Buy-Side Brief Architect\nStory · 2-Sided Relationships · Cash Proof\n0-Token Validator & Smart Wave-1 Gate"]
   S1 --> S2["Stage 2-5: Single-Wave Parallel Executor\nFactSet · BusinessDriverEngine · Auto 3-Layer KG\n+ Qdrant Disclosures (Discourse Q&A Stitch + 3-Hop Value-Gradient PPR)"]

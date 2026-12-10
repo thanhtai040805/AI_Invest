@@ -99,6 +99,80 @@ async def test_aroute_research_query_short_circuits_at_high_conf_and_fails_open_
         assert r_err["max_agent_turns"] >= 4  # MOAT elevates budget
 
 
+@pytest.mark.asyncio
+async def test_aroute_research_query_deepinfra_drex_max_wire_contract_and_zero_output_billing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sag_api.core.token_usage import reset_runtime_token_usage, token_usage_scope
+
+    reset_runtime_token_usage()
+    monkeypatch.setattr(settings, "decision_provider", "deepinfra")
+    monkeypatch.setattr(settings, "decision_model", "nace-ai/drex-max")
+    monkeypatch.setattr(settings, "decision_base_url", None)
+    monkeypatch.setattr(settings, "decision_api_key", None)
+    monkeypatch.setattr(settings, "llm_api_key", "di-test-key")
+
+    captured: list[tuple[str, str, dict[str, Any]]] = []
+
+    def _deepinfra_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured.append((str(request.url), request.headers.get("authorization", ""), body))
+        q = str(body.get("state", {}).get("query") or "")
+        if "chào" in q.lower():
+            return httpx.Response(
+                200,
+                json={
+                    "model": "nace-ai/drex-max",
+                    "answers": {
+                        "domain_class": {"choice": "system_meta_help", "confidence": 0.85},
+                        "task_action": {"choice": "direct_reply", "confidence": 1.0},
+                        "evidence_source_hint": {"choice": "none", "confidence": 0.97},
+                        "reasoning_budget_tier": {"choice": "zero_tool", "confidence": 0.99},
+                        "temporal_scope": {"choice": "atemporal", "confidence": 1.0},
+                        "ambiguity_and_guard": {"choice": "clear", "confidence": 0.95},
+                        "output_style": {"choice": "conversational_short", "confidence": 0.98},
+                        "memory_recall_need": {"choice": "none", "confidence": 0.99},
+                    },
+                    "usage": {"input_tokens": 1636, "output_tokens": 1639},
+                },
+            )
+        return httpx.Response(500, json={"error": "deepinfra transient"})
+
+    transport = httpx.MockTransport(_deepinfra_handler)
+    async with httpx.AsyncClient(transport=transport) as client:
+        with token_usage_scope(component="decision_router", project_id="di-wire") as ledger:
+            res = await aroute_research_query("Chào bạn, bạn làm được gì?", http_client=client)
+
+        assert res["is_short_circuit"] is True
+        assert res["short_circuit_kind"] == "system_meta_help"
+        assert res["model"] == "nace-ai/drex-max"
+        assert res["fallback_used"] is False
+        assert len(captured) == 1
+        assert captured[0][0] == "https://api.deepinfra.com/v1/systemone"
+        assert captured[0][1] == "Bearer di-test-key"
+        assert captured[0][2]["model"] == "nace-ai/drex-max"
+
+        summary = ledger.to_summary()
+        mod_bucket = summary["by_model"]["nace-ai/drex-max"]
+        assert mod_bucket["llm_input_tokens"] == 1636
+        assert mod_bucket["llm_output_tokens"] == 1639
+        # DeepInfra decision models bill $0.12/1M input and $0.00 output
+        assert mod_bucket["cost_usd"] == pytest.approx(1636 * 0.12 / 1_000_000, rel=1e-5)
+
+        # Adversarial 500 must fail open cleanly with deepinfra_http_500 reason
+        err_res = await aroute_research_query("Phân tích biên lợi nhuận MWG 2025", http_client=client)
+        assert err_res["is_short_circuit"] is False
+        assert err_res["fallback_used"] is True
+        assert err_res["fallback_reason"] == "deepinfra_http_500"
+
+    # Missing key must fail open in 0ms without calling upstream
+    monkeypatch.setattr(settings, "llm_api_key", None)
+    monkeypatch.setattr(settings, "embedding_api_key", None)
+    no_key_res = await aroute_research_query("Phân tích FPT")
+    assert no_key_res["fallback_used"] is True
+    assert no_key_res["fallback_reason"] == "deepinfra_api_key_missing"
+
+
 def test_zeromem_ledger_cross_turn_pit_quarantine_blocks_future_leakage() -> None:
     # Turn 1 ran in 2026 with FY2025 FPT numbers and a screening leaderboard.
     # Turn 2 rolls back `as_of_date` to 2023-06-30 -> Turn 1 MUST be 100% quarantined!
