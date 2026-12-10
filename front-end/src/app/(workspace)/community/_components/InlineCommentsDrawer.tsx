@@ -1,48 +1,100 @@
 "use client"
 
-import { useState, type FormEvent } from "react"
-import { MessageSquare, Send } from "lucide-react"
+import { useEffect, useState, type FormEvent } from "react"
+import { EyeOff, MessageSquare, Send } from "lucide-react"
 import { Link } from "@/lib/router"
+import { BrandTile } from "@/components/BrandMark"
 import { PlanIdentityBadge } from "@/components/billing/PlanIdentityBadge"
-import { Button } from "@/components/ui"
-import { extractApiErrorMessage, type CommunityCommentDto } from "@/lib/api"
+import {
+  extractApiErrorMessage,
+  type CommunityCommentDto,
+  type EvaluatedClaimVerdict,
+} from "@/lib/api"
+import { formatEditorialTimeVi } from "./editorialUtils"
 
-function formatTimeVi(iso?: string | null): string {
-  if (!iso) return ""
-  try {
-    return new Date(iso).toLocaleString("vi-VN", {
-      timeZone: "Asia/Ho_Chi_Minh",
-      day: "2-digit",
-      month: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-    })
-  } catch {
-    return ""
-  }
+function VerdictStrip({ verdicts }: { verdicts: EvaluatedClaimVerdict[] }) {
+  const visible = verdicts.filter((v) => v.systemDisplay)
+  if (visible.length === 0) return null
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono tnum text-[11.5px] text-secondary">
+      {visible.map((v) => {
+        const tone =
+          v.verdict === "MISMATCH"
+            ? "text-gold"
+            : v.verdict === "MATCH"
+              ? "text-teal"
+              : "text-secondary"
+        return (
+          <span key={v.id} className="inline-flex items-center gap-1">
+            <span className="text-muted">${v.ticker}</span>
+            <span>{v.metricLabel}</span>
+            <span>{v.claimedDisplay}</span>
+            <span className="text-muted">→</span>
+            <strong className={`font-semibold ${tone}`}>
+              hệ thống {v.systemDisplay}
+            </strong>
+          </span>
+        )
+      })}
+    </div>
+  )
 }
 
 export function InlineCommentsDrawer({
   initialCount,
   isAuthenticated,
+  defaultOpen = false,
+  canHideAiReply = false,
+  onHideAiReply,
   onLoadComments,
   onSubmitComment,
-  placeholder = "Chia sẻ lập luận kèm số liệu kiểm chứng…",
+  onCountChange,
+  placeholder = "Chia sẻ góc nhìn kèm số liệu kiểm chứng…",
 }: {
   initialCount: number
   isAuthenticated: boolean
+  defaultOpen?: boolean
+  canHideAiReply?: boolean
+  onHideAiReply?: () => Promise<void>
   onLoadComments: () => Promise<CommunityCommentDto[]>
   onSubmitComment: (content: string) => Promise<CommunityCommentDto>
+  onCountChange?: (nextCount: number) => void
   placeholder?: string
 }) {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(defaultOpen)
   const [loaded, setLoaded] = useState(false)
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(defaultOpen)
   const [comments, setComments] = useState<CommunityCommentDto[]>([])
   const [count, setCount] = useState(initialCount)
   const [draft, setDraft] = useState("")
   const [submitting, setSubmitting] = useState(false)
+  const [hidingAi, setHidingAi] = useState(false)
   const [error, setError] = useState("")
+
+  useEffect(() => {
+    if (!defaultOpen) return
+    let cancelled = false
+    onLoadComments()
+      .then((list) => {
+        if (cancelled) return
+        setComments(list)
+        setCount(list.length)
+        onCountChange?.(list.length)
+        setLoaded(true)
+        setError("")
+      })
+      .catch((err) => {
+        if (cancelled) return
+        setError(extractApiErrorMessage(err, "Không thể tải thảo luận."))
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [defaultOpen])
 
   const toggle = async () => {
     const nextOpen = !open
@@ -54,6 +106,7 @@ export function InlineCommentsDrawer({
         const list = await onLoadComments()
         setComments(list)
         setCount(list.length)
+        onCountChange?.(list.length)
         setLoaded(true)
       } catch (err) {
         setError(extractApiErrorMessage(err, "Không thể tải bình luận."))
@@ -71,8 +124,14 @@ export function InlineCommentsDrawer({
     setError("")
     try {
       const created = await onSubmitComment(clean)
-      setComments((prev) => [...prev, created])
-      setCount((c) => c + 1)
+      setComments((prev) => {
+        const humanList = prev.filter((c) => !c.authorIsAi)
+        const aiList = prev.filter((c) => c.authorIsAi)
+        const next = [...humanList, created, ...aiList]
+        setCount(next.length)
+        onCountChange?.(next.length)
+        return next
+      })
       setDraft("")
       setLoaded(true)
     } catch (err) {
@@ -82,62 +141,41 @@ export function InlineCommentsDrawer({
     }
   }
 
+  const handleHideAi = async () => {
+    if (!onHideAiReply || hidingAi) return
+    setHidingAi(true)
+    try {
+      await onHideAiReply()
+      setComments((prev) => {
+        const next = prev.filter((c) => !c.authorIsAi)
+        setCount(next.length)
+        onCountChange?.(next.length)
+        return next
+      })
+    } catch (err) {
+      setError(extractApiErrorMessage(err, "Không thể ẩn phản hồi AI."))
+    } finally {
+      setHidingAi(false)
+    }
+  }
+
   return (
     <div className="w-full">
-      <button
-        type="button"
-        onClick={() => void toggle()}
-        aria-expanded={open}
-        className="inline-flex items-center gap-1.5 text-[12px] text-secondary hover:text-ink transition-colors"
-      >
-        <MessageSquare className="w-3.5 h-3.5" aria-hidden />
-        <span className="tnum font-mono">{count}</span>
-        <span>thảo luận</span>
-      </button>
+      {!defaultOpen && (
+        <button
+          type="button"
+          onClick={() => void toggle()}
+          aria-expanded={open}
+          className="inline-flex items-center gap-1.5 text-[12.5px] text-secondary hover:text-ink transition-colors cursor-pointer"
+        >
+          <MessageSquare className="w-3.5 h-3.5" aria-hidden />
+          {count > 0 && <span className="tnum font-mono">{count}</span>}
+          <span>Bàn luận</span>
+        </button>
+      )}
 
       {open && (
-        <div className="mt-3 pt-3 border-t border-line space-y-3">
-          {loading ? (
-            <p className="text-[12px] text-muted">Đang tải thảo luận…</p>
-          ) : comments.length === 0 ? (
-            <p className="text-[12px] text-muted">
-              Chưa có bình luận nào. Hãy mở màn tranh biện bằng số liệu cơ bản.
-            </p>
-          ) : (
-            <ul className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
-              {comments.map((c) => {
-                const authorName = c.author?.displayName?.trim() || "Nhà đầu tư"
-                return (
-                  <li key={c.id} className="rounded-[8px] border border-line/70 bg-paper/70 px-3 py-2">
-                    <div className="flex items-center justify-between gap-2 text-[11.5px]">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <Link
-                          to={`/profile/${encodeURIComponent(c.authorId)}`}
-                          className="font-semibold text-ink hover:text-mineral hover:underline truncate"
-                        >
-                          {authorName}
-                        </Link>
-                        <PlanIdentityBadge planCode={c.author?.planCode} size="xs" />
-                      </div>
-                      <span className="text-muted shrink-0 font-mono text-[10.5px]">
-                        {formatTimeVi(c.createdAt)}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-[13px] text-ink-2 leading-relaxed whitespace-pre-wrap break-words">
-                      {c.content}
-                    </p>
-                  </li>
-                )
-              })}
-            </ul>
-          )}
-
-          {error && (
-            <p role="alert" className="text-[12px] text-loss">
-              {error}
-            </p>
-          )}
-
+        <div className={defaultOpen ? "space-y-4" : "mt-3.5 pt-3.5 border-t border-line space-y-3.5"}>
           {isAuthenticated ? (
             <form onSubmit={(e) => void handleSubmit(e)} className="flex items-center gap-2">
               <input
@@ -146,25 +184,100 @@ export function InlineCommentsDrawer({
                 onChange={(e) => setDraft(e.target.value)}
                 placeholder={placeholder}
                 maxLength={2000}
-                className="flex-1 h-8.5 rounded-[7px] border border-line bg-paper px-3 text-[12.5px] text-ink placeholder:text-muted outline-none focus:border-mineral"
+                className="flex-1 h-9 rounded-[7px] border border-line bg-paper px-3 text-[13px] text-ink placeholder:text-muted outline-none focus:border-mineral"
               />
-              <Button
+              <button
                 type="submit"
-                variant="secondary"
-                size="sm"
                 disabled={submitting || !draft.trim()}
+                className="btn-primary-tone inline-flex h-9 items-center gap-1.5 rounded-[7px] px-3.5 text-[12.5px] font-semibold cursor-pointer disabled:opacity-45"
               >
                 <Send className="w-3.5 h-3.5" aria-hidden />
                 <span>{submitting ? "Đang gửi…" : "Gửi"}</span>
-              </Button>
+              </button>
             </form>
           ) : (
-            <p className="text-[12px] text-muted">
+            <p className="text-[12.5px] text-secondary">
               <Link to="/login?next=/community" className="text-mineral font-medium hover:underline">
                 Đăng nhập
               </Link>{" "}
-              để tham gia tranh biện và tích điểm uy tín phân tích.
+              để tham gia trao đổi và tích điểm đóng góp cộng đồng.
             </p>
+          )}
+
+          {error && (
+            <p role="alert" className="text-[12.5px] text-loss">
+              {error}
+            </p>
+          )}
+
+          {loading ? (
+            <p className="text-[12.5px] text-muted py-2">Đang tải thảo luận…</p>
+          ) : comments.length === 0 ? (
+            <p className="text-[13px] text-muted py-1">
+              Chưa có bình luận nào. Hãy mở đầu bằng số liệu hoặc góc nhìn phản biện của bạn.
+            </p>
+          ) : (
+            <ul className="divide-y divide-line max-h-80 overflow-y-auto pr-1">
+              {comments.map((c) => {
+                const authorName = c.author?.displayName?.trim() || "Nhà đầu tư"
+                return (
+                  <li
+                    key={c.id}
+                    className={`py-3 first:pt-1 ${
+                      c.authorIsAi ? "border-l-2 border-line-strong pl-3 bg-paper/40" : ""
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[12px]">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {c.authorIsAi ? (
+                          <>
+                            <BrandTile size="sm" className="!h-5 !w-5 !rounded-[5px]" />
+                            <span className="font-semibold text-ink truncate">AIInvest Research</span>
+                            <span className="rounded bg-soft px-1.5 py-0.5 font-mono text-[10px] font-medium text-secondary">
+                              AI
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <Link
+                              to={`/profile/${encodeURIComponent(c.authorId)}`}
+                              className="font-semibold text-ink hover:text-mineral hover:underline truncate"
+                            >
+                              {authorName}
+                            </Link>
+                            <PlanIdentityBadge planCode={c.author?.planCode ?? undefined} size="xs" />
+                          </>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {c.authorIsAi && canHideAiReply && onHideAiReply && (
+                          <button
+                            type="button"
+                            onClick={() => void handleHideAi()}
+                            disabled={hidingAi}
+                            className="inline-flex items-center gap-1 text-[11px] text-muted hover:text-ink cursor-pointer"
+                          >
+                            <EyeOff className="w-3 h-3" aria-hidden />
+                            <span>Ẩn phản hồi AI</span>
+                          </button>
+                        )}
+                        <span className="text-muted font-mono tnum text-[11px]">
+                          {formatEditorialTimeVi(c.createdAt)}
+                        </span>
+                      </div>
+                    </div>
+
+                    {c.authorIsAi && Array.isArray(c.verdicts) && c.verdicts.length > 0 && (
+                      <VerdictStrip verdicts={c.verdicts} />
+                    )}
+
+                    <p className="mt-1.5 text-[13.5px] text-ink-2 leading-[1.62] whitespace-pre-wrap break-words text-pretty">
+                      {c.content}
+                    </p>
+                  </li>
+                )
+              })}
+            </ul>
           )}
         </div>
       )}

@@ -207,6 +207,27 @@ export const communityAiLimiter: RequestHandler = createGcraRateLimiter({
   message: 'Bạn đang yêu cầu AI phân tích tin tức quá nhanh. Vui lòng chờ vài giây rồi thử lại.',
 });
 
+/** Community Write Limiters: max 10 posts/hour & max 30 comments/hour per user. */
+export const communityPostWriteLimiter: RequestHandler = createGcraRateLimiter({
+  name: 'community_post_write',
+  rate: 10,
+  windowMs: 60 * 60 * 1000,
+  burst: 3,
+  keyGenerator: defaultIdentityKey,
+  code: 'COMMUNITY_POST_RATE_LIMITED',
+  message: 'Bạn đã đăng quá 10 bài trong 1 giờ. Vui lòng chờ thêm trước khi đăng bài mới.',
+});
+
+export const communityCommentWriteLimiter: RequestHandler = createGcraRateLimiter({
+  name: 'community_comment_write',
+  rate: 30,
+  windowMs: 60 * 60 * 1000,
+  burst: 6,
+  keyGenerator: defaultIdentityKey,
+  code: 'COMMUNITY_COMMENT_RATE_LIMITED',
+  message: 'Bạn bình luận quá nhanh (tối đa 30 bình luận/giờ). Vui lòng chậm lại một chút.',
+});
+
 /** Strict Order Execution Write Limiter (POST/PATCH/DELETE /api/v1/portfolio/order*). */
 export const orderWriteLimiter: RequestHandler = createGcraRateLimiter({
   name: 'order_write',

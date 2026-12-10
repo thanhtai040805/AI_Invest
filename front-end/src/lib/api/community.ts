@@ -1,6 +1,5 @@
 import { apiClient } from "./client"
 
-export type FeedScopeType = "all" | "corporate" | "macro"
 export type NewsEventCategory =
   | "EARNINGS"
   | "DIVIDEND_CAPITAL"
@@ -8,9 +7,12 @@ export type NewsEventCategory =
   | "LEGAL_GOVERNANCE"
   | "MARKET_FLOW"
   | "MACRO_POLICY"
-export type FeedCategoryFilter = "ALL" | NewsEventCategory
 export type NewsReactionVoteType = "BULLISH_LONG_TERM" | "SHORT_TERM_NOISE" | "FUNDAMENTAL_RISK"
 export type PostStanceTag = "ACCUMULATE" | "WATCH" | "OVERVALUED"
+export type StreamTabType = "hot" | "new" | "following" | "needs_view"
+export type WireFilterType = "material" | "all"
+export type MemberPostKindType = "THESIS" | "QUESTION" | "COUNTER"
+export type ClaimVerdictCode = "MATCH" | "NEAR" | "MISMATCH" | "STALE" | "NO_DATA"
 
 export interface CommunityValuationSnapshot {
   symbol: string
@@ -36,8 +38,19 @@ export interface QuarterlyRatioPoint {
   yoyEarningsGrowth: number | null
 }
 
+export function extractApiErrorCode(err: unknown): string | null {
+  if (err && typeof err === "object") {
+    const record = err as {
+      code?: unknown
+      response?: { data?: { code?: unknown } }
+    }
+    const code = record.response?.data?.code ?? record.code
+    if (typeof code === "string" && code.trim()) return code.trim()
+  }
+  return null
+}
+
 export function extractApiErrorMessage(err: unknown, fallback: string): string {
-  if (err instanceof Error && err.message.trim()) return err.message
   if (err && typeof err === "object") {
     const record = err as {
       message?: unknown
@@ -47,6 +60,7 @@ export function extractApiErrorMessage(err: unknown, fallback: string): string {
     const msg = record.response?.data?.message ?? record.response?.data?.error ?? record.message ?? record.error
     if (typeof msg === "string" && msg.trim()) return msg
   }
+  if (err instanceof Error && err.message.trim()) return err.message
   return fallback
 }
 
@@ -76,6 +90,7 @@ export interface CommunityNewsAnalysisPayload {
   valuation_context_note: string
   next_bctc_metric_to_watch: string
   bctc_verification_checklist?: string[]
+  evidence_fact_ids?: string[]
 }
 
 export interface NewsReactionBreakdown {
@@ -102,33 +117,147 @@ export interface NewsAiAnalysisBlock {
   createdAt: string
 }
 
-export interface NewsFeedItemData {
+export interface EvaluatedClaimVerdict {
   id: string
+  ticker: string
+  metric: string
+  metricLabel: string
+  claimedValue: number
+  claimedDisplay: string
+  systemValue: number | null
+  systemDisplay: string | null
+  systemPeriod: string | null
+  verdict: ClaimVerdictCode
+  quote: string
+}
+
+export interface ComposerHintItem {
+  ticker: string
+  metric: string
+  metricLabel: string
+  claimedDisplay: string
+  systemDisplay: string
+  systemPeriod: string | null
+  message: string
+}
+
+export interface StreamCommentPreview {
+  id: string
+  authorId: string
+  authorName: string
+  authorIsAi: boolean
+  authorPlanCode: string | null
+  content: string
+  createdAt: string
+  verdicts?: EvaluatedClaimVerdict[] | null
+}
+
+export interface StreamQuotedArticle {
   docId: number
   symbol: string
   title: string
-  url?: string | null
   source: string
-  eventCategory: NewsEventCategory
-  coverImage?: string | null
-  previewText?: string | null
-  hasFullContent?: boolean
   publishedAt: string
-  triage: {
-    summary?: string | null
-    materiality?: string | null
-    direction?: string | null
-    eventType?: string | null
-    businessHorizon?: string | null
-    persistence?: string | null
-    investmentImpact?: number | null
-  }
-  aiAnalysis: NewsAiAnalysisBlock | null
+}
+
+export interface StreamQuotedPost {
+  postId: string
+  authorName: string
+  excerpt: string
+  taggedSymbols: string[]
+  createdAt: string
+}
+
+export interface StreamPostEntry {
+  kind: "AI_BRIEF" | "AI_DIGEST" | "USER_THESIS"
+  id: string
+  status: string
+  pinned: boolean
+  hotScore: number
+  authorId: string
+  authorName: string
+  authorIsAi: boolean
+  authorPlanCode: string | null
+  content: string
+  taggedSymbols: string[]
+  postType: MemberPostKindType | null
+  stanceTag: PostStanceTag | null
+  format: string | null
+  digestType: string | null
+  headline: string | null
+  impactLean: string | null
+  criticAvg: number | null
+  moderationFlags: string[]
+  dataSnapshot: CommunityValuationSnapshot | null
+  liveValuation: CommunityValuationSnapshot | null
+  quotedArticle: StreamQuotedArticle | null
+  quotedPost: StreamQuotedPost | null
+  counterCount: number
+  likesCount: number
+  likedByMe: boolean
+  commentsCount: number
+  topComments: StreamCommentPreview[]
+  reactions: NewsReactionBreakdown | null
+  myVote: NewsReactionVoteType | null
+  aiReplyHidden: boolean
+  canHideAiReply: boolean
+  createdAt: string
+}
+
+export interface StreamStoryEntry {
+  kind: "STORY"
+  id: string
+  storyId: string
+  storyType: string
+  hotScore: number
+  symbols: string[]
+  industry: string | null
+  headline: string
+  why: string | null
+  primaryDocId: number | null
+  docIds: number[]
+  timelineDocs: Array<{ docId: number; title: string; source: string; publishedAt: string }>
+  sourceCount: number
+  primarySource: string
+  eventCategory: NewsEventCategory
+  score: number
   valuation: CommunityValuationSnapshot | null
   reactions: NewsReactionBreakdown
   myVote: NewsReactionVoteType | null
-  threadPostId: string | null
   commentsCount: number
+  createdAt: string
+}
+
+export type CommunityStreamEntry = StreamPostEntry | StreamStoryEntry
+
+export interface CommunityStreamResponse {
+  tab: StreamTabType
+  items: CommunityStreamEntry[]
+  nextOffset: number
+  hasMore: boolean
+  followingEmpty: boolean
+  isAdmin: boolean
+}
+
+export interface WireItemDto {
+  docId: number
+  symbol: string
+  title: string
+  source: string
+  eventCategory: NewsEventCategory
+  tier: "WIRE" | "CANDIDATE"
+  materiality: string | null
+  insiderEvent: boolean
+  publishedAt: string
+}
+
+export interface LiveNewsWireResponse {
+  filter: WireFilterType
+  items: WireItemDto[]
+  adminFilings: WireItemDto[]
+  adminFilingsCount: number
+  nextOffset: number
+  hasMore: boolean
 }
 
 export interface NewsDetailResponse {
@@ -161,45 +290,6 @@ export interface NewsDetailResponse {
   commentsCount: number
 }
 
-export interface NewsSyncResponse {
-  success: boolean
-  fetched: number
-  inserted: number
-  updated: number
-  skippedCooldown?: boolean
-  sources: string[]
-}
-
-export interface MemberPostItemData {
-  id: string
-  authorId: string
-  authorName: string
-  authorIsAi: boolean
-  authorPlanCode?: string | null
-  content: string
-  taggedSymbols: string[]
-  stanceTag: PostStanceTag | null
-  primaryValuation: CommunityValuationSnapshot | null
-  likesCount: number
-  commentsCount: number
-  likedByMe: boolean
-  createdAt: string
-}
-
-export type UnifiedFeedItem =
-  | { kind: "NEWS"; data: NewsFeedItemData }
-  | { kind: "POST"; data: MemberPostItemData }
-
-export interface UnifiedFeedResponse {
-  items: UnifiedFeedItem[]
-  scope: FeedScopeType
-  category: FeedCategoryFilter
-  offset: number
-  nextOffset: number
-  hasMore: boolean
-  asOfDayIct?: string
-}
-
 export interface FundamentalAnalystRank {
   id: string
   displayName: string
@@ -218,7 +308,9 @@ export interface CommunityCommentDto {
   authorId: string
   content: string
   createdAt: string
-  author?: { id: string; displayName?: string | null; planCode?: string }
+  authorIsAi?: boolean
+  verdicts?: EvaluatedClaimVerdict[] | null
+  author?: { id: string; displayName?: string | null; planCode?: string | null }
 }
 
 export interface AnalyzeNewsApiResponse {
@@ -272,20 +364,50 @@ export interface UserWatchlistDto {
   symbols: string[]
 }
 
+export interface CreateMemberPostPayload {
+  content: string
+  taggedSymbols?: string[]
+  stanceTag?: PostStanceTag | null
+  kind?: MemberPostKindType
+  quotedDocId?: number | null
+  quotedPostId?: string | null
+  allowAiReply?: boolean
+}
+
+export interface CreateMemberPostResponse {
+  id: string
+  status: string
+  heldForModeration?: boolean
+  moderationFlags?: string[]
+}
+
 export const communityApi = {
-  feed: (
+  stream: (
     params: {
-      scope?: FeedScopeType
-      category?: FeedCategoryFilter
+      tab?: StreamTabType
       symbol?: string
       q?: string
       offset?: number
       limit?: number
     } = {},
-  ) => apiClient.get<UnifiedFeedResponse>("/community/feed", { params }).then((r) => r.data),
+  ) => apiClient.get<CommunityStreamResponse>("/community/stream", { params }).then((r) => r.data),
 
-  syncNews: () =>
-    apiClient.post<NewsSyncResponse>("/community/news/sync", {}, { timeout: 60_000 }).then((r) => r.data),
+  wire: (
+    params: {
+      filter?: WireFilterType
+      symbol?: string
+      q?: string
+      offset?: number
+      limit?: number
+    } = {},
+  ) => apiClient.get<LiveNewsWireResponse>("/community/wire", { params }).then((r) => r.data),
+
+  composerHints: (text: string, symbol?: string) =>
+    apiClient
+      .get<{ hints: ComposerHintItem[]; detectedSymbols: string[] }>("/community/composer/hints", {
+        params: { text, ...(symbol ? { symbol } : {}) },
+      })
+      .then((r) => r.data),
 
   newsDetail: (docId: number) =>
     apiClient.get<NewsDetailResponse>(`/community/news/${docId}`, { timeout: 20_000 }).then((r) => r.data),
@@ -325,9 +447,6 @@ export const communityApi = {
   profile: (id: string) =>
     apiClient.get<AnalystProfileResponse>(`/community/profile/${encodeURIComponent(id)}`).then((r) => r.data),
 
-  posts: (params: { limit?: number; cursor?: string } = {}) =>
-    apiClient.get("/community/posts", { params }).then((r) => r.data),
-
   postComments: (postId: string) =>
     apiClient
       .get<{ postId: string; commentsCount: number; comments: CommunityCommentDto[] }>(
@@ -340,15 +459,26 @@ export const communityApi = {
       .post<CommunityCommentDto>(`/community/posts/${encodeURIComponent(postId)}/comments`, { content })
       .then((r) => r.data),
 
-  insights: () => apiClient.get("/community/insights").then((r) => r.data),
+  createPost: (body: CreateMemberPostPayload) =>
+    apiClient.post<CreateMemberPostResponse>("/community/posts", body).then((r) => r.data),
 
-  experts: () => apiClient.get<FundamentalAnalystRank[]>("/community/experts/top").then((r) => r.data),
+  reviewPost: (postId: string, action: "APPROVE" | "REJECT", reason?: string) =>
+    apiClient
+      .post<{ success: boolean; post: { id: string; status: string } }>(
+        `/community/posts/${encodeURIComponent(postId)}/review`,
+        { action, reason },
+      )
+      .then((r) => r.data),
 
-  createPost: (body: { content: string; taggedSymbols?: string[]; stanceTag?: PostStanceTag | null }) =>
-    apiClient.post("/community/posts", body).then((r) => r.data),
+  hideAiReply: (postId: string) =>
+    apiClient
+      .post<{ success: boolean; postId: string; hidden: boolean }>(
+        `/community/posts/${encodeURIComponent(postId)}/hide-ai-reply`,
+      )
+      .then((r) => r.data),
 
   react: (id: string, type = "LIKE") =>
-    apiClient.post(`/community/posts/${encodeURIComponent(id)}/react`, { type }).then((r) => r.data),
+    apiClient.post<{ success: boolean; action: "added" | "removed" }>(`/community/posts/${encodeURIComponent(id)}/react`, { type }).then((r) => r.data),
 
   watchlists: () => apiClient.get<UserWatchlistDto[]>("/workspace/watchlists").then((r) => r.data),
 

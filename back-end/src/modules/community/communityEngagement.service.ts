@@ -1,5 +1,8 @@
 import prisma from '../../config/database';
+import { config } from '../../config';
 import { redisService } from '../../services/redis.service';
+import { billingService } from '../billing/billing.service';
+import { verifyAiText } from './ai/verifier';
 import {
   xkiroCommunityLlmService,
   type CommunityNewsAnalysisPayload,
@@ -11,9 +14,6 @@ import {
   classifyNewsEventCategory,
   decodeHtmlEntities,
   hydrateNewsArticleFromUrl,
-  isNonInvestmentNoise,
-  syncLatestMarketNews,
-  syncLatestMarketNewsIfStale,
   type NewsEventCategory,
 } from './newsSync.service';
 
@@ -183,6 +183,7 @@ export function buildDegradedNewsAnalysisFallback(
       ? 'Thanh khoản khớp lệnh toàn sàn, dòng tiền khối ngoại và tăng trưởng tín dụng.'
       : 'Biên lợi nhuận gộp, tăng trưởng LNST YoY và dòng tiền thuần từ HĐKD kỳ tới.',
     bctc_verification_checklist: [],
+    evidence_fact_ids: [],
   };
 }
 
@@ -381,6 +382,7 @@ export async function analyzeNewsDocument(
   docId: number,
   userId?: string | null,
   llmService: XkiroCommunityLlmService = xkiroCommunityLlmService,
+  options: { enforcePlanGate?: boolean; isSystemPrewarm?: boolean } = {},
 ): Promise<AnalyzeNewsDocumentResponse> {
   const existing = await prisma.communityNewsAnalysis.findUnique({
     where: { knowledgeDocId: docId },
@@ -397,6 +399,37 @@ export async function analyzeNewsDocument(
       valuation: existing.valuationSnapshot as unknown as ValuationContextSnapshot,
       createdAt: existing.createdAt.toISOString(),
     };
+  }
+
+  // Q10 Entitlement Gate: generating a brand-new deep analysis requires Pro/Premium
+  // (cached analyses remain freely readable by every member).
+  if (options.enforcePlanGate && !options.isSystemPrewarm) {
+    if (config.communityDesk.deepAnalysisMode === 'off') {
+      throw new CommunityError(
+        503,
+        'DEEP_ANALYSIS_DISABLED',
+        'Tính năng tạo phân tích chuyên sâu mới đang tạm bảo trì.',
+      );
+    }
+    if (!userId) {
+      throw new CommunityError(401, 'AUTH_REQUIRED', 'Vui lòng đăng nhập để tạo phân tích chuyên sâu.');
+    }
+    const meter = await billingService.getTokenMeterSnapshot(userId);
+    const planUpper = (meter.planCode || 'FREE').toUpperCase();
+    if (planUpper === 'FREE') {
+      throw new CommunityError(
+        403,
+        'PLAN_REQUIRED',
+        'Tạo phân tích chuyên sâu mới dành cho thành viên Pro và Premium. Bạn vẫn có thể xem miễn phí toàn bộ phân tích đã có sẵn trên hệ thống.',
+      );
+    }
+    if (meter.usedEffectiveTokens >= meter.weeklyQuotaTokens) {
+      throw new CommunityError(
+        402,
+        'WEEKLY_TOKEN_QUOTA_REACHED',
+        `Bạn đã dùng hết 100% hạn mức tuần của gói ${meter.planDisplayName}. Nâng cấp gói để tiếp tục tạo phân tích mới.`,
+      );
+    }
   }
 
   const pending = inFlightNewsAnalysis.get(docId);
@@ -443,6 +476,7 @@ export async function analyzeNewsDocument(
           article_content: true,
           article_pdf_text: true,
           article_images: true,
+          community_tier: true,
           ai_summary: true,
           materiality: true,
           direction: true,
@@ -505,6 +539,52 @@ export async function analyzeNewsDocument(
           valuation,
           createdAt: new Date().toISOString(),
         };
+      }
+
+      // F6 Compliance Guard: reject advice language in newly generated deep memos (fail closed to degraded fallback)
+      const proseToCheck = [
+        llmRes.payload.core_fundamental_takeaway,
+        llmRes.payload.valuation_context_note,
+        llmRes.payload.bull_case_catalyst,
+        llmRes.payload.bear_case_risk,
+      ].join(' ');
+      const adviceCheck = verifyAiText(proseToCheck, {
+        facts: [],
+        allowedSymbols: symbol === 'GENERAL' || symbol === 'MACRO' ? [] : [symbol],
+        allowArticleTag: true,
+      });
+      const hasAdviceViolation = adviceCheck.failures.some((f) => f.code === 'ADVICE_LANGUAGE');
+      if (hasAdviceViolation && options.enforcePlanGate) {
+        return {
+          docId: doc.id,
+          symbol,
+          cached: false,
+          degraded: true,
+          degradedReason: 'VERIFICATION_FAILED:ADVICE_LANGUAGE',
+          providerSlot: 'fallback:triage',
+          model: 'triage-cache',
+          analysis: buildDegradedNewsAnalysisFallback(doc, valuation),
+          valuation,
+          createdAt: new Date().toISOString(),
+        };
+      }
+
+      if (options.enforcePlanGate && !options.isSystemPrewarm && userId) {
+        await billingService
+          .recordCommunityDeepAnalysisUsage({
+            userId,
+            ticker: symbol === 'GENERAL' || symbol === 'MACRO' ? null : symbol,
+            model: llmRes.model,
+            promptTokens: llmRes.usage.promptTokens,
+            completionTokens: llmRes.usage.completionTokens,
+            latencyMs: llmRes.usage.latencyMs,
+          })
+          .catch((err) => {
+            console.warn(
+              '[CommunityDesk] Failed to deduct token meter for deep analysis:',
+              err instanceof Error ? err.message : err,
+            );
+          });
       }
 
       const saved = await prisma.communityNewsAnalysis.upsert({
@@ -585,6 +665,7 @@ export async function getNewsDetail(docId: number, userId?: string | null) {
       created_at: true,
       article_content: true,
       article_images: true,
+      community_tier: true,
       ai_summary: true,
       materiality: true,
       direction: true,
@@ -895,324 +976,5 @@ export async function getAnalystProfile(targetUserId: string) {
       commentsCount: p.commentsCount,
       createdAt: p.createdAt.toISOString(),
     })),
-  };
-}
-
-export async function getUnifiedFeed(params: {
-  userId?: string | null;
-  scope?: FeedScopeType;
-  category?: FeedCategoryFilter;
-  symbol?: string | null;
-  q?: string | null;
-  offset?: number;
-  limit?: number;
-}) {
-  // Automatically keep live market/corporate news fresh when DB snapshot ages > 25m
-  await syncLatestMarketNewsIfStale(25);
-
-  const scope: FeedScopeType = params.scope ?? 'all';
-  const category: FeedCategoryFilter = params.category ?? 'ALL';
-  const limit = Math.min(Math.max(params.limit ?? 14, 5), 30);
-  const offset = Math.max(params.offset ?? 0, 0);
-  const symbolFilter = params.symbol ? params.symbol.trim().toUpperCase() : null;
-  const keyword = params.q ? params.q.trim() : '';
-
-  const newsSelect = {
-    id: true,
-    symbol: true,
-    title: true,
-    url: true,
-    source: true,
-    doc_type: true,
-    published_date: true,
-    created_at: true,
-    article_content: true,
-    article_images: true,
-    ai_summary: true,
-    sentiment_score: true,
-    event_type: true,
-    direction: true,
-    materiality: true,
-    business_horizon: true,
-    persistence: true,
-    investment_impact: true,
-  } as const;
-
-  const baseWhere: Record<string, unknown> = {
-    doc_type: { in: ['news', 'analyst_report'] },
-  };
-
-  if (symbolFilter) {
-    baseWhere.symbol = symbolFilter;
-  } else if (scope === 'corporate') {
-    baseWhere.symbol = { notIn: ['', 'GENERAL', 'MACRO', 'VNINDEX', 'HNX', 'UPCOM'] };
-  } else if (scope === 'macro') {
-    baseWhere.symbol = { in: ['GENERAL', 'MACRO'] };
-  } else {
-    baseWhere.symbol = { notIn: ['', 'VNINDEX', 'HNX', 'UPCOM'] };
-  }
-
-  if (keyword) {
-    baseWhere.OR = [
-      { title: { contains: keyword, mode: 'insensitive' } },
-      { symbol: { contains: keyword.toUpperCase(), mode: 'insensitive' } },
-    ];
-  }
-
-  // Over-fetch slightly so non-investment noise filter & event category filter yield rich pages
-  const rawBatchSize = category === 'ALL' ? limit * 2 + 8 : limit * 5;
-
-  const [rawDocs, posts] = await Promise.all([
-    !symbolFilter && scope === 'all' && category === 'ALL' && !keyword && offset === 0
-      ? (async () => {
-          // On initial landing view, blend corporate news (~70%) and macro news (~30%) cleanly
-          const corpTake = Math.ceil(limit * 0.7);
-          const macroTake = Math.max(3, limit - corpTake);
-          const [corpIds, macroRows] = await Promise.all([
-            prisma.$queryRaw<Array<{ id: number }>>`
-              SELECT kd.id
-              FROM knowledge_documents kd
-              JOIN stocks s ON s.symbol = kd.symbol
-              WHERE kd.doc_type IN ('news', 'analyst_report')
-              ORDER BY kd.published_date DESC NULLS LAST, kd.id DESC
-              LIMIT ${corpTake + 6}
-            `.catch(() => []),
-            prisma.knowledge_documents.findMany({
-              where: {
-                symbol: { in: ['GENERAL', 'MACRO'] },
-                doc_type: { in: ['news', 'analyst_report'] },
-              },
-              orderBy: [{ published_date: 'desc' }, { id: 'desc' }],
-              take: macroTake + 4,
-              select: newsSelect,
-            }),
-          ]);
-          const corpDocs =
-            corpIds.length > 0
-              ? await prisma.knowledge_documents.findMany({
-                  where: { id: { in: corpIds.map((r) => r.id) } },
-                  orderBy: [{ published_date: 'desc' }, { id: 'desc' }],
-                  select: newsSelect,
-                })
-              : [];
-          const cleanCorp = corpDocs.filter((d) => !isNonInvestmentNoise(d.title));
-          const cleanMacro = macroRows.filter((d) => !isNonInvestmentNoise(d.title));
-          const merged: typeof macroRows = [];
-          let ci = 0;
-          let mi = 0;
-          while (merged.length < limit + 4 && (ci < cleanCorp.length || mi < cleanMacro.length)) {
-            if (ci < cleanCorp.length) merged.push(cleanCorp[ci++]);
-            if (merged.length < limit + 4 && ci < cleanCorp.length) merged.push(cleanCorp[ci++]);
-            if (merged.length < limit + 4 && mi < cleanMacro.length) merged.push(cleanMacro[mi++]);
-          }
-          return merged;
-        })()
-      : prisma.knowledge_documents.findMany({
-          where: baseWhere as any,
-          orderBy: [{ published_date: 'desc' }, { id: 'desc' }],
-          skip: offset,
-          take: rawBatchSize,
-          select: newsSelect,
-        }),
-    offset === 0 && scope !== 'macro' && category === 'ALL'
-      ? prisma.post.findMany({
-          where: {
-            postKind: 'USER_THESIS',
-            ...(symbolFilter ? { taggedSymbols: { hasSome: [symbolFilter] } } : {}),
-            ...(keyword ? { content: { contains: keyword, mode: 'insensitive' } } : {}),
-          },
-          orderBy: { createdAt: 'desc' },
-          take: 6,
-          include: {
-            author: { select: { id: true, displayName: true } },
-            _count: { select: { comments: true, reactions: true } },
-          },
-        })
-      : Promise.resolve([]),
-  ]);
-
-  const filteredDocs = rawDocs
-    .filter((d) => !isNonInvestmentNoise(d.title))
-    .filter((d) => {
-      if (category === 'ALL') return true;
-      return classifyNewsEventCategory(d.title, d.article_content || '') === category;
-    });
-
-  const hasMore = filteredDocs.length > limit || rawDocs.length >= rawBatchSize;
-  const pageDocs = filteredDocs.slice(0, limit);
-
-  const docIds = pageDocs.map((d) => d.id);
-  const postIds = posts.map((p) => p.id);
-  const allSymbols = [...pageDocs.map((d) => d.symbol), ...posts.flatMap((p) => p.taggedSymbols)];
-
-  const [valMap, cachedAnalyses, newsReactions, newsThreads, myPostLikes] = await Promise.all([
-    getStockValuationSnapshots(allSymbols),
-    docIds.length > 0
-      ? prisma.communityNewsAnalysis.findMany({ where: { knowledgeDocId: { in: docIds } } })
-      : Promise.resolve([]),
-    docIds.length > 0
-      ? prisma.communityNewsReaction.findMany({
-          where: { knowledgeDocId: { in: docIds } },
-          select: { knowledgeDocId: true, userId: true, vote: true },
-        })
-      : Promise.resolve([]),
-    docIds.length > 0
-      ? prisma.post.findMany({
-          where: { knowledgeDocId: { in: docIds } },
-          select: { id: true, knowledgeDocId: true, commentsCount: true },
-        })
-      : Promise.resolve([]),
-    params.userId && postIds.length > 0
-      ? prisma.reaction.findMany({
-          where: { userId: params.userId, postId: { in: postIds } },
-          select: { postId: true },
-        })
-      : Promise.resolve([]),
-  ]);
-
-  const analysisMap = new Map(cachedAnalyses.map((a) => [a.knowledgeDocId, a]));
-  const newsThreadMap = new Map(newsThreads.map((t) => [t.knowledgeDocId!, t]));
-  const likedPostSet = new Set(myPostLikes.map((r) => r.postId!));
-
-  const reactionsByDoc = new Map<number, Array<{ userId: string; vote: string }>>();
-  for (const r of newsReactions) {
-    const arr = reactionsByDoc.get(r.knowledgeDocId) ?? [];
-    arr.push({ userId: r.userId, vote: r.vote });
-    reactionsByDoc.set(r.knowledgeDocId, arr);
-  }
-
-  // Hydrate missing cover image / lead preview for up to 5 cards in this page
-  const hydratedPreviewMap = new Map<number, { coverImage: string | null; previewText: string | null }>();
-  const toHydrate = pageDocs
-    .filter(
-      (d) =>
-        !(Array.isArray(d.article_images) && d.article_images.length > 0 && (d.article_content || '').length >= 220),
-    )
-    .slice(0, 5);
-  if (toHydrate.length > 0) {
-    const hydratedList = await Promise.all(
-      toHydrate.map(async (d) => ({
-        id: d.id,
-        res: await hydrateNewsArticleFromUrl(d, 3500),
-      })),
-    );
-    for (const entry of hydratedList) {
-      hydratedPreviewMap.set(entry.id, {
-        coverImage: entry.res.coverImage,
-        previewText: entry.res.previewText,
-      });
-    }
-  }
-
-  const unified: Array<{ kind: 'NEWS' | 'POST'; sortTs: number; data: unknown }> = [];
-
-  for (const doc of pageDocs) {
-    const sym = doc.symbol.trim().toUpperCase();
-    const cached = analysisMap.get(doc.id);
-    const votes = reactionsByDoc.get(doc.id) ?? [];
-    const myVote = params.userId ? votes.find((v) => v.userId === params.userId)?.vote ?? null : null;
-    const thread = newsThreadMap.get(doc.id);
-    const ts = (doc.published_date ?? doc.created_at ?? new Date()).getTime();
-    const hydrated = hydratedPreviewMap.get(doc.id);
-    const coverImage =
-      hydrated?.coverImage ??
-      (Array.isArray(doc.article_images) && doc.article_images[0] ? doc.article_images[0] : null);
-    const rawPreview =
-      hydrated?.previewText ??
-      (doc.article_content ? decodeHtmlEntities(doc.article_content).slice(0, 260) : null);
-
-    unified.push({
-      kind: 'NEWS',
-      sortTs: ts,
-      data: {
-        id: `news-${doc.id}`,
-        docId: doc.id,
-        symbol: sym,
-        title: doc.title,
-        url: doc.url,
-        source: doc.source || 'cafef',
-        eventCategory: classifyNewsEventCategory(doc.title, doc.article_content || ''),
-        coverImage,
-        previewText: rawPreview,
-        hasFullContent: Boolean((doc.article_content || '').trim().length >= 220 || hydrated?.previewText),
-        publishedAt: (doc.published_date ?? doc.created_at ?? new Date()).toISOString(),
-        triage: {
-          summary: doc.ai_summary,
-          materiality: doc.materiality,
-          direction: doc.direction,
-          eventType: doc.event_type,
-          businessHorizon: doc.business_horizon,
-          persistence: doc.persistence,
-          investmentImpact: doc.investment_impact,
-        },
-        aiAnalysis: cached
-          ? {
-              cached: true,
-              degraded: false,
-              providerSlot: cached.providerSlot,
-              model: cached.model,
-              payload: cached.analysisPayload,
-              createdAt: cached.createdAt.toISOString(),
-            }
-          : null,
-        valuation: sym === 'GENERAL' || sym === 'MACRO' ? null : (valMap.get(sym) ?? null),
-        reactions: computeNewsReactionBreakdown(votes),
-        myVote,
-        threadPostId: thread?.id ?? null,
-        commentsCount: thread?.commentsCount ?? 0,
-      },
-    });
-  }
-
-  const postAuthorIds = Array.from(new Set(posts.map((p) => p.authorId).filter(Boolean)));
-  const activeAuthorSubs =
-    postAuthorIds.length > 0 && typeof (prisma as any).userSubscription?.findMany === 'function'
-      ? await prisma.userSubscription
-          .findMany({
-            where: {
-              userId: { in: postAuthorIds },
-              status: 'ACTIVE',
-              currentPeriodEnd: { gt: new Date() },
-            },
-            select: { userId: true, planCode: true },
-          })
-          .catch(() => [])
-      : [];
-  const postAuthorPlanMap = new Map(activeAuthorSubs.map((s) => [s.userId, s.planCode]));
-
-  for (const post of posts) {
-    const primarySym = post.taggedSymbols[0]?.toUpperCase();
-    unified.push({
-      kind: 'POST',
-      sortTs: post.createdAt.getTime(),
-      data: {
-        id: post.id,
-        authorId: post.authorId,
-        authorName:
-          post.author?.displayName || (post.authorId.includes('ai') ? 'AI Intelligence Bot' : 'Nhà đầu tư'),
-        authorIsAi: post.authorId.includes('ai'),
-        authorPlanCode: postAuthorPlanMap.get(post.authorId) ?? 'FREE',
-        content: post.content,
-        taggedSymbols: post.taggedSymbols,
-        stanceTag: post.stanceTag,
-        primaryValuation: primarySym ? valMap.get(primarySym) ?? null : null,
-        likesCount: post.likesCount || post._count?.reactions || 0,
-        commentsCount: post.commentsCount || post._count?.comments || 0,
-        likedByMe: likedPostSet.has(post.id),
-        createdAt: post.createdAt.toISOString(),
-      },
-    });
-  }
-
-  unified.sort((a, b) => b.sortTs - a.sortTs);
-
-  return {
-    items: unified.map(({ kind, data }) => ({ kind, data })),
-    scope,
-    category,
-    offset,
-    nextOffset: offset + pageDocs.length,
-    hasMore,
-    asOfDayIct: getCurrentDayIct(),
   };
 }

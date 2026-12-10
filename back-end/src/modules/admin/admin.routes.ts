@@ -32,6 +32,7 @@ import { trafficRadarService } from './trafficRadar.service';
 import { ipBlockService } from './ipBlock.service';
 import { adminDataQualityService } from './dataQuality.service';
 import { BillingServiceError, billingService } from '../billing/billing.service';
+import { getCommunityDeskMetrics } from '../community/communityStream.service';
 import {
   ADMIN_ROLES,
   AdminRequest,
@@ -1903,6 +1904,19 @@ router.post(
         res.status(err.statusCode).json({ error: err.message, code: err.code });
         return;
       }
+      forwardRouteError(err, res, next);
+    }
+  },
+);
+
+router.get(
+  '/community/desk-metrics',
+  requireAdminPermission('community:moderate'),
+  async (_req: AdminRequest, res: Response, next: NextFunction) => {
+    try {
+      const metrics = await getCommunityDeskMetrics();
+      res.json(metrics);
+    } catch (err) {
       forwardRouteError(err, res, next);
     }
   },

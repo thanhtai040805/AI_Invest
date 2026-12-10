@@ -1,6 +1,8 @@
 import { Request, Response, NextFunction } from 'express';
 import prisma from '../../config/database';
+import { config } from '../../config';
 import { AuthRequest } from '../../middleware/auth';
+import { xkiroCommunityLlmService } from '../../services/xkiroCommunityLlm.service';
 import { z } from 'zod';
 import {
   analyzeNewsDocument,
@@ -9,12 +11,19 @@ import {
   getAnalystProfile,
   getFundamentalLeaderboard,
   getNewsDetail,
-  getUnifiedFeed,
-  syncLatestMarketNews,
   voteNewsReaction,
-  type FeedCategoryFilter,
-  type FeedScopeType,
 } from './communityEngagement.service';
+import {
+  createMemberPost,
+  getCommunityStream,
+  getLiveNewsWire,
+  hideAiReplyOnPost,
+  reviewCommunityPost,
+  type MemberPostKindType,
+  type StreamTabType,
+  type WireFilterType,
+} from './communityStream.service';
+import { computeComposerNumericHints, type EvaluatedClaimVerdict } from './memberModeration';
 
 const CreatePostSchema = z.object({
   content: z.string().trim().min(1).max(5000),
@@ -24,6 +33,10 @@ const CreatePostSchema = z.object({
     .optional()
     .default([]),
   stanceTag: z.enum(['ACCUMULATE', 'WATCH', 'OVERVALUED']).optional().nullable(),
+  kind: z.enum(['THESIS', 'QUESTION', 'COUNTER']).optional(),
+  quotedDocId: z.coerce.number().int().positive().optional().nullable(),
+  quotedPostId: z.string().uuid().optional().nullable(),
+  allowAiReply: z.boolean().optional(),
 });
 
 const AddCommentSchema = z.object({
@@ -42,24 +55,30 @@ const NewsItemSchema = z.object({
   sentimentScore: z.number().finite().min(-1).max(1).optional(),
 });
 
-const FeedQuerySchema = z.object({
-  scope: z.enum(['all', 'corporate', 'macro']).optional().default('all'),
-  category: z
-    .enum([
-      'ALL',
-      'EARNINGS',
-      'DIVIDEND_CAPITAL',
-      'PROJECT_CONTRACT',
-      'LEGAL_GOVERNANCE',
-      'MARKET_FLOW',
-      'MACRO_POLICY',
-    ])
-    .optional()
-    .default('ALL'),
+const StreamQuerySchema = z.object({
+  tab: z.enum(['hot', 'new', 'following', 'needs_view']).optional().default('hot'),
   symbol: z.string().trim().regex(/^[A-Za-z0-9.-]{1,16}$/).optional(),
   q: z.string().trim().max(80).optional(),
   offset: z.coerce.number().int().min(0).max(2000).optional().default(0),
-  limit: z.coerce.number().int().min(5).max(30).optional().default(14),
+  limit: z.coerce.number().int().min(5).max(30).optional().default(15),
+});
+
+const WireQuerySchema = z.object({
+  filter: z.enum(['material', 'all']).optional().default('material'),
+  symbol: z.string().trim().regex(/^[A-Za-z0-9.-]{1,16}$/).optional(),
+  q: z.string().trim().max(80).optional(),
+  offset: z.coerce.number().int().min(0).max(2000).optional().default(0),
+  limit: z.coerce.number().int().min(5).max(40).optional().default(20),
+});
+
+const ComposerHintsQuerySchema = z.object({
+  text: z.string().max(4000).optional().default(''),
+  symbol: z.string().trim().regex(/^[A-Za-z0-9.-]{1,16}$/).optional(),
+});
+
+const ReviewPostSchema = z.object({
+  action: z.enum(['APPROVE', 'REJECT']),
+  reason: z.string().trim().max(300).optional(),
 });
 
 const NewsReactionSchema = z.object({
@@ -114,28 +133,70 @@ export const communityController = {
     }
   },
 
-  async syncNews(_req: Request, res: Response, next: NextFunction) {
+  async getStream(req: AuthRequest, res: Response, next: NextFunction) {
     try {
-      const result = await syncLatestMarketNews({ force: false });
-      res.json({ success: true, ...result });
-    } catch (error) {
-      handleCommunityError(error, res, next);
-    }
-  },
-
-  async getFeed(req: AuthRequest, res: Response, next: NextFunction) {
-    try {
-      const parsed = FeedQuerySchema.parse(req.query);
-      const data = await getUnifiedFeed({
+      const parsed = StreamQuerySchema.parse(req.query);
+      const data = await getCommunityStream({
         userId: req.userId ?? null,
-        scope: parsed.scope as FeedScopeType,
-        category: parsed.category as FeedCategoryFilter,
+        tab: parsed.tab as StreamTabType,
         symbol: parsed.symbol ?? null,
         q: parsed.q ?? null,
         offset: parsed.offset,
         limit: parsed.limit,
       });
       res.json(data);
+    } catch (error) {
+      handleCommunityError(error, res, next);
+    }
+  },
+
+  async getWire(req: Request, res: Response, next: NextFunction) {
+    try {
+      const parsed = WireQuerySchema.parse(req.query);
+      const data = await getLiveNewsWire({
+        filter: parsed.filter as WireFilterType,
+        symbol: parsed.symbol ?? null,
+        q: parsed.q ?? null,
+        offset: parsed.offset,
+        limit: parsed.limit,
+      });
+      res.json(data);
+    } catch (error) {
+      handleCommunityError(error, res, next);
+    }
+  },
+
+  async getComposerHints(req: Request, res: Response, next: NextFunction) {
+    try {
+      const parsed = ComposerHintsQuerySchema.parse(req.query);
+      const data = await computeComposerNumericHints(parsed.text, parsed.symbol ?? null);
+      res.json(data);
+    } catch (error) {
+      handleCommunityError(error, res, next);
+    }
+  },
+
+  async reviewPost(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const postId = String(req.params.id || '').trim();
+      const parsed = ReviewPostSchema.parse(req.body);
+      const result = await reviewCommunityPost({
+        adminUserId: req.userId!,
+        postId,
+        action: parsed.action,
+        reason: parsed.reason,
+      });
+      res.json({ success: true, post: result });
+    } catch (error) {
+      handleCommunityError(error, res, next);
+    }
+  },
+
+  async hideAiReply(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const postId = String(req.params.id || '').trim();
+      const result = await hideAiReplyOnPost({ userId: req.userId!, postId });
+      res.json({ success: true, ...result });
     } catch (error) {
       handleCommunityError(error, res, next);
     }
@@ -154,7 +215,12 @@ export const communityController = {
   async analyzeNews(req: AuthRequest, res: Response, next: NextFunction) {
     try {
       const docId = parseDocIdParam(String(req.params.docId));
-      const result = await analyzeNewsDocument(docId, req.userId ?? null);
+      const result = await analyzeNewsDocument(
+        docId,
+        req.userId ?? null,
+        xkiroCommunityLlmService,
+        { enforcePlanGate: true },
+      );
       res.json(result);
     } catch (error) {
       handleCommunityError(error, res, next);
@@ -374,9 +440,10 @@ export const communityController = {
         select: {
           id: true,
           commentsCount: true,
+          metadata: true,
           comments: {
             include: {
-              author: { select: { id: true, displayName: true } },
+              author: { select: { id: true, displayName: true, email: true, role: true } },
               _count: { select: { reactions: true } },
             },
             orderBy: { createdAt: 'asc' },
@@ -385,7 +452,20 @@ export const communityController = {
         },
       });
       if (!post) return res.status(404).json({ error: 'Post not found' });
-      const commentAuthorIds = Array.from(new Set(post.comments.map((c) => c.authorId)));
+
+      const meta = (post.metadata as Record<string, unknown> | null) ?? {};
+      const aiReplyMeta = (meta.aiReply as Record<string, unknown> | null) ?? null;
+      const aiReplyCommentId = typeof aiReplyMeta?.commentId === 'string' ? aiReplyMeta.commentId : null;
+      const aiReplyHidden = Boolean(aiReplyMeta?.hiddenByAuthor);
+      const aiReplyVerdicts = Array.isArray(aiReplyMeta?.verdicts)
+        ? (aiReplyMeta.verdicts as EvaluatedClaimVerdict[])
+        : null;
+      const botEmailLower = config.communityDesk.botEmail.toLowerCase();
+
+      const visibleComments = post.comments.filter(
+        (c) => !(aiReplyHidden && aiReplyCommentId && c.id === aiReplyCommentId),
+      );
+      const commentAuthorIds = Array.from(new Set(visibleComments.map((c) => c.authorId)));
       const activeSubs =
         commentAuthorIds.length > 0 && typeof (prisma as any).userSubscription?.findMany === 'function'
           ? await prisma.userSubscription
@@ -400,14 +480,35 @@ export const communityController = {
               .catch(() => [])
           : [];
       const planMap = new Map(activeSubs.map((s) => [s.userId, s.planCode]));
-      const enrichedComments = post.comments.map((c) => ({
-        ...c,
-        author: {
-          ...c.author,
-          planCode: planMap.get(c.authorId) ?? 'FREE',
-        },
-      }));
-      res.json({ postId: post.id, commentsCount: post.commentsCount, comments: enrichedComments });
+      const enrichedComments = visibleComments
+        .map((c) => {
+          const authorIsAi =
+            c.id === aiReplyCommentId ||
+            c.author.email.toLowerCase() === botEmailLower ||
+            c.author.role.toUpperCase() === 'BOT';
+          return {
+            id: c.id,
+            postId: c.postId,
+            authorId: c.authorId,
+            content: c.content,
+            parentCommentId: c.parentCommentId,
+            createdAt: c.createdAt,
+            _count: c._count,
+            authorIsAi,
+            verdicts: c.id === aiReplyCommentId ? aiReplyVerdicts : null,
+            author: {
+              id: c.author.id,
+              displayName: authorIsAi
+                ? config.communityDesk.botDisplayName
+                : c.author.displayName,
+              planCode: authorIsAi ? null : planMap.get(c.authorId) ?? 'FREE',
+            },
+          };
+        })
+        // Human comments always appear above the AI data-check reply
+        .sort((a, b) => Number(a.authorIsAi) - Number(b.authorIsAi));
+
+      res.json({ postId: post.id, commentsCount: enrichedComments.length, comments: enrichedComments });
     } catch (error) {
       handleCommunityError(error, res, next);
     }
@@ -417,18 +518,16 @@ export const communityController = {
     try {
       const userId = req.userId!;
       const data = CreatePostSchema.parse(req.body);
-
-      const post = await prisma.post.create({
-        data: {
-          authorId: userId,
-          content: data.content,
-          taggedSymbols: data.taggedSymbols.map((s) => s.toUpperCase()),
-          stanceTag: data.stanceTag ?? null,
-          postKind: 'USER_THESIS',
-        },
-        include: { author: { select: { id: true, displayName: true } } },
+      const post = await createMemberPost({
+        userId,
+        content: data.content,
+        taggedSymbols: data.taggedSymbols,
+        stanceTag: data.stanceTag ?? null,
+        kind: data.kind as MemberPostKindType | undefined,
+        quotedDocId: data.quotedDocId ?? null,
+        quotedPostId: data.quotedPostId ?? null,
+        allowAiReply: data.allowAiReply,
       });
-
       res.status(201).json(post);
     } catch (error) {
       handleCommunityError(error, res, next);
