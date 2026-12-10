@@ -24,6 +24,15 @@ function requireEnvProduction(key: string): string {
   return value;
 }
 
+function parseFeatureMode(
+  raw: string | undefined,
+  fallback: 'off' | 'shadow' | 'live',
+): 'off' | 'shadow' | 'live' {
+  const clean = (raw || '').trim().toLowerCase();
+  if (clean === 'off' || clean === 'shadow' || clean === 'live') return clean;
+  return fallback;
+}
+
 const isProduction = process.env.NODE_ENV === 'production';
 
 export const config = {
@@ -52,6 +61,21 @@ export const config = {
           .filter(Boolean),
       ),
     ),
+  },
+  communityDesk: {
+    triageMode: parseFeatureMode(process.env.COMMUNITY_AI_TRIAGE_MODE, 'off'),
+    postsMode: parseFeatureMode(process.env.COMMUNITY_AI_POSTS_MODE, 'off'),
+    replyMode: parseFeatureMode(process.env.COMMUNITY_AI_REPLY_MODE, 'off'),
+    deepAnalysisMode: parseFeatureMode(process.env.COMMUNITY_DEEP_ANALYSIS_MODE, 'live'),
+    retentionMode: (process.env.COMMUNITY_RETENTION_MODE === 'apply' ? 'apply' : 'dry_run') as
+      | 'dry_run'
+      | 'apply',
+    dailyTokenCap: Math.max(
+      100_000,
+      parseInt(process.env.COMMUNITY_LLM_DAILY_TOKEN_CAP ?? '1600000', 10) || 1_600_000,
+    ),
+    botEmail: (process.env.COMMUNITY_BOT_EMAIL || 'bot@aiinvest.com').trim(),
+    botDisplayName: 'AIInvest Research',
   },
   billing: {
     usdVndRate: Math.max(20000, parseInt(process.env.BILLING_USD_VND_RATE ?? '26500', 10) || 26500),

@@ -272,8 +272,10 @@ model Post {
   content        String
   taggedSymbols  String[]   @map("tagged_symbols")
   postKind       String     @default("USER_THESIS") @map("post_kind") @db.VarChar(24)
+  status         String     @default("PUBLISHED") @db.VarChar(16)
   stanceTag      String?    @map("stance_tag") @db.VarChar(24)
   knowledgeDocId Int?       @unique @map("knowledge_doc_id")
+  metadata       Json?      @db.JsonB
   likesCount     Int        @default(0) @map("likes_count")
   commentsCount  Int        @default(0) @map("comments_count")
   createdAt      DateTime   @default(now()) @map("created_at")
@@ -283,7 +285,31 @@ model Post {
   reactions      Reaction[]
 
   @@index([postKind, createdAt(sort: Desc)], map: "idx_posts_kind_created")
+  @@index([status, postKind, createdAt(sort: Desc)], map: "idx_posts_status_kind_created")
   @@map("posts")
+}
+
+model CommunityStory {
+  id           String   @id @default(uuid())
+  dayIct       String   @map("day_ict") @db.VarChar(10)
+  clusterKey   String   @map("cluster_key") @db.VarChar(160)
+  storyType    String   @map("story_type") @db.VarChar(24)
+  symbols      String[]
+  headline     String
+  primaryDocId Int?     @map("primary_doc_id")
+  docIds       Int[]    @map("doc_ids")
+  triage       Json?    @db.JsonB
+  score        Float    @default(0)
+  status       String   @default("CANDIDATE") @db.VarChar(16)
+  skipReason   String?  @map("skip_reason") @db.VarChar(64)
+  postId       String?  @unique @map("post_id")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([dayIct, clusterKey], map: "uq_comm_stories_day_cluster")
+  @@index([status, score(sort: Desc)], map: "idx_comm_stories_status_score")
+  @@index([dayIct, status], map: "idx_comm_stories_day_status")
+  @@map("community_stories")
 }
 
 model CommunityNewsAnalysis {
@@ -632,10 +658,12 @@ model knowledge_documents {
   affected_entities     Json?
   novelty_raw_score     Float?
   prev_similar_docs_ref String[]
+  community_tier        String?   @db.VarChar(12)
 
   @@unique([symbol, url], map: "news_events_symbol_url_key")
   @@index([symbol, published_date(sort: Desc)], map: "idx_knowledge_symbol_date")
   @@index([symbol, doc_type], map: "idx_knowledge_symbol_type")
+  @@index([community_tier, published_date(sort: Desc)], map: "idx_kd_tier_published")
 }
 
 model macro_indicators {

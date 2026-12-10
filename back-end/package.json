@@ -9,6 +9,8 @@
     "test:admin": "node --test tests/admin/adminControlPlane.test.cjs tests/unit/adminDataQuality.test.cjs",
     "test:critical": "node --test tests/shadowFill.test.cjs tests/billingTokenAndRevenue.test.cjs tests/unit/portfolioAccounting.test.cjs tests/unit/marketQuote.test.cjs tests/unit/marketMetrics.test.cjs tests/unit/matchingEngine.test.cjs tests/unit/rateLimiterGcra.test.cjs tests/unit/trafficRadar.test.cjs tests/unit/communityFundamentalHub.test.cjs tests/service/stockSync.test.cjs tests/service/validation.test.cjs",
     "test:portfolio": "node --test tests/unit/portfolioAccounting.test.cjs tests/service/portfolioSnapshot.test.cjs",
+    "test:community-desk": "node --test tests/unit/communityIngestGate.test.cjs tests/unit/communityClustering.test.cjs tests/unit/communityStoryRanker.test.cjs tests/unit/communityCadence.test.cjs tests/unit/communityEvidence.test.cjs tests/unit/communityVerifier.test.cjs tests/unit/communityTokenBudget.test.cjs tests/unit/communityRetention.test.cjs tests/unit/communityNoWarRoomSource.test.cjs tests/unit/communityModeration.test.cjs tests/unit/communityClaimVerdicts.test.cjs tests/unit/communityReplyEligibility.test.cjs tests/service/communityDeskPipeline.test.cjs tests/service/communityReplyPipeline.test.cjs tests/service/communityStreamRoutes.test.cjs",
+    "eval:community-ai": "node dist/scripts/evalCommunityAi.js",
     "start": "node dist/app.js",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
