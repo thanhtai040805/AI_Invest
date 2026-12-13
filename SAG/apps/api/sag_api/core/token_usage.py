@@ -6,7 +6,7 @@ upstream gateway omits ``usage``) across all SAG stages:
   - ``knowledge_foundation_embedding``: Phase 5A Foundation KnowledgeUnit dense embedding
   - ``knowledge_e2_enrichment``: Historical Phase 5B E2 bucket (removed from active pipeline; kept for legacy DB rows)
   - ``legacy_event_extraction``: Optional legacy event extraction token usage
-  - ``decision_router``: Pre-retrieve SystemOne / Kev-4b decision routing
+  - ``decision_router``: Pre-retrieve SystemOne decision routing (DeepInfra ``nace-ai/drex-max`` default)
   - ``query_embedding``: Search/RAG query vectorization
   - ``answer_generation``: Grounded RAG answer synthesis (streaming & non-streaming)
   - ``agent_turn`` / ``llm_completion``: Agent tool-calling turns and auxiliary LLM calls
@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any
 
-# Default serverless pricing per 1,000,000 tokens in USD (SiliconFlow / OpenAI-compatible).
+# Default serverless pricing per 1,000,000 tokens in USD (DeepInfra / OpenAI-compatible).
 # Operators can override or extend entries via SAG_TOKEN_PRICING_JSON.
 DEFAULT_MODEL_PRICING_PER_1M_USD: dict[str, dict[str, float]] = {
     "qwen/qwen3-embedding-0.6b": {"embedding_input_per_1m": 0.01},
@@ -39,6 +39,26 @@ DEFAULT_MODEL_PRICING_PER_1M_USD: dict[str, dict[str, float]] = {
     "baai/bge-large-zh-v1.5": {"embedding_input_per_1m": 0.01},
     "text-embedding-3-small": {"embedding_input_per_1m": 0.02},
     "text-embedding-3-large": {"embedding_input_per_1m": 0.13},
+    "nace-ai/drex-max": {
+        "llm_input_per_1m": 0.12,
+        "llm_cached_input_per_1m": 0.12,
+        "llm_output_per_1m": 0.0,
+    },
+    "nace-ai/drex-max-finance": {
+        "llm_input_per_1m": 0.12,
+        "llm_cached_input_per_1m": 0.12,
+        "llm_output_per_1m": 0.0,
+    },
+    "cloudflare/clef-flash": {
+        "llm_input_per_1m": 0.038,
+        "llm_cached_input_per_1m": 0.038,
+        "llm_output_per_1m": 0.0,
+    },
+    "cloudflare/clef": {
+        "llm_input_per_1m": 0.24,
+        "llm_cached_input_per_1m": 0.24,
+        "llm_output_per_1m": 0.0,
+    },
     "kev-4b": {
         "llm_input_per_1m": 0.04,
         "llm_cached_input_per_1m": 0.04,
@@ -639,63 +659,12 @@ def wrap_embedding_client_with_cache_and_metering(emb: Any, *, default_model: st
             or "429" in msg
         )
 
-    from sag_api.core.config import settings as _app_settings
-    from sag_api.core.litellm_policy import is_deepinfra_host_breaker_open, trip_deepinfra_host_breaker
-
-    _eff_emb_base = str(_app_settings.effective_embedding_base_url or "").casefold()
-    _sf_emb_key = str(_app_settings.siliconflow_api_key or "").strip()
-    _sf_emb_base = str(_app_settings.siliconflow_base_url or "https://api.siliconflow.com/v1").rstrip("/")
-    _has_sf_emb_failover = bool("deepinfra" in _eff_emb_base and _sf_emb_key)
-
-    async def _siliconflow_embed_texts(texts: list[str]) -> list[list[float]]:
-        import httpx
-
-        sf_mod = str(emb_model or "Qwen/Qwen3-Embedding-0.6B").strip()
-        if sf_mod.lower().endswith("-batch"):
-            sf_mod = sf_mod[:-6]
-        if "/" not in sf_mod:
-            sf_mod = "Qwen/Qwen3-Embedding-0.6B"
-        async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=3.5)) as client:
-            resp = await client.post(
-                f"{_sf_emb_base}/embeddings",
-                headers={"Authorization": f"Bearer {_sf_emb_key}", "Content-Type": "application/json"},
-                json={"model": sf_mod, "input": texts},
-            )
-            resp.raise_for_status()
-            payload = resp.json()
-        data_items = sorted(payload.get("data") or (), key=lambda d: int(d.get("index", 0)))
-        vecs = [list(item.get("embedding") or ()) for item in data_items]
-        record_embedding_usage(
-            model=f"siliconflow/{sf_mod}",
-            usage=extract_embedding_usage(payload.get("usage"), texts),
-        )
-        return vecs
-
     async def _call_with_jitter_backoff(fn, *args):
-        is_batch = bool(args and isinstance(args[0], list))
-        if _has_sf_emb_failover and is_deepinfra_host_breaker_open():
-            if is_batch:
-                return await _siliconflow_embed_texts(list(args[0]))
-            vecs = await _siliconflow_embed_texts([str(args[0])])
-            return vecs[0] if vecs else []
-
         max_retries = 3
         for attempt in range(max_retries + 1):
             try:
-                if _has_sf_emb_failover and attempt == 0:
-                    return await asyncio.wait_for(fn(*args), timeout=5.5)
                 return await fn(*args)
             except Exception as err:
-                is_to = isinstance(err, TimeoutError) or any(
-                    t in type(err).__name__.casefold() or t in str(err).casefold()
-                    for t in ("timeout", "connection", "timed out")
-                )
-                if _has_sf_emb_failover and is_to:
-                    trip_deepinfra_host_breaker(300.0)
-                    if is_batch:
-                        return await _siliconflow_embed_texts(list(args[0]))
-                    vecs = await _siliconflow_embed_texts([str(args[0])])
-                    return vecs[0] if vecs else []
                 if attempt >= max_retries or not _is_retryable_embedding_error(err):
                     raise
                 cap = min(6.0, 0.5 * (2 ** attempt))

@@ -351,8 +351,8 @@ class Settings(BaseSettings):
     history_keep_recent: int = 8  # 历史压缩时原文保留的最近消息数
     # 只装载最近有界窗口；更旧对话应进入滚动摘要，不做全表回放。
     history_load_limit: int = Field(default=200, ge=1, le=1000)
-    decision_provider: Literal["deepinfra", "siliconflow", "disabled"] = "disabled"
-    decision_model: str = Field(default="Kev-4b", min_length=1, max_length=200)
+    decision_provider: Literal["deepinfra", "siliconflow", "disabled"] = "deepinfra"
+    decision_model: str = Field(default="nace-ai/drex-max-v2", min_length=1, max_length=200)
     decision_base_url: str | None = None
     decision_api_key: str | None = None
     decision_timeout_seconds: float = Field(default=4.5, ge=0.5, le=15.0)
@@ -401,43 +401,24 @@ class Settings(BaseSettings):
         data = dict(value)
         provider = data.get("decision_provider")
         normalized_provider = provider.strip().lower() if isinstance(provider, str) else provider
-        has_sf_key = any(
-            isinstance(k, str)
-            and k.lower() in ("siliconflow_api_key", "sag_siliconflow_api_key")
-            and isinstance(v, str)
-            and bool(v.strip())
-            for k, v in data.items()
+        if normalized_provider in ("laya", "openrouter", None, ""):
+            data["decision_provider"] = "deepinfra"
+            effective_provider = "deepinfra"
+        else:
+            effective_provider = normalized_provider
+
+        raw_decision_model = data.get("decision_model")
+        norm_decision_model = (
+            raw_decision_model.strip().lower() if isinstance(raw_decision_model, str) else ""
         )
-        has_deepinfra_key = any(
-            isinstance(k, str)
-            and k.lower()
-            in (
-                "decision_api_key",
-                "sag_decision_api_key",
-                "llm_api_key",
-                "sag_llm_api_key",
-                "rerank_api_key",
-                "sag_rerank_api_key",
-            )
-            and isinstance(v, str)
-            and bool(v.strip())
-            for k, v in data.items()
-        )
-        raw_model = str(data.get("decision_model") or "").strip()
-        if raw_model == "nace-ai/drex-max-finance":
-            data["decision_model"] = "nace-ai/drex-max-v2"
-            raw_model = "nace-ai/drex-max-v2"
-        is_deepinfra_decision_model = raw_model.lower().startswith(("nace-ai/", "cloudflare/"))
-        if normalized_provider in ("laya", "openrouter"):
-            data["decision_provider"] = "siliconflow"
-        elif normalized_provider is None or normalized_provider == "":
-            if is_deepinfra_decision_model and has_deepinfra_key:
-                data["decision_provider"] = "deepinfra"
-            elif has_sf_key:
-                data["decision_provider"] = "siliconflow"
-            else:
-                data["decision_provider"] = "disabled"
-        if normalized_provider in ("laya", "openrouter") or data.get("decision_model") == "typesafe/jev-1.14":
+        if effective_provider == "deepinfra":
+            if (
+                normalized_provider in ("laya", "openrouter")
+                or norm_decision_model
+                in ("typesafe/jev-1.14", "kev-4b", "siliconflow/kev-4b", "nace-ai/drex-max-finance")
+            ):
+                data["decision_model"] = "nace-ai/drex-max-v2"
+        elif effective_provider == "siliconflow" and norm_decision_model == "typesafe/jev-1.14":
             data["decision_model"] = "Kev-4b"
 
         # Support arbitrary indexed MinerU tokens (`mineru_official_api_token_4`, `_5`, ...) beyond `_0.._3`
@@ -506,6 +487,8 @@ class Settings(BaseSettings):
         "mineru_official_api_token_3",
         "sag_qdrant_api_key",
         "core_database_url",
+        "decision_base_url",
+        "decision_api_key",
         "siliconflow_api_key",
         "rerank_base_url",
         "rerank_api_key",
@@ -770,16 +753,28 @@ class Settings(BaseSettings):
         return None
 
     @property
-    def effective_decision_url(self) -> str:
+    def effective_decision_base_url(self) -> str:
+        if self.decision_base_url:
+            clean = self.decision_base_url.strip().rstrip("/")
+            for suffix in ("/decisions", "/systemone", "/openai"):
+                if clean.endswith(suffix):
+                    clean = clean[: -len(suffix)].rstrip("/")
+                    break
+            return clean
         if self.decision_provider == "deepinfra":
-            raw_base = (self.decision_base_url or "https://api.deepinfra.com/v1").strip().rstrip("/")
-            if raw_base.endswith("/decisions"):
-                return raw_base
-            if raw_base.endswith("/openai"):
-                return f"{raw_base}/decisions"
-            return f"{raw_base}/decisions"
-        raw_base = (self.decision_base_url or self.siliconflow_base_url).strip().rstrip("/")
-        return raw_base if raw_base.endswith("/systemone") else f"{raw_base}/systemone"
+            return "https://api.deepinfra.com/v1"
+        if self.decision_provider == "siliconflow":
+            return self.siliconflow_base_url.rstrip("/")
+        return ""
+
+    @property
+    def effective_decision_url(self) -> str:
+        base = self.effective_decision_base_url.rstrip("/")
+        if not base:
+            return ""
+        if self.decision_provider == "deepinfra":
+            return f"{base}/decisions"
+        return f"{base}/systemone"
 
     @property
     def effective_rerank_api_key(self) -> str | None:

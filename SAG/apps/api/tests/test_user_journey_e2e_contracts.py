@@ -135,7 +135,8 @@ def test_contract_config_and_env_parity_across_repo() -> None:
     assert default_cfg.sag_pg_port == 55432
     assert default_cfg.embedding_model == "Qwen/Qwen3-Embedding-0.6B"
     assert default_cfg.embedding_dimensions == 1024
-    assert default_cfg.decision_provider == "disabled"
+    assert default_cfg.decision_provider == "deepinfra"
+    assert default_cfg.decision_model == "nace-ai/drex-max"
     assert default_cfg.rerank_provider == "deepinfra"
     assert default_cfg.user_memory_mode == "on"
     assert default_cfg.sag_qdrant_shared_collection == "aiinvest_search_units"

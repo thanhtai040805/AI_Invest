@@ -1,4 +1,4 @@
-"""Decision routing through SiliconFlow's System One API."""
+"""Decision routing through System One API (DeepInfra default, optional SiliconFlow legacy)."""
 
 from __future__ import annotations
 
@@ -887,7 +887,8 @@ async def aroute_research_query(
             "reason_codes": ["EMPTY_QUERY"],
         }
 
-    if settings.decision_provider == "disabled":
+    provider = settings.decision_provider
+    if provider == "disabled":
         return _research_fail_open_route(
             cleaned,
             chat_mode=chat_mode,
@@ -895,7 +896,6 @@ async def aroute_research_query(
             session_state=session_state,
         )
 
-    provider = settings.decision_provider
     api_key = settings.effective_decision_api_key
     if not api_key:
         return _research_fail_open_route(
@@ -942,7 +942,7 @@ async def aroute_research_query(
         last_turn_summary=last_turn_summary,
         has_user_memories=has_user_memories,
     )
-    use_cache = http_client is None and api_key not in ("sf-test-key", "di-test-key")
+    use_cache = http_client is None and api_key not in {"sf-test-key", "di-test-key"}
     if use_cache:
         cached = _get_cached_research_route(cache_key)
         if cached is not None:
@@ -1090,14 +1090,14 @@ def route_query(query: str, context: dict[str, Any] | None = None) -> dict[str, 
             "reason_codes": ["EMPTY_QUERY"],
         }
 
-    if settings.decision_provider == "disabled":
+    provider = settings.decision_provider
+    if provider == "disabled":
         return _fallback_route(query, "decision_router_disabled")
 
     state: dict[str, Any] = {"query": cleaned}
     if context:
         state.update({key: value for key, value in context.items() if key != "query"})
 
-    provider = settings.decision_provider
     api_key = settings.effective_decision_api_key
     if not api_key:
         return _fallback_route(query, f"{provider}_api_key_missing")
@@ -1106,7 +1106,7 @@ def route_query(query: str, context: dict[str, Any] | None = None) -> dict[str, 
     use_in_memory_cache = (
         httpx.post is _ORIG_HTTPX_POST
         and not context
-        and api_key not in ("sf-test-key", "di-test-key")
+        and api_key not in {"sf-test-key", "di-test-key"}
     )
     if use_in_memory_cache:
         cached = _get_cached_decision_answers(settings.decision_model, cleaned)

@@ -153,17 +153,22 @@ def test_env_example_templates_validate_cleanly(monkeypatch) -> None:
         assert loaded.bff_service_token and len(loaded.bff_service_token) >= 32
         assert loaded.rerank_provider == "deepinfra"
         assert loaded.rerank_model == "Qwen/Qwen3-Reranker-0.6B"
-        assert loaded.decision_provider == "disabled"
-        assert loaded.decision_model == "Kev-4b"
+        assert loaded.decision_provider == "deepinfra"
+        assert loaded.decision_model == "nace-ai/drex-max"
         assert loaded.r2_bucket_name == "aiinvest-bctc-prod"
 
     bare = Settings(_env_file=None)
     assert bare.user_memory_mode == "on"
     assert bare.sag_qdrant_shared_collection == "aiinvest_search_units"
     assert bare.rerank_provider == "deepinfra"
-    assert bare.decision_provider == "disabled"
-    auto_sf = Settings(_env_file=None, siliconflow_api_key="sf-live-key")
-    assert auto_sf.decision_provider == "siliconflow"
+    assert bare.decision_provider == "deepinfra"
+    assert bare.decision_model == "nace-ai/drex-max"
+    assert bare.effective_decision_api_key is None
+    assert bare.effective_decision_base_url == "https://api.deepinfra.com/v1"
+    auto_di = Settings(_env_file=None, llm_api_key="di-live-key", decision_model="Kev-4b")
+    assert auto_di.decision_provider == "deepinfra"
+    assert auto_di.decision_model == "nace-ai/drex-max"
+    assert auto_di.effective_decision_api_key == "di-live-key"
 
 
 def test_r2_core_db_deepinfra_rerank_and_siliconflow_fail_open_wiring(tmp_path, monkeypatch) -> None:
