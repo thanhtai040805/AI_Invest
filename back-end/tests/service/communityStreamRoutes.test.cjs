@@ -46,6 +46,7 @@ test('L3 Routes: /stream, /wire (zero article_content), /composer/hints, /posts,
     postUpdate: prisma.post.update,
     storyFindMany: prisma.communityStory.findMany,
     storyUpdate: prisma.communityStory.update,
+    adminCredCount: prisma.adminCredential.count,
     kdFindMany: prisma.knowledge_documents.findMany,
     kdFindUnique: prisma.knowledge_documents.findUnique,
     kdUpdate: prisma.knowledge_documents.update,
@@ -66,6 +67,7 @@ test('L3 Routes: /stream, /wire (zero article_content), /composer/hints, /posts,
   let wireSelectedFields = null;
   let deepUsageCalls = [];
   let currentUserPlan = 'FREE';
+  let adminMfaEnrolled = 0;
   const createdPosts = [];
 
   // Mock boundary adapters (DB + Redis + Billing + External LLM)
@@ -81,6 +83,7 @@ test('L3 Routes: /stream, /wire (zero article_content), /composer/hints, /posts,
   prisma.communityNewsReaction.findMany = async () => [];
   prisma.communityStory.findMany = async () => [];
   prisma.communityStory.update = async () => ({});
+  prisma.adminCredential.count = async () => adminMfaEnrolled;
   prisma.stock.findMany = async () => [];
   prisma.ohlcv.findMany = async () => [];
   prisma.financial_ratios.findMany = async () => [];
@@ -370,6 +373,17 @@ test('L3 Routes: /stream, /wire (zero article_content), /composer/hints, /posts,
     assert.equal(nonAdminReview.status, 403);
 
     const adminToken = signToken('admin-1');
+    // When MFA is enrolled, bearer JWT alone MUST be blocked (401 ADMIN_MFA_REQUIRED)
+    adminMfaEnrolled = 1;
+    const adminNoMfaReview = await fetch(`${baseUrl}/posts/post-held-1/review`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ action: 'APPROVE' }),
+    });
+    assert.equal(adminNoMfaReview.status, 401);
+    assert.equal((await adminNoMfaReview.json()).code, 'ADMIN_MFA_REQUIRED');
+
+    adminMfaEnrolled = 0;
     const adminReview = await fetch(`${baseUrl}/posts/post-held-1/review`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
@@ -435,6 +449,7 @@ test('L3 Routes: /stream, /wire (zero article_content), /composer/hints, /posts,
     prisma.post.update = originals.postUpdate;
     prisma.communityStory.findMany = originals.storyFindMany;
     prisma.communityStory.update = originals.storyUpdate;
+    prisma.adminCredential.count = originals.adminCredCount;
     prisma.knowledge_documents.findMany = originals.kdFindMany;
     prisma.knowledge_documents.findUnique = originals.kdFindUnique;
     prisma.knowledge_documents.update = originals.kdUpdate;

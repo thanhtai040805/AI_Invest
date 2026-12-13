@@ -82,6 +82,7 @@ test('L3 Social v2 Routes: media upload/serve (zero video), polls, multi-reactio
     ohlcvFindMany: prisma.ohlcv.findMany,
     ratiosFindMany: prisma.financial_ratios.findMany,
     storyFindMany: prisma.communityStory.findMany,
+    storyUpdateMany: prisma.communityStory.updateMany,
     kdFindMany: prisma.knowledge_documents.findMany,
     subFindMany: prisma.userSubscription.findMany,
     subFindFirst: prisma.userSubscription.findFirst,
@@ -104,6 +105,7 @@ test('L3 Social v2 Routes: media upload/serve (zero video), polls, multi-reactio
   prisma.userSubscription.findMany = async () => [];
   prisma.userSubscription.findFirst = async () => null;
   prisma.communityStory.findMany = async () => [];
+  prisma.communityStory.updateMany = async () => ({ count: 0 });
   prisma.knowledge_documents.findMany = async () => [];
   prisma.communityNewsReaction.findMany = async () => [];
   prisma.ohlcv.findMany = async () => [];
@@ -594,6 +596,7 @@ test('L3 Social v2 Routes: media upload/serve (zero video), polls, multi-reactio
     prisma.ohlcv.findMany = originals.ohlcvFindMany;
     prisma.financial_ratios.findMany = originals.ratiosFindMany;
     prisma.communityStory.findMany = originals.storyFindMany;
+    prisma.communityStory.updateMany = originals.storyUpdateMany;
     prisma.knowledge_documents.findMany = originals.kdFindMany;
     prisma.userSubscription.findMany = originals.subFindMany;
     prisma.userSubscription.findFirst = originals.subFindFirst;

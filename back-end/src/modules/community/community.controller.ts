@@ -44,9 +44,9 @@ import { hashClientIp, hashUserAgent } from '../admin/admin.crypto';
  */
 async function assertAdminMfaIfEnrolled(req: AuthRequest, userId: string): Promise<void> {
   if (typeof (prisma as any).adminCredential?.count !== 'function') return;
-  const activeCreds = await prisma.adminCredential
-    .count({ where: { userId, isActive: true } })
-    .catch(() => 0);
+  const activeCreds = await prisma.adminCredential.count({
+    where: { userId, isActive: true },
+  });
   if (activeCreds === 0) return;
 
   const sid = adminSessionService.readSessionIdFromRequest(req);
