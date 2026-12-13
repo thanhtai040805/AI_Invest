@@ -187,7 +187,15 @@ export const workspaceApi = {
   research: () => clientCached("workspace:research", 30_000, () => apiClient.get("/workspace/research").then(r => r.data)),
 }
 export const screenerApi = {
-  filter: (filters: Record<string, unknown> = {}) => apiClient.post("/screener/filter", filters, { timeout: 120_000 }).then(r => r.data),
+  universe: (exchange?: string) =>
+    apiClient
+      .get("/screener/universe", {
+        params: exchange ? { exchange } : undefined,
+        timeout: 15_000,
+      })
+      .then((r) => r.data),
+  filter: (filters: Record<string, unknown> = {}) =>
+    apiClient.post("/screener/filter", filters, { timeout: 15_000 }).then((r) => r.data),
   presets: () => clientCached("screener:builtin-presets", 300_000, () => apiClient.get("/screener/presets/builtin").then(r => r.data)),
   myPresets: () => clientCached("screener:my-presets", 30_000, () => apiClient.get("/screener/presets").then(r => r.data)),
   savePreset: (name: string, filters: Record<string, unknown>) =>

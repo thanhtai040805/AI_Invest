@@ -489,18 +489,61 @@ class MarketDataRepository:
             logger.warning(f"Lỗi khi đọc technical_indicators cho {symbol} ({e})")
         return None
 
-    def get_latest_technical_indicators_for_symbols(self, symbols: List[str]) -> Dict[str, Dict[str, Any]]:
-        """Read each symbol's latest stored technical row in one query."""
+    def get_latest_technical_indicators_for_symbols(
+        self,
+        symbols: List[str],
+        fields: Optional[List[str]] = None,
+    ) -> Dict[str, Dict[str, Any]]:
+        """Read each symbol's latest stored technical row via index-backed LATERAL LIMIT 1."""
         normalized = sorted({symbol.upper().strip() for symbol in symbols if symbol})
         if not normalized:
             return {}
         try:
+            if fields:
+                safe_fields = [f for f in fields if f.replace("_", "").isalnum()]
+                if safe_fields:
+                    select_exprs = ", ".join(
+                        f"CASE WHEN jsonb_typeof(t.indicators->'{f}') = 'number' "
+                        f"THEN (t.indicators->>'{f}')::float8 "
+                        f"WHEN t.indicators->>'{f}' ~ '^-?[0-9]+(\\.[0-9]+)?$' "
+                        f"THEN (t.indicators->>'{f}')::float8 "
+                        f"ELSE NULL END AS {f}"
+                        for f in safe_fields
+                    )
+                    rows = self.storage.fetch_all(
+                        f"""
+                        SELECT u.symbol, {select_exprs}
+                        FROM unnest(%s::text[]) AS u(symbol)
+                        CROSS JOIN LATERAL (
+                            SELECT indicators
+                            FROM technical_indicators
+                            WHERE symbol = u.symbol
+                            ORDER BY calc_date DESC
+                            LIMIT 1
+                        ) t
+                        """,
+                        (normalized,),
+                    )
+                    return {
+                        str(row[0]).upper(): {
+                            field: row[idx + 1]
+                            for idx, field in enumerate(safe_fields)
+                            if row[idx + 1] is not None
+                        }
+                        for row in rows
+                    }
+
             rows = self.storage.fetch_all(
                 """
-                SELECT DISTINCT ON (symbol) symbol, indicators
-                FROM technical_indicators
-                WHERE symbol = ANY(%s)
-                ORDER BY symbol, calc_date DESC
+                SELECT u.symbol, t.indicators
+                FROM unnest(%s::text[]) AS u(symbol)
+                CROSS JOIN LATERAL (
+                    SELECT indicators
+                    FROM technical_indicators
+                    WHERE symbol = u.symbol
+                    ORDER BY calc_date DESC
+                    LIMIT 1
+                ) t
                 """,
                 (normalized,),
             )

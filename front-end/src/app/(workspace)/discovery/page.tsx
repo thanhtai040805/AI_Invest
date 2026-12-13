@@ -1,6 +1,6 @@
 "use client"
 
-import { Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
+import { Suspense, useMemo, useState, type FormEvent } from "react"
 import { useSearchParams } from "next/navigation"
 import { Link } from "@/lib/router"
 import {
@@ -13,13 +13,24 @@ import {
 import { marketApi, screenerApi } from "@/lib/api"
 import { SuperStocksTable, type SuperStocksPayload } from "@/components/SuperStocksTable"
 import { useResource } from "@/lib/api/use-resource"
+import { useRealtimeMarket } from "@/lib/use-realtime"
+import {
+  filterAndSortScreenerStocks,
+  finiteScreenerNumber as finiteNumber,
+  mergeRealtimeScreenerStocks,
+  type ScreenerStock,
+  type ScreenerUniversePayload,
+} from "@/lib/screener-engine"
+import {
+  computeTradingSession,
+} from "@/lib/trading-session"
+import { hasAnyVsaSignal } from "@/lib/vsa-filter"
 import {
   classifyVnTheme,
   formatSectorName,
   formatShortSectorName,
   getSectorColor,
 } from "@/lib/sector-weights"
-import type { ApiMarketStock } from "@/types"
 
 type NumericFilterKey =
   | "peMin"
@@ -47,26 +58,7 @@ type ScreenerPreset = {
   filters: Record<string, unknown>
 }
 
-type ScreenerStock = ApiMarketStock & {
-  [key: string]: unknown
-  pe?: unknown
-  pb?: unknown
-  roe?: unknown
-  rsi?: unknown
-  de?: unknown
-}
-
-type ScreenerResponse = {
-  stocks?: ScreenerStock[]
-  total?: number
-  source?: string
-  error?: string
-}
-
-type ScreenerResults = {
-  stocks: ScreenerStock[]
-  total: number
-}
+const SCREENER_PAGE_STEP = 50
 
 const EMPTY_DRAFT: FilterDraft = {
   peMin: "",
@@ -146,13 +138,28 @@ const SORT_OPTIONS: SelectOption[] = [
   { value: "roe", label: "Sắp theo: ROE (%)" },
   { value: "pe", label: "Sắp theo: P/E" },
   { value: "pb", label: "Sắp theo: P/B" },
+  { value: "rsi", label: "Sắp theo: RSI (14)" },
+  { value: "price", label: "Sắp theo: Giá" },
   { value: "volume", label: "Sắp theo: Khối lượng" },
+  { value: "symbol", label: "Sắp theo: Mã CP" },
 ]
 
-function finiteNumber(value: unknown): number | null {
-  if (value === null || value === undefined || value === "") return null
-  const number = Number(value)
-  return Number.isFinite(number) ? number : null
+const SORT_LABELS_VI: Record<string, string> = {
+  symbol: "Mã CP",
+  price: "Giá",
+  changePercent: "Biến động",
+  pe: "P/E",
+  pb: "P/B",
+  roe: "ROE",
+  rsi: "RSI (14)",
+  volume: "Khối lượng",
+}
+
+function formatDateVi(isoDate?: string | null): string {
+  if (!isoDate) return ""
+  const parts = String(isoDate).slice(0, 10).split("-")
+  if (parts.length !== 3) return String(isoDate).slice(0, 10)
+  return `${parts[2]}/${parts[1]}/${parts[0]}`
 }
 
 const VI_METRIC_FORMATTERS = new Map<number, Intl.NumberFormat>()
@@ -321,21 +328,31 @@ function DiscoveryWorkspace({
   const [showSaveDrawer, setShowSaveDrawer] = useState<boolean>(false)
 
   const [draft, setDraft] = useState<FilterDraft>(() => draftFromFilters(DEFAULT_SCREENER_FILTERS))
-  const [results, setResults] = useState<ScreenerResults | null>(null)
-  const [activeFilters, setActiveFilters] = useState<Record<string, unknown>>(() =>
-    initialMode === "screener" ? DEFAULT_SCREENER_FILTERS : {},
+  const [activeFilters, setActiveFilters] = useState<Record<string, unknown>>(
+    () => DEFAULT_SCREENER_FILTERS,
   )
-  const [loading, setLoading] = useState<boolean>(() => initialMode === "screener")
-  const [loadingMore, setLoadingMore] = useState<boolean>(false)
+  const [visibleLimit, setVisibleLimit] = useState<number>(SCREENER_PAGE_STEP)
+  const [sortStatus, setSortStatus] = useState<string>("")
   const [savingPreset, setSavingPreset] = useState<boolean>(false)
   const [presetName, setPresetName] = useState<string>("")
   const [message, setMessage] = useState<string>("")
-  const hasFetchedScreenerRef = useRef<boolean>(false)
-  const reqSeqRef = useRef<number>(0)
+
+  const { snapshot: wsSnapshot, isLive: wsLive } = useRealtimeMarket(undefined, {
+    tape: false,
+    heatmap: false,
+  })
 
   const superStocksResource = useResource<SuperStocksPayload | null>(
     async () => (await marketApi.superStocks()) as SuperStocksPayload | null,
     [],
+  )
+
+  const screenerUniverse = useResource<ScreenerUniversePayload | null>(
+    async () =>
+      hasOpenedScreener
+        ? ((await screenerApi.universe()) as ScreenerUniversePayload | null)
+        : null,
+    [hasOpenedScreener],
   )
 
   const builtinPresets = useResource<ScreenerPreset[]>(
@@ -353,63 +370,50 @@ function DiscoveryWorkspace({
     [hasOpenedScreener],
   )
 
-  const runScreener = async (filters: Record<string, unknown>) => {
-    const seq = ++reqSeqRef.current
-    setLoading(true)
+  const universeWithLive = useMemo(() => {
+    const base = Array.isArray(screenerUniverse.data?.stocks) ? screenerUniverse.data!.stocks! : []
+    return mergeRealtimeScreenerStocks(base, wsSnapshot?.stocks)
+  }, [screenerUniverse.data, wsSnapshot?.stocks])
+
+  const filteredScreenerStocks = useMemo(
+    () => filterAndSortScreenerStocks(universeWithLive, activeFilters),
+    [universeWithLive, activeFilters],
+  )
+
+  const visibleScreenerStocks = useMemo(
+    () => filteredScreenerStocks.slice(0, visibleLimit),
+    [filteredScreenerStocks, visibleLimit],
+  )
+
+  const screenerReady = Boolean(screenerUniverse.data && Array.isArray(screenerUniverse.data.stocks))
+  const results = useMemo(
+    () =>
+      screenerReady
+        ? {
+            stocks: visibleScreenerStocks,
+            total: filteredScreenerStocks.length,
+            allMatched: filteredScreenerStocks,
+          }
+        : null,
+    [screenerReady, visibleScreenerStocks, filteredScreenerStocks],
+  )
+
+  const loading = screenerUniverse.loading && !screenerReady
+  const screenerError =
+    screenerUniverse.data?.error ||
+    (screenerUniverse.error ? errorText(screenerUniverse.error, "Không thể tải dữ liệu sàng lọc.") : "")
+
+  const applyLocalScreener = (filters: Record<string, unknown>, announceSort?: string) => {
     setMessage("")
     setActiveFilters(filters)
-    try {
-      const response = (await screenerApi.filter({
-        ...filters,
-        limit: 50,
-        offset: 0,
-      })) as ScreenerResponse
-      if (seq !== reqSeqRef.current) return
-      if (response?.error) throw new Error(response.error)
-      const stocks = Array.isArray(response?.stocks) ? response.stocks : []
-      const total = finiteNumber(response?.total) ?? stocks.length
-      setResults({ stocks, total })
-    } catch (error) {
-      if (seq !== reqSeqRef.current) return
-      setMessage(errorText(error, "Không thể tải kết quả sàng lọc."))
-    } finally {
-      if (seq === reqSeqRef.current) setLoading(false)
-    }
+    setVisibleLimit(SCREENER_PAGE_STEP)
+    if (announceSort) setSortStatus(announceSort)
   }
-
-  useEffect(() => {
-    if (initialMode !== "screener" || hasFetchedScreenerRef.current) return
-    hasFetchedScreenerRef.current = true
-    const seq = ++reqSeqRef.current
-    screenerApi
-      .filter({ ...DEFAULT_SCREENER_FILTERS, limit: 50, offset: 0 })
-      .then((raw) => {
-        if (seq !== reqSeqRef.current) return
-        const response = raw as ScreenerResponse
-        if (response?.error) throw new Error(response.error)
-        const stocks = Array.isArray(response?.stocks) ? response.stocks : []
-        const total = finiteNumber(response?.total) ?? stocks.length
-        setResults({ stocks, total })
-      })
-      .catch((error) => {
-        if (seq !== reqSeqRef.current) return
-        setMessage(errorText(error, "Không thể tải kết quả sàng lọc."))
-      })
-      .finally(() => {
-        if (seq === reqSeqRef.current) setLoading(false)
-      })
-  }, [initialMode])
 
   const handleModeChange = (next: DiscoveryMode) => {
     setMode(next)
     if (next === "screener") {
       setHasOpenedScreener(true)
-      if (!hasFetchedScreenerRef.current) {
-        hasFetchedScreenerRef.current = true
-        setActiveStrategyId("all_liquid")
-        setDraft(draftFromFilters(DEFAULT_SCREENER_FILTERS))
-        void runScreener(DEFAULT_SCREENER_FILTERS)
-      }
     }
   }
 
@@ -421,14 +425,13 @@ function DiscoveryWorkspace({
       return
     }
     setActiveStrategyId("custom")
-    void runScreener(built.filters)
+    applyLocalScreener(built.filters)
   }
 
   const resetToDefaultLiquid = () => {
     setActiveStrategyId("all_liquid")
     setDraft(draftFromFilters(DEFAULT_SCREENER_FILTERS))
-    setMessage("")
-    void runScreener(DEFAULT_SCREENER_FILTERS)
+    applyLocalScreener(DEFAULT_SCREENER_FILTERS)
   }
 
   const clearFieldGroup = (keys: NumericFilterKey[]) => {
@@ -438,14 +441,14 @@ function DiscoveryWorkspace({
     const built = buildFilters(nextDraft)
     if (!built.error) {
       setActiveStrategyId("custom")
-      void runScreener(built.filters)
+      applyLocalScreener(built.filters)
     }
   }
 
   const applyStrategy = (strategyId: string, filters: Record<string, unknown>) => {
     setActiveStrategyId(strategyId)
     setDraft(draftFromFilters(filters))
-    void runScreener(filters)
+    applyLocalScreener(filters)
   }
 
   const updateSortLive = (nextSort: string, nextDir: "asc" | "desc") => {
@@ -453,30 +456,27 @@ function DiscoveryWorkspace({
     setDraft(nextDraft)
     const built = buildFilters(nextDraft)
     if (!built.error) {
-      void runScreener(built.filters)
+      const label = SORT_LABELS_VI[nextSort] || nextSort
+      const dirLabel = nextDir === "asc" ? "tăng dần" : "giảm dần"
+      applyLocalScreener(built.filters, `Đang sắp xếp theo ${label}, ${dirLabel}`)
     }
   }
 
-  const loadMore = async () => {
-    if (!results || loadingMore || results.stocks.length >= results.total) return
-    setLoadingMore(true)
-    setMessage("")
-    try {
-      const response = (await screenerApi.filter({
-        ...activeFilters,
-        limit: 50,
-        offset: results.stocks.length,
-      })) as ScreenerResponse
-      if (response?.error) throw new Error(response.error)
-      const nextStocks = Array.isArray(response?.stocks) ? response.stocks : []
-      setResults((current) =>
-        current ? { ...current, stocks: [...current.stocks, ...nextStocks] } : current,
-      )
-    } catch (error) {
-      setMessage(errorText(error, "Không thể tải thêm kết quả."))
-    } finally {
-      setLoadingMore(false)
-    }
+  const toggleColumnSort = (columnKey: string) => {
+    const isSame = draft.sort === columnKey
+    const defaultDir: "asc" | "desc" =
+      columnKey === "symbol" || columnKey === "pe" || columnKey === "pb" ? "asc" : "desc"
+    const nextDir: "asc" | "desc" = isSame
+      ? draft.sortDir === "desc"
+        ? "asc"
+        : "desc"
+      : defaultDir
+    updateSortLive(columnKey, nextDir)
+  }
+
+  const loadMore = () => {
+    if (!results || results.stocks.length >= results.total) return
+    setVisibleLimit((current) => current + SCREENER_PAGE_STEP)
   }
 
   const loadPreset = (value: string) => {
@@ -489,7 +489,7 @@ function DiscoveryWorkspace({
     )
     setActiveStrategyId("custom")
     setDraft(draftFromFilters(filters))
-    void runScreener(filters)
+    applyLocalScreener(filters)
   }
 
   const savePreset = async () => {
@@ -545,12 +545,15 @@ function DiscoveryWorkspace({
 
   const headerMetrics = useMemo(() => {
     const items = superStocksResource.data?.items ?? []
-    const vsaHits = items.filter((i) => i.ru_nen || i.test_cung || i.dong_tien).length
+    const isVsaMoMuaLocked =
+      superStocksResource.data?.vsaVersion === "v2" &&
+      superStocksResource.data?.signalTier !== "validated"
+    const vsaHits = items.filter((i) => hasAnyVsaSignal(i, isVsaMoMuaLocked)).length
     const stage2Items = items
       .filter((i) => i.trading_score != null && Number.isFinite(i.trading_score))
       .sort((a, b) => (b.trading_score ?? -1) - (a.trading_score ?? -1))
     const topR2 = stage2Items[0] ?? null
-    const stocks = results?.stocks ?? []
+    const stocks = results?.allMatched ?? []
     const peVals = stocks
       .map((s) => finiteNumber(s.pe))
       .filter((v): v is number => v !== null && v > 0 && v < 150)
@@ -568,7 +571,11 @@ function DiscoveryWorkspace({
     }
   }, [superStocksResource.data, results])
 
-  const fetching = mode === "screener" ? loading : superStocksResource.fetching
+  const fetching = mode === "screener" ? screenerUniverse.fetching : superStocksResource.fetching
+  const isScreenerRealtimeActive = Boolean(
+    (wsLive || screenerUniverse.data?.quoteSource === "redis-dnse-live") &&
+      computeTradingSession().isTradingSession,
+  )
 
   return (
     <div className="relative w-full min-h-[calc(100dvh-48px)] bg-surface flex flex-col">
@@ -1031,14 +1038,18 @@ function DiscoveryWorkspace({
             </div>
           )}
 
-          {message && (
+          {(message || screenerError) && (
             <p
               role="status"
               className="px-5 py-2 border-b border-line bg-soft/75 text-[12px] text-secondary shrink-0"
             >
-              {message}
+              {message || screenerError}
             </p>
           )}
+
+          <p role="status" className="sr-only">
+            {sortStatus}
+          </p>
 
           {/* Full-Bleed Pure-White Edge-to-Edge Table */}
           {loading && !results ? (
@@ -1049,10 +1060,13 @@ function DiscoveryWorkspace({
             </div>
           ) : !results ? (
             <EmptyState
-              title="Sẵn sàng sàng lọc cổ phiếu HOSE"
-              body="Chọn một chiến lược trên thanh lệnh hoặc mở Ngưỡng chi tiết để thiết lập bộ lọc."
+              title={screenerError ? "Không tải được dữ liệu sàng lọc HOSE" : "Sẵn sàng sàng lọc cổ phiếu HOSE"}
+              body={
+                screenerError ||
+                "Chọn một chiến lược trên thanh lệnh hoặc mở Ngưỡng chi tiết để thiết lập bộ lọc."
+              }
               action={
-                <Button size="sm" variant="primary" onClick={resetToDefaultLiquid}>
+                <Button size="sm" variant="primary" onClick={() => void screenerUniverse.reload()}>
                   Tải danh sách thanh khoản HOSE
                 </Button>
               }
@@ -1070,40 +1084,76 @@ function DiscoveryWorkspace({
           ) : (
             <>
               <div
-                className={`flex-1 overflow-x-auto bg-surface overscroll-x-contain transition-opacity duration-[150ms] ${
-                  loading ? "opacity-60" : "opacity-100"
-                }`}
+                className="flex-1 overflow-x-auto bg-surface overscroll-x-contain"
+                role="region"
+                aria-label="Bảng kết quả sàng lọc đa tiêu chí HOSE"
+                tabIndex={0}
               >
                 <table className="w-full min-w-[900px] text-[12px] border-separate border-spacing-0">
+                  <caption className="sr-only">Bảng sàng lọc cổ phiếu đa tiêu chí sàn HOSE</caption>
                   <thead className="sticky top-0 z-10 bg-surface">
                     <tr className="text-[11px] font-medium text-muted whitespace-nowrap">
-                      <th className="pl-5 pr-3 py-2.5 text-left font-medium border-b border-line w-[14%]">
-                        Mã CP
-                      </th>
-                      <th className="px-3 py-2.5 text-left font-medium border-b border-line w-[22%]">
-                        Chủ đề ngành
-                      </th>
-                      <th className="px-3 py-2.5 text-right font-medium border-b border-line">
-                        Giá
-                      </th>
-                      <th className="px-3 py-2.5 text-right font-medium border-b border-line">
-                        Biến động
-                      </th>
-                      <th className="px-3 py-2.5 text-right font-medium border-b border-line">
-                        P/E
-                      </th>
-                      <th className="px-3 py-2.5 text-right font-medium border-b border-line">
-                        P/B
-                      </th>
-                      <th className="px-3 py-2.5 text-right font-medium border-b border-line">
-                        ROE
-                      </th>
-                      <th className="px-3 py-2.5 text-right font-medium border-b border-line">
-                        RSI (14)
-                      </th>
-                      <th className="pl-3 pr-5 py-2.5 text-right font-medium border-b border-line">
-                        Khối lượng
-                      </th>
+                      {(
+                        [
+                          { key: "symbol", label: "Mã CP", align: "left", className: "pl-5 pr-3 w-[14%]" },
+                          { key: null, label: "Chủ đề ngành", align: "left", className: "px-3 w-[22%]" },
+                          { key: "price", label: "Giá", align: "right", className: "px-3" },
+                          { key: "changePercent", label: "Biến động", align: "right", className: "px-3" },
+                          { key: "pe", label: "P/E", align: "right", className: "px-3" },
+                          { key: "pb", label: "P/B", align: "right", className: "px-3" },
+                          { key: "roe", label: "ROE", align: "right", className: "px-3" },
+                          { key: "rsi", label: "RSI (14)", align: "right", className: "px-3" },
+                          { key: "volume", label: "Khối lượng", align: "right", className: "pl-3 pr-5" },
+                        ] as const
+                      ).map((col) => {
+                        const isSorted = col.key !== null && draft.sort === col.key
+                        const ariaSort = isSorted
+                          ? draft.sortDir === "asc"
+                            ? "ascending"
+                            : "descending"
+                          : undefined
+                        return (
+                          <th
+                            key={col.label}
+                            scope="col"
+                            aria-sort={ariaSort}
+                            className={`${col.className} ${
+                              col.key ? "p-0" : "py-2.5"
+                            } ${
+                              col.align === "right" ? "text-right" : "text-left"
+                            } font-medium border-b border-line`}
+                          >
+                            {col.key ? (
+                              <button
+                                type="button"
+                                {...({ "aria-description": "Có thể sắp xếp" } as Record<string, string>)}
+                                onClick={() => toggleColumnSort(col.key)}
+                                className={`inline-flex items-center gap-1 min-h-[34px] py-2.5 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ink ${
+                                  col.align === "right" ? "justify-end w-full" : "justify-start w-full"
+                                } ${
+                                  col.className.includes("pl-5")
+                                    ? "pl-5 pr-3"
+                                    : col.className.includes("pr-5")
+                                      ? "pl-3 pr-5"
+                                      : "px-3"
+                                } ${isSorted ? "text-ink font-semibold" : "text-muted hover:text-ink"}`}
+                              >
+                                <span>{col.label}</span>
+                                <span
+                                  aria-hidden="true"
+                                  className={`font-mono text-[10px] ${
+                                    isSorted ? "text-teal" : "opacity-35"
+                                  }`}
+                                >
+                                  {isSorted ? (draft.sortDir === "asc" ? "↑" : "↓") : "↕"}
+                                </span>
+                              </button>
+                            ) : (
+                              col.label
+                            )}
+                          </th>
+                        )
+                      })}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-line/65">
@@ -1188,19 +1238,42 @@ function DiscoveryWorkspace({
               </div>
 
               <div className="mt-auto px-5 py-2.5 border-t border-line bg-surface flex flex-wrap items-center justify-between gap-3 text-[12px] shrink-0">
-                <span className="font-mono text-[11.5px] text-secondary tnum">
-                  Hiển thị {VI_INT_FORMATTER.format(results.stocks.length)} /{" "}
-                  {VI_INT_FORMATTER.format(results.total)} mã phù hợp · Sàn HOSE
-                </span>
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="inline-flex items-center gap-2 font-mono text-[11.5px] text-secondary tnum">
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        isScreenerRealtimeActive ? "bg-gain pulse-subtle" : "bg-muted"
+                      }`}
+                    />
+                    <span>
+                      {isScreenerRealtimeActive
+                        ? "Trực tiếp HOSE"
+                        : screenerUniverse.data?.asOf
+                          ? `EOD ${formatDateVi(screenerUniverse.data.asOf)}`
+                          : "Sàn HOSE"}
+                      {" · "}
+                      Hiển thị {VI_INT_FORMATTER.format(results.stocks.length)} /{" "}
+                      {VI_INT_FORMATTER.format(results.total)} mã phù hợp (từ{" "}
+                      {VI_INT_FORMATTER.format(universeWithLive.length)} mã)
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void screenerUniverse.reload()}
+                    disabled={screenerUniverse.fetching}
+                    className="text-[11.5px] font-medium text-mineral hover:underline underline-offset-2 disabled:opacity-50"
+                  >
+                    {screenerUniverse.fetching ? "Đang đồng bộ…" : "Làm mới"}
+                  </button>
+                </div>
 
                 {results.stocks.length < results.total && (
                   <Button
                     size="sm"
                     variant="secondary"
-                    onClick={() => void loadMore()}
-                    disabled={loadingMore}
+                    onClick={loadMore}
                   >
-                    {loadingMore ? "Đang tải…" : "Tải thêm 50 mã →"}
+                    Tải thêm {Math.min(SCREENER_PAGE_STEP, results.total - results.stocks.length)} mã →
                   </Button>
                 )}
               </div>

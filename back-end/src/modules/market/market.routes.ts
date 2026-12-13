@@ -782,7 +782,7 @@ async function dbSectorStrength(requestedWeighting: 'cap_25' | 'equal' = 'cap_25
 
 async function dbSuperStocks(filterSymbol?: string) {
   const symKey = filterSymbol ? filterSymbol.trim().toUpperCase() : 'ALL';
-  const basePayload = await cached(`market:super-stocks:v7:${symKey}`, 120, async () => {
+  const basePayload = await cached(`market:super-stocks:v8:${symKey}`, 120, async () => {
     let vsaQueryFailed = false;
     const [rows, vsaRows, flowRows] = await Promise.all([
       prisma.$queryRaw<Array<Record<string, unknown>>>`
@@ -791,7 +791,7 @@ async function dbSuperStocks(filterSymbol?: string) {
         FROM market_data_daily
         WHERE ticker = 'VCB'
         ORDER BY date DESC
-        LIMIT 25
+        LIMIT 60
       ),
       bounds AS (
         SELECT MIN(date) AS min_date, MAX(date) AS max_date FROM date_range
@@ -933,7 +933,19 @@ async function dbSuperStocks(filterSymbol?: string) {
                  AND close_pos >= 0.60
                ) AS max_breakout_vol_mult,
                COUNT(*) FILTER (WHERE rn <= 20 AND ret_pct >= 1.5 AND vol >= vol_ma10_calc * 1.2)::int AS pulse_count_20d,
-               ((MAX(h) FILTER (WHERE rn <= 20) - MIN(l) FILTER (WHERE rn <= 20)) / NULLIF(MIN(l) FILTER (WHERE rn <= 20), 0) * 100.0) AS swing_range_20d
+               ((MAX(h) FILTER (WHERE rn <= 20) - MIN(l) FILTER (WHERE rn <= 20)) / NULLIF(MIN(l) FILTER (WHERE rn <= 20), 0) * 100.0) AS swing_range_20d,
+               CASE
+                 WHEN COUNT(*) FILTER (WHERE rn <= 60) >= 20
+                  AND (MAX(h) FILTER (WHERE rn <= 60) - MIN(l) FILTER (WHERE rn <= 60)) > 0
+                 THEN ((MAX(c) FILTER (WHERE rn = 1) - MIN(l) FILTER (WHERE rn <= 60))
+                   / (MAX(h) FILTER (WHERE rn <= 60) - MIN(l) FILTER (WHERE rn <= 60))) * 100.0
+                 ELSE NULL
+               END AS pos_60d_calc,
+               CASE
+                 WHEN MAX(c) FILTER (WHERE rn = 6) > 0
+                 THEN ((MAX(c) FILTER (WHERE rn = 1) / MAX(c) FILTER (WHERE rn = 6)) - 1.0) * 100.0
+                 ELSE NULL
+               END AS ret_5d_calc
         FROM bar_metrics
         GROUP BY ticker
       )
@@ -962,6 +974,8 @@ async function dbSuperStocks(filterSymbol?: string) {
              a.active_buy_ratio_10d,
              a.pulse_count_20d,
              a.swing_range_20d,
+             a.pos_60d_calc::float8 AS pos_60d_calc,
+             a.ret_5d_calc::float8 AS ret_5d_calc,
              (t.indicators->>'mfi_14')::float8 AS mfi_14,
              (t.indicators->>'rsi_14')::float8 AS rsi_14,
              (t.indicators->>'ma20')::float8 AS ma20,
@@ -995,6 +1009,7 @@ async function dbSuperStocks(filterSymbol?: string) {
         mo_mua: boolean;
         vsa_score: number;
         signal_tier: string;
+        vol_ratio_ma20: number | null;
         quiet_leader_score: number | null;
         pos_60d: number | null;
         buyforce_20d: number | null;
@@ -1010,6 +1025,7 @@ async function dbSuperStocks(filterSymbol?: string) {
         SELECT lv.max_date,
                v.symbol, v.date, v.ru_nen, v.test_cung, v.dong_tien, v.mo_mua,
                v.vsa_score::float8 AS vsa_score, v.signal_tier,
+               v.vol_ratio_ma20::float8 AS vol_ratio_ma20,
                v.quiet_leader_score::float8 AS quiet_leader_score,
                v.pos_60d::float8 AS pos_60d,
                v.buyforce_20d::float8 AS buyforce_20d,
@@ -1081,6 +1097,7 @@ async function dbSuperStocks(filterSymbol?: string) {
         vsa_v2_mo_mua: vsa?.mo_mua ?? false,
         vsa_v2_score: vsa?.vsa_score ?? 0,
         vsa_v2_signal_tier: vsa?.signal_tier ?? 'descriptive',
+        vsa_v2_vol_ratio_ma20: vsa?.vol_ratio_ma20 ?? null,
         vsa_v2_quiet_leader_score: vsa?.quiet_leader_score ?? null,
         vsa_v2_pos_60d: vsa?.pos_60d ?? null,
         vsa_v2_buyforce_20d: vsa?.buyforce_20d ?? null,

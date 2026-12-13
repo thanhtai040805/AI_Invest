@@ -284,24 +284,41 @@ export function mapSuperStockRow(
   const testCung = vsaMode ? (hasVsaRow && Boolean(row.vsa_v2_test_cung)) : Boolean(row.test_cung);
   const dongTien = vsaMode ? (hasVsaRow && Boolean(row.vsa_v2_dong_tien)) : Boolean(row.vol_breakout_10d);
 
+  const vsaVolRatio20 = parseFiniteNumber(row.vsa_v2_vol_ratio_ma20);
   const ruNenWickRaw = parseFiniteNumber(row.ru_nen_wick_pct);
   const ruNenWick = ruNenWickRaw !== null ? Math.round(ruNenWickRaw) : null;
   const ruNenRn = parseFiniteNumber(row.ru_nen_rn);
-  const ruNenMeta = vsaMode
-    ? (ruNen ? 'Spring nền ≥20P (VSA v2)' : null)
-    : (ruNen && ruNenWick !== null ? `Rút ${ruNenWick}% · T-${Math.max(0, (ruNenRn ?? 1) - 1)}` : null);
+  const ruNenMeta = !ruNen
+    ? null
+    : ruNenWick !== null
+      ? `Rút ${ruNenWick}% · T-${Math.max(0, (ruNenRn ?? 1) - 1)}`
+      : vsaMode
+        ? 'Spring nền ≥20P (VSA v2)'
+        : null;
 
   const testCungVolRaw = parseFiniteNumber(row.test_cung_vol_pct);
   const testCungVolPct = testCungVolRaw !== null ? Math.round(testCungVolRaw) : null;
   const testCungRn = parseFiniteNumber(row.test_cung_rn);
-  const testCungMeta = vsaMode
-    ? (testCung ? 'Cạn cung sau bối cảnh (VSA v2)' : null)
-    : (testCung && testCungVolPct !== null ? `${testCungVolPct}% MA · T-${Math.max(0, (testCungRn ?? 1) - 1)}` : null);
+  const testCungMeta = !testCung
+    ? null
+    : vsaMode
+      ? (vsaVolRatio20 !== null
+        ? `${Math.round(vsaVolRatio20 * 100)}% MA20`
+        : testCungVolPct !== null
+          ? `${testCungVolPct}% MA · T-${Math.max(0, (testCungRn ?? 1) - 1)}`
+          : 'Cạn cung sau bối cảnh (VSA v2)')
+      : (testCungVolPct !== null
+        ? `${testCungVolPct}% MA · T-${Math.max(0, (testCungRn ?? 1) - 1)}`
+        : null);
 
   const breakoutMult = parseFiniteNumber(row.max_breakout_vol_mult) ?? volRatio;
-  const dongTienMeta = vsaMode
-    ? (dongTien ? 'Pocket Pivot > MA50 (VSA v2)' : null)
-    : (dongTien ? `${Math.max(1.1, breakoutMult).toFixed(1)}x · MFI ${mfi14 !== null ? Math.round(mfi14) : '—'}` : null);
+  const dongTienMeta = !dongTien
+    ? null
+    : vsaMode
+      ? (vsaVolRatio20 !== null
+        ? `${vsaVolRatio20.toFixed(1)}x MA20${mfi14 !== null ? ` · MFI ${Math.round(mfi14)}` : ''}`
+        : 'Pocket Pivot > MA50 (VSA v2)')
+      : `${Math.max(1.1, breakoutMult).toFixed(1)}x · MFI ${mfi14 !== null ? Math.round(mfi14) : '—'}`;
 
   const maxBuy = Math.max(100, Math.floor((volMa10 * 0.03) / 100) * 100);
   const maxBuyExcl = Math.max(100, Math.round((volMa10Excl * 0.03) / 100) * 100);
@@ -350,11 +367,15 @@ export function mapSuperStockRow(
   // OOS-validated Tab Trading R2 Quiet Leader (20d swing) + VN-Index > MA50 fail-closed gate
   const tradingScoreRaw = vsaMode && hasVsaRow ? parseFiniteNumber(row.vsa_v2_quiet_leader_score) : null;
   const tradingScore = tradingScoreRaw !== null ? Number(tradingScoreRaw.toFixed(2)) : null;
-  const pos60dRaw = vsaMode && hasVsaRow ? parseFiniteNumber(row.vsa_v2_pos_60d) : null;
+  const pos60dRaw =
+    (vsaMode && hasVsaRow ? parseFiniteNumber(row.vsa_v2_pos_60d) : null) ??
+    parseFiniteNumber(row.pos_60d_calc);
   const buyforce20dRaw = vsaMode && hasVsaRow ? parseFiniteNumber(row.vsa_v2_buyforce_20d) : null;
   const atrRatioRaw = vsaMode && hasVsaRow ? parseFiniteNumber(row.vsa_v2_atr5_to_atr20) : null;
   const atr20Raw = vsaMode && hasVsaRow ? parseFiniteNumber(row.vsa_v2_atr_20) : null;
-  const ret5dRaw = vsaMode && hasVsaRow ? parseFiniteNumber(row.vsa_v2_ret_5d) : null;
+  const ret5dRaw =
+    (vsaMode && hasVsaRow ? parseFiniteNumber(row.vsa_v2_ret_5d) : null) ??
+    parseFiniteNumber(row.ret_5d_calc);
   const vniAboveMa50 = vsaMode && hasVsaRow ? Boolean(row.vsa_v2_vni_above_ma50) : false;
   const tradingTop5Signal =
     vsaMode && hasVsaRow && vniAboveMa50 && tradingScore !== null && Boolean(row.vsa_v2_trading_top5_signal);

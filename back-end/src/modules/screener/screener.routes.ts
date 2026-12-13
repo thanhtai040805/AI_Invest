@@ -1,11 +1,12 @@
 import { Router, Request, Response, NextFunction } from 'express';
-import { createHash } from 'crypto';
 import { z } from 'zod';
-import { config } from '../../config';
-import { aiEngineService } from '../../services/aiEngine.service';
 import { authMiddleware, AuthRequest } from '../../middleware/auth';
-import { cached } from '../../utils/cache';
 import prisma from '../../config/database';
+import {
+  BUILTIN_SCREENER_PRESETS,
+  getScreenerUniverse,
+  screenStocksDirect,
+} from './screener.service';
 
 const router = Router();
 
@@ -30,6 +31,10 @@ const filterSchema = z.object({
   offset: z.number().optional(),
 });
 
+const universeQuerySchema = z.object({
+  exchange: z.string().trim().min(1).max(16).optional(),
+});
+
 const presetSchema = z.object({
   name: z.string().min(1),
   filters: filterSchema,
@@ -48,18 +53,21 @@ async function handle(
   }
 }
 
-router.get('/presets/builtin', (req, res, next) =>
-  handle(req, res, next, () =>
-    cached('screener:presets:builtin:v1', 300, () => aiEngineService.getBuiltinPresets()),
-  ),
-);
+router.get('/presets/builtin', (_req, res) => {
+  res.json(BUILTIN_SCREENER_PRESETS);
+});
+
+router.get('/universe', (req, res, next) => {
+  const parsed = universeQuerySchema.safeParse({
+    exchange: typeof req.query.exchange === 'string' ? req.query.exchange : undefined,
+  });
+  const exchange = parsed.success ? parsed.data.exchange : undefined;
+  return handle(req, res, next, () => getScreenerUniverse(exchange));
+});
 
 router.post('/filter', (req, res, next) => {
   const filters = filterSchema.parse(req.body);
-  const hash = createHash('md5').update(JSON.stringify(filters)).digest('hex');
-  return handle(req, res, next, () =>
-    cached(`screener:${hash}`, config.cacheTtl.screener, () => aiEngineService.screenStocks(filters)),
-  );
+  return handle(req, res, next, () => screenStocksDirect(filters));
 });
 
 router.get('/presets', authMiddleware, async (req: AuthRequest, res, next) => {

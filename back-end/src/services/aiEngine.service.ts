@@ -138,8 +138,8 @@ class AIEngineService {
   }
 
   async screenStocks(filters: Record<string, unknown>) {
-    return this.circuitBreaker.execute(async () => {
-      const { data } = await this.client.post('/api/screener/filter', filters, { timeout: 120_000 });
+    return this.historyBreaker.execute(async () => {
+      const { data } = await this.client.post('/api/screener/filter', filters, { timeout: 15_000 });
       return data;
     });
   }

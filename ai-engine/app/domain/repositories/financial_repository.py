@@ -509,30 +509,63 @@ class FinancialRepository:
         if not normalized:
             return {}
 
-        query = """
-            WITH visible_ratios AS (
-                SELECT symbol, ratio_date, pe, pb, roe, debt_equity,
-                       CASE
-                           WHEN published_date IS NOT NULL
-                                AND (published_date - ratio_date) BETWEEN 10 AND 120
-                                AND published_date < '2026-09-01'
-                           THEN published_date
-                           ELSE ratio_date + (
-                               CASE EXTRACT(QUARTER FROM ratio_date)
-                                   WHEN 1 THEN 45 WHEN 2 THEN 55 WHEN 3 THEN 45 ELSE 35
-                               END
-                           )::integer
-                       END AS available_at
-                FROM financial_ratios
-                WHERE symbol = ANY(%s) AND frequency = 'quarterly'
-            )
-            SELECT DISTINCT ON (symbol) symbol, pe, pb, roe, debt_equity
-            FROM visible_ratios
-            WHERE available_at <= %s
-            ORDER BY symbol, available_at DESC, ratio_date DESC
-        """
+        if as_of is None:
+            # Live screener fast path: index-backed LATERAL LIMIT 1 (quarterly preferred, yearly fallback)
+            query = """
+                SELECT u.symbol,
+                       COALESCE(rq.pe, ry.pe) AS pe,
+                       COALESCE(rq.pb, ry.pb) AS pb,
+                       COALESCE(rq.roe, ry.roe) AS roe,
+                       COALESCE(rq.debt_equity, ry.debt_equity) AS debt_equity
+                FROM unnest(%s::text[]) AS u(symbol)
+                LEFT JOIN LATERAL (
+                    SELECT pe, pb, roe, debt_equity
+                    FROM financial_ratios
+                    WHERE symbol = u.symbol
+                      AND frequency = 'quarterly'
+                      AND ratio_date <= CURRENT_DATE
+                    ORDER BY ratio_date DESC
+                    LIMIT 1
+                ) rq ON TRUE
+                LEFT JOIN LATERAL (
+                    SELECT pe, pb, roe, debt_equity
+                    FROM financial_ratios
+                    WHERE symbol = u.symbol
+                      AND frequency = 'yearly'
+                      AND ratio_date <= CURRENT_DATE
+                    ORDER BY ratio_date DESC
+                    LIMIT 1
+                ) ry ON (rq.pe IS NULL OR rq.pb IS NULL OR rq.roe IS NULL OR rq.debt_equity IS NULL)
+                WHERE COALESCE(rq.pe, ry.pe, rq.pb, ry.pb, rq.roe, ry.roe, rq.debt_equity, ry.debt_equity) IS NOT NULL
+            """
+            params: tuple = (normalized,)
+        else:
+            query = """
+                WITH visible_ratios AS (
+                    SELECT symbol, ratio_date, pe, pb, roe, debt_equity,
+                           CASE
+                               WHEN published_date IS NOT NULL
+                                    AND (published_date - ratio_date) BETWEEN 10 AND 120
+                                    AND published_date < '2026-09-01'
+                               THEN published_date
+                               ELSE ratio_date + (
+                                   CASE EXTRACT(QUARTER FROM ratio_date)
+                                       WHEN 1 THEN 45 WHEN 2 THEN 55 WHEN 3 THEN 45 ELSE 35
+                                   END
+                               )::integer
+                           END AS available_at
+                    FROM financial_ratios
+                    WHERE symbol = ANY(%s) AND frequency = 'quarterly'
+                )
+                SELECT DISTINCT ON (symbol) symbol, pe, pb, roe, debt_equity
+                FROM visible_ratios
+                WHERE available_at <= %s
+                ORDER BY symbol, available_at DESC, ratio_date DESC
+            """
+            params = (normalized, as_of)
+
         try:
-            rows = self.storage.fetch_all(query, (normalized, as_of or today_vn()))
+            rows = self.storage.fetch_all(query, params)
         except Exception as exc:
             logger.warning("Could not load screener financial ratios: %s", exc)
             return {}
