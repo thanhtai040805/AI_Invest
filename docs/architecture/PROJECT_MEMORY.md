@@ -985,5 +985,18 @@ AIInvest is an autonomous quantitative investment and stock-research organizatio
   - Switched `decision_provider` default to `"deepinfra"` (`https://api.deepinfra.com/v1/systemone`) and `decision_model` default to **`nace-ai/drex-max`** (auto-reusing `SAG_LLM_API_KEY` / `DEEPINFRA_API_KEY`, 0ms fail-open when unset, and auto-migrating legacy `Kev-4b` / `typesafe/jev-1.14` configs to `nace-ai/drex-max`).
   - Added DeepInfra `type=decision` pricing to `DEFAULT_MODEL_PRICING_PER_1M_USD` (`nace-ai/drex-max` & `nace-ai/drex-max-finance` at `$0.12/1M` input and `$0.00` output; `cloudflare/clef-flash` at `$0.038/1M` input and `$0.00` output) and removed dead DeepInfra -> SiliconFlow cross-failover hooks (retaining pure-DeepInfra jittered backoff + low-cost fallback chain `GLM-4.7-Flash` -> `NVIDIA-Nemotron-3.5-Lightning` -> `Ling-3.0-flash-Fin` + pre-answer stream recovery).
 
+## 2026-12-13 — `ARCH_U+` Unified Adaptive Brain, Interleaved Thinking, PPR Bridge Preservation, Macro/Market Context & Matrix Evidence Inspector
+
+- **Unified Adaptive Brain (`ARCH_U+`, `unified_brain.py`, `working_state.py`, `skill_catalog.py`, `chat_orchestrator.py`)**:
+  - Replaced rigid 2-phase Mini-Reader synthesis with a single unified Story-First adaptive orchestrator preserving full context across turns, paired with a 13-tool bus, WorkingState ledger, Group C analysis method cards, and hybrid 2-tier Interleaved Thinking (`DeepSeek-V4-Flash` `thinking={"type": "enabled"}` on deep/analytical turns; fast 0-thinking paths for narrow fact lookups & buy/sell boundary guards cutting simple-query cost by ~74%).
+  - Upgraded Tier-0 Decision Router default from deprecated `nace-ai/drex-max-finance` / `nace-ai/drex-max` to **`nace-ai/drex-max-v2`** (`https://api.deepinfra.com/v1/decisions`, `$0.06/1M` input / `$0.00` output) with automatic legacy migration in `config.py` and `settings_service.py`.
+- **Cross-Document PPR Preservation & 0-Token Context Hydrators (`reranker_client.py`, `research_tools.py`)**:
+  - Fixed `bounded_pool = items[:24]` truncation in `CrossEncoderRerankerClient` by reserving up to 4 PPR bridge slots (`protect_ppr_bridges=True, min_ppr_bridges=2`) so cross-document HippoRAG bridges survive reranking.
+  - Wired 0-token Story Spine (`load_pit_structural_pointers`) and 0-token `<MACRO_AND_MARKET_CONTEXT>` (`fetch_pit_market_and_macro_tape` + exact `bps` rate deltas + 5Y historical valuation percentiles / foreign room / insider flows + `macro_sensitivity_snapshots` KG hops) + on-demand `get_macro_context` tool into `ARCH_U+` with zero overhead on narrow fact lookups.
+- **Structured Follow-Ups & Responsive Evidence Inspector (`schemas/research_chat.py`, `sagResearchChat.service.ts`, `ChatColumn.tsx`, `InspectorTablesCalcTab.tsx`, `researchChatHelpers.ts`)**:
+  - Isolated `<FOLLOW_UPS>...</FOLLOW_UPS>` extraction into `metadata.follow_up_suggestions` before Stage 7 (persisted verbatim in existing PostgreSQL JSONB with 0 Prisma migrations) and rendered as clickable next-step buttons.
+  - Replaced cramped 2-column raw `fact_sheet` tiles in the `420px` Evidence Inspector drawer with a sticky-header/sticky-column scrollable Vietnamese financial matrix (`Chỉ tiêu × Kỳ`, scaled to `tỷ đồng`) and clean single-column formatted `CALC-#` / Macro cards.
+
+
 
 

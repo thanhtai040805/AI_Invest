@@ -148,7 +148,7 @@ async def test_aroute_research_query_deepinfra_drex_max_wire_contract_and_zero_o
         assert res["model"] == "nace-ai/drex-max"
         assert res["fallback_used"] is False
         assert len(captured) == 1
-        assert captured[0][0] == "https://api.deepinfra.com/v1/systemone"
+        assert captured[0][0] == "https://api.deepinfra.com/v1/decisions"
         assert captured[0][1] == "Bearer di-test-key"
         assert captured[0][2]["model"] == "nace-ai/drex-max"
 

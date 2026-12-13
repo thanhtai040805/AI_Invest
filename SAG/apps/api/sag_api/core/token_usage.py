@@ -39,6 +39,11 @@ DEFAULT_MODEL_PRICING_PER_1M_USD: dict[str, dict[str, float]] = {
     "baai/bge-large-zh-v1.5": {"embedding_input_per_1m": 0.01},
     "text-embedding-3-small": {"embedding_input_per_1m": 0.02},
     "text-embedding-3-large": {"embedding_input_per_1m": 0.13},
+    "nace-ai/drex-max-v2": {
+        "llm_input_per_1m": 0.06,
+        "llm_cached_input_per_1m": 0.06,
+        "llm_output_per_1m": 0.0,
+    },
     "nace-ai/drex-max": {
         "llm_input_per_1m": 0.12,
         "llm_cached_input_per_1m": 0.12,

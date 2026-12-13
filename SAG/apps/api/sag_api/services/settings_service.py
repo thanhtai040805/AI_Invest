@@ -180,9 +180,10 @@ def _normalize_overrides(overrides: dict) -> dict:
     )
     raw_dmodel = str(normalized.get("decision_model") or "").strip().lower()
     if eff_provider == "deepinfra" and (
-        legacy_provider or raw_dmodel in {"typesafe/jev-1.14", "kev-4b", "siliconflow/kev-4b"}
+        legacy_provider
+        or raw_dmodel in {"typesafe/jev-1.14", "kev-4b", "siliconflow/kev-4b", "nace-ai/drex-max-finance"}
     ):
-        normalized["decision_model"] = "nace-ai/drex-max"
+        normalized["decision_model"] = "nace-ai/drex-max-v2"
     elif eff_provider == "siliconflow" and raw_dmodel == "typesafe/jev-1.14":
         normalized["decision_model"] = "Kev-4b"
     for obsolete_field in (
