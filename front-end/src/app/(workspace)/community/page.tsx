@@ -387,8 +387,8 @@ export default function CommunityPage() {
 
   return (
     <div className="relative px-4 pt-5 pb-16">
-      {/* Centered Single-Column IG / Threads / FB Reading Lane (NO right sidebar) */}
-      <div className="mx-auto w-full max-w-[640px] space-y-5">
+      {/* Spacious Centered Single-Column IG / Threads / FB Reading Lane (NO right sidebar) */}
+      <div className="mx-auto w-full max-w-[760px] space-y-6">
         {/* Compact Social Header */}
         <header className="flex items-center justify-between gap-3 pt-1">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -591,7 +591,7 @@ export default function CommunityPage() {
             onLoadMore={() => void handleLoadMoreWire()}
           />
         ) : (
-          <section aria-label="Bảng tin Cộng đồng" className="space-y-5">
+          <section aria-label="Bảng tin Cộng đồng" className="space-y-6">
             {streamResource.loading && combinedStreamItems.length === 0 ? (
               <div className="space-y-5">
                 {[0, 1, 2].map((i) => (

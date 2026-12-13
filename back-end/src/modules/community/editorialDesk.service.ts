@@ -17,6 +17,7 @@ import { getIctDayKey } from './ai/tokenBudget';
 import type { AiPostFormat } from './ai/prompts/analyst.v1';
 import type { DigestKind } from './ai/prompts/digestIntro.v1';
 import { generateVerifiedAiPost } from './aiPostWriter';
+import { extractEditorialCoverImage } from './communityStream.service';
 import { evaluateCadence } from './cadence';
 import { generateVerifiedDigestPost, queryDigestTableFromDb } from './digestGenerator.service';
 import { buildStoryEvidencePacket } from './evidence/evidenceBuilder';
@@ -470,7 +471,7 @@ export async function runEditorialPublishPass(
       votesSplit: evidence.votesSplit,
       lastPublishedFormat: rollingLastFormat,
       counterViewCountToday: rollingCounterCount,
-      forceSessionBrief: cadence.forceSessionBrief && outcomes.length === 0,
+      forceSessionBrief: false,
     });
 
     const gen = await generateVerifiedAiPost(evidence.packet, format, centralQuestion, {
@@ -498,6 +499,23 @@ export async function runEditorialPublishPass(
     const postStatus: 'PUBLISHED' | 'DRAFT' =
       mode === 'live' && !gen.requiresAdminReview ? 'PUBLISHED' : 'DRAFT';
 
+    // Pull verified non-logo editorial cover photo from primary source doc
+    let coverImage: string | null = null;
+    if (row.primaryDocId != null) {
+      const docRow = await prisma.knowledge_documents
+        .findUnique({ where: { id: row.primaryDocId }, select: { article_images: true } })
+        .catch(() => null);
+      if (docRow) coverImage = extractEditorialCoverImage(docRow.article_images);
+    }
+
+    const aiPoll =
+      gen.pollOptions.length >= 2
+        ? {
+            options: gen.pollOptions.map((label, idx) => ({ id: `opt_${idx + 1}`, label })),
+            endsAt: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString(),
+          }
+        : null;
+
     const createdPost = await prisma.post.create({
       data: {
         authorId: bot.id,
@@ -508,6 +526,10 @@ export async function runEditorialPublishPass(
         metadata: {
           storyId: row.id,
           quotedDocId: row.primaryDocId,
+          hookTitle: gen.hookTitle,
+          headline: gen.hookTitle ?? row.headline,
+          coverImage,
+          poll: aiPoll,
           format: gen.format,
           slot: cadence.slot,
           impactLean: gen.impactLean,

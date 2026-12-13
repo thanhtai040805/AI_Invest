@@ -67,6 +67,7 @@ const DEFAULT_BANNED_PHRASES: string[] = [
   'siêu cổ phiếu',
   'đột biến chưa từng có',
   'tương lai tươi sáng',
+  'luận điểm tích cực dựa trên',
 ];
 
 const ADVICE_LANGUAGE_PATTERNS: RegExp[] = [
@@ -168,6 +169,8 @@ function isStructuralNonMetricNumber(text: string, matchStart: number, matchEnd:
 
   // Inside a tag like [F1], [C2], [F12]
   if (/\[[FC]$/.test(before) && /^\]/.test(after)) return true;
+  // Embedded digits inside market/indicator identifiers: MA50, MA 50, MA200, EMA20, VN30, VN100, HNX30, RSI14
+  if (/(?:^|[\s(/\-,.])(?:MA|SMA|EMA|VN|HNX|RSI|S&P|TOP)\s*$/i.test(before)) return true;
   // Calendar dates & quarters: 09/12, 30/09/2026, 2026-09-30 (where regex swallows leading '-'), Q3/2026, 2025-2026
   if (/^[/-]\d{1,4}/.test(after) || /\d{1,4}[/-]$/.test(before)) return true;
   if (/^-\d{1,4}$/.test(raw.trim()) && /\d$/.test(before)) return true;

@@ -166,13 +166,14 @@ export interface FormatDecision {
 }
 
 const FORMAT_CENTRAL_QUESTIONS: Record<AiPostFormat, string> = {
-  RISK_CHECK: 'Tin tích cực vừa công bố có đủ bù đắp cho rủi ro chất lượng lợi nhuận hay đòn bẩy hiện tại không?',
-  BCTC_QUICK_READ: 'Đà tăng trưởng lợi nhuận và doanh thu đến từ động lực cốt lõi nào, và liệu có bền vững ở các quý tới?',
-  COUNTER_VIEW: 'Lập luận mạnh nhất của phe ngược lại trước sự kiện này là gì, và chỉ tiêu nào sẽ phân định đúng sai?',
-  MACRO_LINK: 'Sự kiện vĩ mô này truyền dẫn vào nhóm ngành niêm yết nào nhanh nhất và có điểm nghẽn nào bị bỏ sót?',
-  SECTOR_THEME: 'Trong làn sóng chung của ngành, doanh nghiệp nào thật sự hưởng lợi bền vững thay vì chỉ tăng theo tâm lý?',
-  QUESTION_OF_DAY: 'Điểm mấu chốt khiến nhà đầu tư có thể đánh giá khác nhau về tác động dài hạn của sự kiện này là gì?',
-  SESSION_BRIEF: 'Đâu là diễn biến đáng suy ngẫm nhất của phiên giao dịch hôm nay khi đặt cạnh dữ liệu cơ bản?',
+  RISK_CHECK: 'Câu chuyện bên ngoài đang ồn ào tích cực, nhưng liệu có đủ che lấp vết nứt chất lượng lợi nhuận hay đòn bẩy trên BCTC không?',
+  BCTC_QUICK_READ: 'Động cơ thật đứng sau con số kết quả kinh doanh này là lõi bền vững hay yếu tố nhất thời, và điểm yếu nào ít người để ý?',
+  COUNTER_VIEW: 'Cú twist ngược dòng mạnh nhất trước tâm lý đám đông hiện tại là gì, và chỉ tiêu nào kỳ tới sẽ phân định đúng sai?',
+  MACRO_LINK: 'Câu chuyện vĩ mô/dòng tiền lớn này thực sự chảy về nhóm doanh nghiệp nào và có điểm nghẽn nào đang bị bỏ sót?',
+  SECTOR_THEME: 'Trong hiệu ứng domino cùng ngành, doanh nghiệp nào thực sự nắm lợi thế cơ bản thay vì chỉ chạy theo sóng tâm lý?',
+  PLOT_TWIST_TIMELINE: 'Xâu chuỗi các diễn biến nối tiếp gần đây cạnh BCTC, chuyện gì thực sự đang xảy ra bên trong doanh nghiệp này?',
+  QUESTION_OF_DAY: 'Hai phe nhà đầu tư đang tranh cãi gay gắt nhất điều gì xung quanh câu chuyện này, và đâu là phép thử quyết định?',
+  SESSION_BRIEF: 'Đâu là nghịch lý hoặc dòng tiền bất thường đáng mổ xẻ nhất trong ngày khi đặt cạnh dữ liệu cơ bản?',
 };
 
 /**
@@ -185,6 +186,9 @@ export function decidePostFormat(ctx: FormatDecisionContext): FormatDecision {
 
   const orderedCandidates: AiPostFormat[] = [];
 
+  if (ctx.story.storyType === 'TICKER_TIMELINE') {
+    orderedCandidates.push('PLOT_TWIST_TIMELINE');
+  }
   if (ctx.hasRiskFlag && ctx.story.direction === 'POSITIVE') {
     orderedCandidates.push('RISK_CHECK');
   }

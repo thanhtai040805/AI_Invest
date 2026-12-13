@@ -31,10 +31,11 @@ import type { ReaderTabKey } from "./ArticleReaderDialog"
 import { DraftReviewBar } from "./DraftReviewBar"
 import { PostMediaGrid } from "./PostMediaGrid"
 import { PostPollCard } from "./PostPollCard"
+import { ReactionBadgeSvg } from "./ReactionBadgeSvg"
 import { ReactionPicker } from "./ReactionPicker"
 import { UserAvatar } from "./UserAvatar"
 import { formatDecimalVi, formatSourceLabel } from "./editorialUtils"
-import { POST_REACTION_MAP, formatSocialTimeVi, tokenizeRichText } from "./mediaClientUtils"
+import { formatSocialTimeVi, tokenizeRichText } from "./mediaClientUtils"
 import { formatPointInTimeDelta, parseDigestContent } from "./streamUtils"
 
 const STANCE_META: Record<PostStanceTag, { label: string; dotClass: string; textClass: string }> = {
@@ -67,7 +68,7 @@ function RichProse({
   const segs = tokenizeRichText(text)
   return (
     <p
-      className={`whitespace-pre-wrap text-[14.5px] leading-[1.64] text-ink text-pretty break-words ${
+      className={`whitespace-pre-wrap text-[15px] leading-[1.66] text-ink text-pretty break-words ${
         collapsed ? "line-clamp-6" : ""
       }`}
     >
@@ -131,6 +132,8 @@ export function SocialPostCard({
   const [menuOpen, setMenuOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [aiHiddenOverride, setAiHiddenOverride] = useState<string | null>(null)
+  const [coverFailed, setCoverFailed] = useState(false)
+  const [quoteImgFailed, setQuoteImgFailed] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
 
   const myReaction =
@@ -270,7 +273,7 @@ export function SocialPostCard({
 
   return (
     <article
-      className="rounded-2xl border border-line bg-surface p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors"
+      className="rounded-2xl border border-line bg-surface p-5 sm:p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors"
       aria-label={`Bài viết của ${entry.authorName}`}
     >
       {isAdmin && entry.status !== "PUBLISHED" && (
@@ -438,12 +441,42 @@ export function SocialPostCard({
       </header>
 
       {/* Body Content */}
-      <div className="mt-3.5 space-y-3.5">
+      <div className="mt-4 space-y-4">
         {entry.headline && (
-          <h2 className="font-serif text-[18.5px] font-semibold leading-[1.35] text-ink text-balance">
+          <h2 className="font-serif text-[19.5px] sm:text-[21px] font-semibold leading-[1.32] text-ink text-balance">
             {entry.headline}
           </h2>
         )}
+
+        {/* Editorial Cover Photo on AI Story Posts (when no user-uploaded photo grid exists) */}
+        {entry.kind === "AI_BRIEF" &&
+          images.length === 0 &&
+          entry.coverImage &&
+          !coverFailed && (
+            <button
+              type="button"
+              onClick={() =>
+                entry.quotedArticle && onOpenReader(entry.quotedArticle.docId, "article")
+              }
+              className="group relative block w-full overflow-hidden rounded-xl border border-line bg-soft/40 text-left cursor-pointer"
+              aria-label="Xem bài báo gốc kèm BCTC"
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={entry.coverImage}
+                alt={entry.headline || "Ảnh minh họa sự kiện"}
+                loading="lazy"
+                decoding="async"
+                onError={() => setCoverFailed(true)}
+                className="max-h-[340px] w-full object-cover transition-transform duration-200 group-hover:scale-[1.01]"
+              />
+              {entry.quotedArticle && (
+                <span className="absolute bottom-2.5 right-2.5 rounded-md bg-black/65 px-2 py-0.5 text-[11px] font-medium text-white/95 backdrop-blur-[2px]">
+                  Ảnh: {formatSourceLabel(entry.quotedArticle.source)}
+                </span>
+              )}
+            </button>
+          )}
 
         {isDigest && parsedDigest ? (
           <div className="space-y-3">
@@ -586,30 +619,47 @@ export function SocialPostCard({
           />
         )}
 
-        {/* Quoted News Article Card */}
+        {/* Quoted News Article Card (Facebook/Threads link-preview with side thumbnail) */}
         {entry.quotedArticle && (
           <button
             type="button"
             onClick={() => onOpenReader(entry.quotedArticle!.docId, "article")}
-            className="w-full rounded-xl border border-line bg-soft/35 p-3.5 text-left transition-colors hover:border-line-strong hover:bg-soft/60 cursor-pointer"
+            className="flex w-full items-center justify-between gap-3.5 rounded-xl border border-line bg-soft/35 p-3.5 text-left transition-colors hover:border-line-strong hover:bg-soft/60 cursor-pointer"
           >
-            <div className="flex items-center justify-between gap-2 text-[11.5px] text-muted">
-              <span className="inline-flex items-center gap-1.5 font-medium text-mineral">
-                <BookOpen className="h-3.5 w-3.5" aria-hidden />
-                <span>{formatSourceLabel(entry.quotedArticle.source)}</span>
-                {entry.quotedArticle.symbol &&
-                  entry.quotedArticle.symbol !== "GENERAL" &&
-                  entry.quotedArticle.symbol !== "MACRO" && (
-                    <span className="font-mono">· ${entry.quotedArticle.symbol}</span>
-                  )}
-              </span>
-              <span className="font-mono tnum">
-                {formatSocialTimeVi(entry.quotedArticle.publishedAt)}
-              </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-2 text-[11.5px] text-muted">
+                <span className="inline-flex items-center gap-1.5 font-medium text-mineral">
+                  <BookOpen className="h-3.5 w-3.5" aria-hidden />
+                  <span>{formatSourceLabel(entry.quotedArticle.source)}</span>
+                  {entry.quotedArticle.symbol &&
+                    entry.quotedArticle.symbol !== "GENERAL" &&
+                    entry.quotedArticle.symbol !== "MACRO" && (
+                      <span className="font-mono">· ${entry.quotedArticle.symbol}</span>
+                    )}
+                </span>
+                <span className="font-mono tnum">
+                  {formatSocialTimeVi(entry.quotedArticle.publishedAt)}
+                </span>
+              </div>
+              <p className="mt-1 line-clamp-2 text-[13.5px] font-medium leading-[1.42] text-ink">
+                {entry.quotedArticle.title}
+              </p>
             </div>
-            <p className="mt-1 line-clamp-2 text-[13.5px] font-medium leading-[1.42] text-ink">
-              {entry.quotedArticle.title}
-            </p>
+            {entry.quotedArticle.coverImage &&
+              !quoteImgFailed &&
+              !(entry.kind === "AI_BRIEF" && entry.coverImage && !coverFailed) && (
+                <div className="h-[64px] w-[96px] shrink-0 overflow-hidden rounded-lg border border-line bg-soft/50">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={entry.quotedArticle.coverImage}
+                    alt=""
+                    loading="lazy"
+                    decoding="async"
+                    onError={() => setQuoteImgFailed(true)}
+                    className="h-full w-full object-cover"
+                  />
+                </div>
+              )}
           </button>
         )}
 
@@ -628,14 +678,17 @@ export function SocialPostCard({
         )}
       </div>
 
-      {/* Subtle Stacked Reaction Summary Row (when multiple reaction types exist) */}
+      {/* Crisp Stacked SVG Reaction Summary Row (when multiple reaction types exist) */}
       {reactionSummary.topTypes.length > 1 && (
-        <div className="mt-3 flex items-center gap-1.5 text-[12px] text-muted">
-          <span className="inline-flex items-center -space-x-0.5" aria-hidden>
+        <div className="mt-3.5 flex items-center gap-2 text-[12px] text-muted">
+          <span className="inline-flex items-center -space-x-1" aria-hidden>
             {reactionSummary.topTypes.map((t) => (
-              <span key={t} className="text-[13px]">
-                {POST_REACTION_MAP[t]?.emoji}
-              </span>
+              <ReactionBadgeSvg
+                key={t}
+                type={t}
+                size="xs"
+                className="rounded-full ring-2 ring-surface"
+              />
             ))}
           </span>
           <span className="font-mono tnum">{reactionSummary.total} lượt tương tác</span>

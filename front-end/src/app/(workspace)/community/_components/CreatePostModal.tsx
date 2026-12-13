@@ -36,9 +36,9 @@ import {
   type SymbolSearchItem,
   type WireItemDto,
 } from "@/lib/api"
+import { EmojiPickerPopover } from "./EmojiPickerPopover"
 import { UserAvatar } from "./UserAvatar"
 import {
-  CURATED_EMOJIS,
   MAX_POST_IMAGES,
   compressImageToWebpDataUrl,
   validateClientMediaFile,
@@ -438,7 +438,7 @@ export function CreatePostModal({
       onClick={(e) => {
         if (e.target === dialogRef.current) onClose()
       }}
-      className="fixed inset-0 m-auto w-[min(600px,calc(100vw-24px))] max-h-[90dvh] overflow-visible rounded-2xl border border-line bg-surface p-0 text-ink shadow-2xl backdrop:bg-black/60 backdrop:backdrop-blur-[2px]"
+      className="fixed inset-0 m-auto w-[min(660px,calc(100vw-24px))] max-h-[90dvh] overflow-visible rounded-2xl border border-line bg-surface p-0 text-ink shadow-2xl backdrop:bg-black/60 backdrop:backdrop-blur-[2px]"
     >
       <div
         onDragOver={(e) => {
@@ -849,7 +849,30 @@ export function CreatePostModal({
                 </button>
               )}
 
-              {/* Emoji popover */}
+              {/* Quick $SYMBOL trigger */}
+              <button
+                type="button"
+                onClick={() => {
+                  const el = textareaRef.current
+                  const start = el?.selectionStart ?? content.length
+                  const end = el?.selectionEnd ?? content.length
+                  const prefix = start > 0 && !/\s/.test(content[start - 1]) ? " $" : "$"
+                  const next = `${content.slice(0, start)}${prefix}${content.slice(end)}`
+                  const caret = start + prefix.length
+                  setContent(next)
+                  detectTickerAtCursor(next, caret)
+                  window.requestAnimationFrame(() => {
+                    el?.focus()
+                    el?.setSelectionRange(caret, caret)
+                  })
+                }}
+                title="Gắn nhanh mã cổ phiếu ($MÃ)"
+                className="inline-flex h-8 items-center justify-center rounded-lg px-2 font-mono text-[13px] font-semibold text-mineral hover:bg-soft cursor-pointer"
+              >
+                $
+              </button>
+
+              {/* Categorized Emoji Picker */}
               <div className="relative">
                 <button
                   type="button"
@@ -863,20 +886,7 @@ export function CreatePostModal({
                 >
                   <Smile className="h-4 w-4" aria-hidden />
                 </button>
-                {showEmoji && (
-                  <div className="absolute bottom-full left-0 z-30 mb-2 grid w-[240px] grid-cols-6 gap-1 rounded-xl border border-line bg-surface p-2 shadow-xl">
-                    {CURATED_EMOJIS.map((em) => (
-                      <button
-                        key={em}
-                        type="button"
-                        onClick={() => insertEmoji(em)}
-                        className="flex h-8 w-8 items-center justify-center rounded-lg text-[16px] hover:bg-soft cursor-pointer"
-                      >
-                        {em}
-                      </button>
-                    ))}
-                  </div>
-                )}
+                {showEmoji && <EmojiPickerPopover align="left" onSelect={insertEmoji} />}
               </div>
 
               {/* Optional Stance popover */}

@@ -7,6 +7,7 @@ export type AiPostFormat =
   | 'COUNTER_VIEW'
   | 'MACRO_LINK'
   | 'SECTOR_THEME'
+  | 'PLOT_TWIST_TIMELINE'
   | 'QUESTION_OF_DAY'
   | 'SESSION_BRIEF';
 

@@ -550,11 +550,15 @@ export async function buildStoryEvidencePacket(
         else if (t.includes('SELL') || t.includes('BAN')) netShares -= qty;
       }
       if (Math.abs(netShares) >= 50_000) {
+        const useMillions = Math.abs(netShares) >= 1_000_000;
+        const millionsVal = Number((netShares / 1_000_000).toFixed(2));
         fb.add({
           label: `Giao dịch nội bộ ròng 90 ngày ${primarySym}`,
-          numericValue: netShares,
-          displayValue: `${netShares > 0 ? '+' : ''}${formatVnInteger(netShares)} cp`,
-          unit: 'cp',
+          numericValue: useMillions ? millionsVal : netShares,
+          displayValue: useMillions
+            ? `${millionsVal > 0 ? '+' : ''}${millionsVal.toFixed(2).replace('.', ',')} triệu cp`
+            : `${netShares > 0 ? '+' : ''}${formatVnInteger(netShares)} cp`,
+          unit: useMillions ? 'triệu cp' : 'cp',
           source: 'insider_trades 90 ngày',
         });
       }

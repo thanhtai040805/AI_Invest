@@ -215,6 +215,7 @@ export interface StreamQuotedArticle {
   symbol: string
   title: string
   source: string
+  coverImage?: string | null
   publishedAt: string
 }
 
@@ -243,6 +244,7 @@ export interface StreamPostEntry {
   format: string | null
   digestType: string | null
   headline: string | null
+  coverImage?: string | null
   impactLean: string | null
   criticAvg: number | null
   moderationFlags: string[]
@@ -280,6 +282,7 @@ export interface StreamStoryEntry {
   industry: string | null
   headline: string
   why: string | null
+  coverImage?: string | null
   primaryDocId: number | null
   docIds: number[]
   timelineDocs: Array<{ docId: number; title: string; source: string; publishedAt: string }>
@@ -311,6 +314,7 @@ export interface WireItemDto {
   symbol: string
   title: string
   source: string
+  coverImage?: string | null
   eventCategory: NewsEventCategory
   tier: "WIRE" | "CANDIDATE"
   materiality: string | null

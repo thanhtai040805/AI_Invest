@@ -158,11 +158,35 @@ export interface StreamCommentPreview {
   verdicts?: EvaluatedClaimVerdict[] | null;
 }
 
+const GENERIC_LOGO_URL_PATTERNS: RegExp[] = [
+  /cafefcdn\.com\/web_images\/cafef[-_]?1200x630/i,
+  /cafefcdn\.com\/web_images\/(?:logo|share|default)/i,
+  /cafef[_-]?(?:share|logo|default|og|icon)/i,
+  /vneconomy[_-]?(?:share|logo|default|og)/i,
+  /(?:^|[/_.-])(?:logo|favicon|no[-_]?image|placeholder|default[-_]?(?:thumb|cover|image)|og[-_]?default)(?:[/_.-]|$)/i,
+  /mediacdn\.vn\/.*\/(?:logo|share|default)\./i,
+];
+
+export function extractEditorialCoverImage(raw: unknown): string | null {
+  if (!Array.isArray(raw)) return null;
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const url = item.trim();
+    if (!url || !/^https?:\/\//i.test(url)) continue;
+    if (/\.svg(?:\?|$)/i.test(url)) continue;
+    if (GENERIC_LOGO_URL_PATTERNS.some((re) => re.test(url))) continue;
+    // Upgrade tiny 250x157 CafeF RSS thumbs to crisp 720x450 HD editorial covers (lightweight ~170 KB)
+    return url.replace(/^(https?:\/\/cafefcdn\.com)\/zoom\/\d+_\d+\//i, '$1/zoom/720_450/');
+  }
+  return null;
+}
+
 export interface StreamQuotedArticle {
   docId: number;
   symbol: string;
   title: string;
   source: string;
+  coverImage: string | null;
   publishedAt: string;
 }
 
@@ -191,6 +215,7 @@ export interface StreamPostEntry {
   format: string | null;
   digestType: string | null;
   headline: string | null;
+  coverImage: string | null;
   impactLean: string | null;
   criticAvg: number | null;
   moderationFlags: string[];
@@ -232,6 +257,7 @@ export interface StreamStoryEntry {
   industry: string | null;
   headline: string;
   why: string | null;
+  coverImage: string | null;
   primaryDocId: number | null;
   docIds: number[];
   timelineDocs: Array<{ docId: number; title: string; source: string; publishedAt: string }>;
@@ -255,6 +281,7 @@ export interface WireItemDto {
   symbol: string;
   title: string;
   source: string;
+  coverImage: string | null;
   eventCategory: NewsEventCategory;
   tier: 'WIRE' | 'CANDIDATE';
   materiality: string | null;
@@ -484,8 +511,10 @@ export async function getCommunityStream(params: {
     published_date: Date | null;
     created_at: Date | null;
     event_type: string | null;
+    materiality: string | null;
     ai_summary: string | null;
     article_content: string | null;
+    article_images: string[];
   }> = [];
 
   if (tab !== 'needs_view' && tab !== 'saved' && storiesToUse.length === 0 && posts.length < 4) {
@@ -515,13 +544,15 @@ export async function getCommunityStream(params: {
         published_date: true,
         created_at: true,
         event_type: true,
+        materiality: true,
         ai_summary: true,
         article_content: true,
+        article_images: true,
       },
     });
     syntheticFallbackDocs = candidateDocs
-      .filter((d) => classifyIngest(d.title).tier === 'CANDIDATE')
-      .slice(0, 8);
+      .filter((d) => classifyIngest(d.title).tier === 'CANDIDATE' && d.materiality !== 'LOW')
+      .slice(0, 6);
   }
 
   // Batch-load enrichment: plan codes, quoted articles/posts, counter counts, valuations, votes, likes
@@ -587,7 +618,15 @@ export async function getCommunityStream(params: {
       ? prisma.knowledge_documents
           .findMany({
             where: { id: { in: Array.from(quotedDocIds) } },
-            select: { id: true, symbol: true, title: true, source: true, published_date: true, created_at: true },
+            select: {
+              id: true,
+              symbol: true,
+              title: true,
+              source: true,
+              article_images: true,
+              published_date: true,
+              created_at: true,
+            },
           })
           .catch(() => [])
       : [],
@@ -609,7 +648,14 @@ export async function getCommunityStream(params: {
       ? prisma.knowledge_documents
           .findMany({
             where: { id: { in: Array.from(timelineDocIds) } },
-            select: { id: true, title: true, source: true, published_date: true, created_at: true },
+            select: {
+              id: true,
+              title: true,
+              source: true,
+              article_images: true,
+              published_date: true,
+              created_at: true,
+            },
           })
           .catch(() => [])
       : [],
@@ -810,7 +856,18 @@ export async function getCommunityStream(params: {
       stanceTag: (p.stanceTag as PostStanceTag | null) ?? null,
       format,
       digestType: typeof meta.digestType === 'string' ? meta.digestType : null,
-      headline: typeof meta.headline === 'string' ? meta.headline : null,
+      headline:
+        typeof meta.hookTitle === 'string' && meta.hookTitle.trim()
+          ? meta.hookTitle.trim()
+          : typeof meta.headline === 'string'
+            ? meta.headline
+            : null,
+      coverImage:
+        typeof meta.coverImage === 'string' && meta.coverImage.trim()
+          ? meta.coverImage.trim()
+          : qDoc
+            ? extractEditorialCoverImage(qDoc.article_images)
+            : null,
       impactLean: typeof meta.impactLean === 'string' ? meta.impactLean : null,
       criticAvg: typeof meta.criticAvg === 'number' ? meta.criticAvg : null,
       moderationFlags: Array.isArray(meta.moderationFlags)
@@ -824,6 +881,7 @@ export async function getCommunityStream(params: {
             symbol: qDoc.symbol,
             title: qDoc.title,
             source: qDoc.source || 'cafef',
+            coverImage: extractEditorialCoverImage(qDoc.article_images),
             publishedAt: (qDoc.published_date ?? qDoc.created_at ?? p.createdAt).toISOString(),
           }
         : null,
@@ -864,6 +922,7 @@ export async function getCommunityStream(params: {
       const primarySym = s.symbols[0]?.toUpperCase();
       const docVotes = s.primaryDocId != null ? votesByDoc.get(s.primaryDocId) ?? [] : [];
       const createdIso = (typeof tr.publishedAt === 'string' ? new Date(tr.publishedAt) : s.createdAt).toISOString();
+      const primaryDocRec = s.primaryDocId != null ? timelineDocMap.get(s.primaryDocId) : undefined;
       return {
         kind: 'STORY' as const,
         id: `story:${s.id}`,
@@ -874,6 +933,7 @@ export async function getCommunityStream(params: {
         industry: typeof tr.industry === 'string' ? tr.industry : null,
         headline: s.headline,
         why: typeof tr.why === 'string' ? tr.why : null,
+        coverImage: primaryDocRec ? extractEditorialCoverImage(primaryDocRec.article_images) : null,
         primaryDocId: s.primaryDocId,
         docIds: s.docIds,
         timelineDocs: s.docIds
@@ -920,6 +980,7 @@ export async function getCommunityStream(params: {
         industry: null,
         headline: d.title,
         why: cleanLead || null,
+        coverImage: extractEditorialCoverImage(d.article_images),
         primaryDocId: d.id,
         docIds: [d.id],
         timelineDocs: [],
@@ -1034,6 +1095,7 @@ export async function getLiveNewsWire(params: {
       symbol: true,
       title: true,
       source: true,
+      article_images: true,
       published_date: true,
       created_at: true,
       event_type: true,
@@ -1048,14 +1110,17 @@ export async function getLiveNewsWire(params: {
   for (const r of rawRows) {
     const decision = classifyIngest(r.title);
     if (decision.tier === 'SKIP') continue;
+    const isAdminWire = decision.tier === 'WIRE' || r.community_tier === 'WIRE';
+    const isLowMateriality = r.materiality === 'LOW';
     const effectiveTier: 'WIRE' | 'CANDIDATE' =
-      decision.tier === 'WIRE' || r.community_tier === 'WIRE' ? 'WIRE' : 'CANDIDATE';
+      isAdminWire || isLowMateriality ? 'WIRE' : 'CANDIDATE';
 
     const item: WireItemDto = {
       docId: r.id,
       symbol: (r.symbol || 'GENERAL').toUpperCase(),
       title: r.title,
       source: r.source || 'cafef',
+      coverImage: extractEditorialCoverImage(r.article_images),
       eventCategory: classifyNewsEventCategory(r.title),
       tier: effectiveTier,
       materiality: r.materiality ?? null,
@@ -1067,7 +1132,7 @@ export async function getLiveNewsWire(params: {
       materialItems.push(item);
     } else if (effectiveTier === 'CANDIDATE') {
       materialItems.push(item);
-    } else {
+    } else if (isAdminWire) {
       adminFilings.push(item);
     }
   }

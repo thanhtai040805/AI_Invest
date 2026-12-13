@@ -176,33 +176,6 @@ export const POST_REACTION_MAP: Record<PostReactionType, ReactionMeta> = Object.
   POST_REACTION_LIST.map((r) => [r.type, r]),
 ) as Record<PostReactionType, ReactionMeta>
 
-export const CURATED_EMOJIS: string[] = [
-  "📈",
-  "📉",
-  "💡",
-  "🔍",
-  "📊",
-  "💰",
-  "🏦",
-  "⚖️",
-  "🎯",
-  "🛡️",
-  "⚠️",
-  "🔥",
-  "👏",
-  "👍",
-  "🤝",
-  "🙌",
-  "❤️",
-  "🤔",
-  "👀",
-  "📌",
-  "✅",
-  "⏳",
-  "🚀",
-  "☕",
-]
-
 export interface RichTextSegment {
   kind: "text" | "ticker"
   value: string

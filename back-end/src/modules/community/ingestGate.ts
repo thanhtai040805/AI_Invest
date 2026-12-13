@@ -34,6 +34,11 @@ const NON_INVESTMENT_NOISE_PATTERNS: RegExp[] = [
   /bắt cóc/i,
   /thời tiết/i,
   /bão số/i,
+  // Personal/family/celebrity lifestyle fluff unrelated to listed company fundamentals
+  /\b(con gái|con trai|ái nữ|quý tử)\s+\d{1,2}\s+tuổi\b/i,
+  /\b(con gái|con trai|ái nữ|quý tử)\s+của\s+(chủ tịch|tỷ phú|đại gia)\b/i,
+  /đám cưới|hôn lễ|du lịch nghỉ dưỡng|siêu xe triệu đô|biệt thự triệu đô/i,
+  /đầu quân cho\s+(google|meta|apple|amazon|netflix)/i,
 ];
 
 const DUPLICATE_OFFICIAL_DOC_KEYWORDS: string[] = [
@@ -94,6 +99,7 @@ const WIRE_ADMIN_PATTERNS: Array<{ re: RegExp; reason: string }> = [
   { re: /thay đổi địa chỉ|thay đổi con dấu|bổ nhiệm kế toán trưởng|người phụ trách quản trị/i, reason: 'ROUTINE_ADMIN_CHANGE' },
   { re: /hủy ngày đkcc|thay đổi ngày tổ chức đhđcđ|thông báo mời họp đhđcđ/i, reason: 'AGM_LOGISTICS_NOTICE' },
   { re: /gửi\s+(?:dưới\s+|trên\s+|tiết kiệm\s+)?[\d.,]+\s*(?:triệu|tỷ)\s*(?:đồng)?/i, reason: 'RETAIL_DEPOSIT_CALCULATOR' },
+  { re: /muốn đổi tên|xin đổi tên|thay đổi tên gọi/i, reason: 'ROUTINE_NAME_CHANGE' },
 ];
 
 /** Promotional / PR awards & CSR fluff — never promoted to community AI posts. */

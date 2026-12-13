@@ -11,8 +11,9 @@ import {
   type StreamPostEntry,
   type ThreadedCommentDto,
 } from "@/lib/api"
+import { EmojiPickerPopover } from "./EmojiPickerPopover"
 import { UserAvatar } from "./UserAvatar"
-import { CURATED_EMOJIS, formatSocialTimeVi, tokenizeRichText } from "./mediaClientUtils"
+import { formatSocialTimeVi, tokenizeRichText } from "./mediaClientUtils"
 
 function CommentVerdictStrip({ verdicts }: { verdicts: EvaluatedClaimVerdict[] }) {
   const visible = verdicts.filter((v) => v.systemDisplay)
@@ -269,13 +270,13 @@ export function CommentsSheetModal({
       onClick={(e) => {
         if (e.target === dialogRef.current) onClose()
       }}
-      className="fixed inset-0 m-auto w-[min(640px,calc(100vw-20px))] max-h-[88dvh] overflow-hidden rounded-2xl border border-line bg-surface p-0 text-ink shadow-2xl backdrop:bg-black/60 backdrop:backdrop-blur-[2px]"
+      className="fixed inset-0 m-auto w-[min(820px,calc(100vw-24px))] max-h-[90dvh] overflow-hidden rounded-2xl border border-line bg-surface p-0 text-ink shadow-2xl backdrop:bg-black/60 backdrop:backdrop-blur-[2px]"
     >
-      <div className="flex max-h-[88dvh] flex-col">
+      <div className="flex max-h-[90dvh] flex-col">
         {/* Header */}
-        <header className="flex items-center justify-between border-b border-line px-5 py-3.5">
+        <header className="flex items-center justify-between border-b border-line px-6 py-4">
           <div className="min-w-0">
-            <h2 id={titleId} className="text-[15px] font-semibold text-ink truncate">
+            <h2 id={titleId} className="text-[16px] font-semibold text-ink truncate">
               Thảo luận · Bài viết của {post.authorName}
             </h2>
           </div>
@@ -289,22 +290,35 @@ export function CommentsSheetModal({
           </button>
         </header>
 
-        {/* Scrollable Post Summary + Threaded Comments */}
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 space-y-4">
-          {/* Compact post context card */}
-          <div className="rounded-xl border border-line/80 bg-soft/35 p-3.5 space-y-1.5">
-            <div className="flex items-center gap-2 text-[12.5px]">
-              <UserAvatar name={post.authorName} seed={post.authorId} isAi={post.authorIsAi} size="sm" />
-              <span className="font-semibold text-ink">{post.authorName}</span>
-              <span className="text-muted">·</span>
-              <span className="font-mono text-[11.5px] text-muted">
-                {formatSocialTimeVi(post.createdAt)}
-              </span>
+        {/* Scrollable Full Post + Threaded Comments */}
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5 space-y-5">
+          {/* Spacious post context card */}
+          <div className="rounded-2xl border border-line/80 bg-soft/35 p-4 sm:p-5 space-y-2.5">
+            <div className="flex items-center gap-2.5 text-[13px]">
+              <UserAvatar name={post.authorName} seed={post.authorId} isAi={post.authorIsAi} size="md" />
+              <div>
+                <div className="font-semibold text-ink">{post.authorName}</div>
+                <div className="font-mono text-[11.5px] text-muted">
+                  {formatSocialTimeVi(post.createdAt)}
+                </div>
+              </div>
             </div>
             {post.headline && (
-              <div className="text-[14px] font-semibold text-ink leading-snug">{post.headline}</div>
+              <h3 className="font-serif text-[18px] font-semibold text-ink leading-snug">
+                {post.headline}
+              </h3>
             )}
-            <p className="line-clamp-4 whitespace-pre-wrap text-[13px] leading-relaxed text-ink-2">
+            {post.coverImage && (
+              <div className="overflow-hidden rounded-xl border border-line bg-soft/40">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={post.coverImage}
+                  alt={post.headline || ""}
+                  className="max-h-[260px] w-full object-cover"
+                />
+              </div>
+            )}
+            <p className="whitespace-pre-wrap text-[14.5px] leading-[1.65] text-ink-2">
               {post.content}
             </p>
           </div>
@@ -590,22 +604,14 @@ export function CommentsSheetModal({
                   </button>
 
                   {showEmoji && (
-                    <div className="absolute bottom-full right-0 z-30 mb-2 grid w-[228px] grid-cols-6 gap-1 rounded-xl border border-line bg-surface p-2 shadow-xl">
-                      {CURATED_EMOJIS.map((em) => (
-                        <button
-                          key={em}
-                          type="button"
-                          onClick={() => {
-                            setDraft((d) => `${d}${em}`)
-                            setShowEmoji(false)
-                            inputRef.current?.focus()
-                          }}
-                          className="flex h-8 w-8 items-center justify-center rounded-lg text-[15px] hover:bg-soft cursor-pointer"
-                        >
-                          {em}
-                        </button>
-                      ))}
-                    </div>
+                    <EmojiPickerPopover
+                      align="right"
+                      onSelect={(em) => {
+                        setDraft((d) => `${d}${em}`)
+                        setShowEmoji(false)
+                        inputRef.current?.focus()
+                      }}
+                    />
                   )}
                 </div>
 

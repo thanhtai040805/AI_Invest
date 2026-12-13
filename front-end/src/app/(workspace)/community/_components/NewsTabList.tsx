@@ -1,6 +1,8 @@
 "use client"
 
-import { BookOpen, ChevronDown, FileSearch, Repeat2 } from "lucide-react"
+import { useState } from "react"
+import { ArrowUpRight, BookOpen, ChevronDown, Repeat2 } from "lucide-react"
+import { Link } from "@/lib/router"
 import type { StreamQuotedArticle, WireFilterType, WireItemDto } from "@/lib/api"
 import { EVENT_CATEGORY_META } from "./AiAnalysisSection"
 import type { ReaderTabKey } from "./ArticleReaderDialog"
@@ -9,7 +11,7 @@ import { formatSocialTimeVi } from "./mediaClientUtils"
 
 /**
  * Dedicated centered "Tin thị trường" tab view replacing the removed right sidebar.
- * Keeps live news accessible on demand inside the same calm 640px reading column.
+ * Displays real editorial photos, filters low-materiality noise, and routes deep research to /research-chat.
  */
 export function NewsTabList({
   filter,
@@ -38,10 +40,12 @@ export function NewsTabList({
   onQuoteArticle: (article: StreamQuotedArticle) => void
   onLoadMore: () => void
 }) {
+  const [brokenImages, setBrokenImages] = useState<Set<number>>(() => new Set())
+
   return (
     <section aria-label="Tin thị trường" className="space-y-4">
-      <div className="flex items-center justify-between px-1">
-        <p className="text-[12.5px] text-secondary">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+        <p className="text-[13px] text-secondary">
           Tin tức đã lọc nhiễu hành chính · Bấm để đọc toàn văn cùng BCTC 4 quý
         </p>
         <div className="inline-flex rounded-full border border-line bg-surface p-0.5 text-[12px]">
@@ -69,9 +73,9 @@ export function NewsTabList({
       </div>
 
       {loading && items.length === 0 ? (
-        <div className="space-y-3">
+        <div className="space-y-3.5">
           {[0, 1, 2, 3].map((i) => (
-            <div key={i} className="rounded-2xl border border-line bg-surface p-4 space-y-2">
+            <div key={i} className="rounded-2xl border border-line bg-surface p-5 space-y-2.5">
               <div className="h-3.5 w-32 rounded bg-soft animate-pulse" />
               <div className="h-4 w-5/6 rounded bg-soft animate-pulse" />
             </div>
@@ -82,64 +86,90 @@ export function NewsTabList({
           Chưa có tin thị trường phù hợp với bộ lọc hiện tại.
         </div>
       ) : (
-        <div className="space-y-3">
+        <div className="space-y-3.5">
           {items.map((item) => {
             const isMacro = item.symbol === "GENERAL" || item.symbol === "MACRO"
             const cat = EVENT_CATEGORY_META[item.eventCategory]
+            const showPhoto = Boolean(item.coverImage) && !brokenImages.has(item.docId)
+
             return (
               <article
                 key={item.docId}
-                className="rounded-2xl border border-line bg-surface p-4 transition-colors hover:border-line-strong"
+                className="rounded-2xl border border-line bg-surface p-4 sm:p-5 transition-colors hover:border-line-strong"
               >
-                <div className="flex items-center justify-between gap-2 text-[11.5px] text-muted">
-                  <div className="flex items-center gap-2 min-w-0">
-                    {!isMacro ? (
-                      <button
-                        type="button"
-                        onClick={() => onSelectSymbol(item.symbol)}
-                        className="font-mono font-semibold text-mineral hover:underline cursor-pointer"
-                      >
-                        ${item.symbol}
-                      </button>
-                    ) : (
-                      <span className="font-mono font-semibold text-secondary">VĨ MÔ</span>
-                    )}
-                    <span className="rounded bg-soft px-1.5 py-0.5 text-[10.5px] text-secondary">
-                      {cat?.shortLabel || "Tin tức"}
-                    </span>
-                    <span className="truncate">· {formatSourceLabel(item.source)}</span>
+                <div className="flex items-start gap-4">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2 text-[11.5px] text-muted">
+                      <div className="flex items-center gap-2 min-w-0">
+                        {!isMacro ? (
+                          <button
+                            type="button"
+                            onClick={() => onSelectSymbol(item.symbol)}
+                            className="font-mono font-semibold text-mineral hover:underline cursor-pointer"
+                          >
+                            ${item.symbol}
+                          </button>
+                        ) : (
+                          <span className="font-mono font-semibold text-secondary">VĨ MÔ</span>
+                        )}
+                        <span className="rounded bg-soft px-1.5 py-0.5 text-[10.5px] text-secondary">
+                          {cat?.shortLabel || "Tin tức"}
+                        </span>
+                        <span className="truncate">· {formatSourceLabel(item.source)}</span>
+                      </div>
+                      <time dateTime={item.publishedAt} className="font-mono tnum shrink-0">
+                        {formatSocialTimeVi(item.publishedAt)}
+                      </time>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => onOpenReader(item.docId, "article")}
+                      className="mt-2 block text-left text-[15.5px] font-semibold leading-[1.42] text-ink hover:text-mineral transition-colors cursor-pointer"
+                    >
+                      {item.title}
+                    </button>
                   </div>
-                  <time dateTime={item.publishedAt} className="font-mono tnum shrink-0">
-                    {formatSocialTimeVi(item.publishedAt)}
-                  </time>
+
+                  {showPhoto && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenReader(item.docId, "article")}
+                      className="h-[72px] w-[104px] sm:h-[82px] sm:w-[126px] shrink-0 overflow-hidden rounded-xl border border-line bg-soft/40 cursor-pointer"
+                      aria-label="Mở bài viết gốc"
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={item.coverImage!}
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                        onError={() =>
+                          setBrokenImages((prev) => new Set(prev).add(item.docId))
+                        }
+                        className="h-full w-full object-cover"
+                      />
+                    </button>
+                  )}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => onOpenReader(item.docId, "article")}
-                  className="mt-1.5 block text-left text-[15px] font-semibold leading-[1.4] text-ink hover:text-mineral transition-colors cursor-pointer"
-                >
-                  {item.title}
-                </button>
-
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-line/60 pt-2.5 text-[12px]">
+                <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-line/60 pt-2.5 text-[12.5px]">
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => onOpenReader(item.docId, "article")}
-                      className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium text-secondary hover:bg-soft hover:text-ink cursor-pointer"
+                      className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-medium text-secondary hover:bg-soft hover:text-ink cursor-pointer"
                     >
                       <BookOpen className="h-3.5 w-3.5" aria-hidden />
                       <span>Đọc &amp; BCTC</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => onOpenReader(item.docId, "ai")}
-                      className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium text-mineral hover:bg-mineral/10 cursor-pointer"
+                    <Link
+                      to={!isMacro ? `/research-chat?symbol=${encodeURIComponent(item.symbol)}` : "/research-chat"}
+                      className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium text-mineral hover:bg-mineral/10"
                     >
-                      <FileSearch className="h-3.5 w-3.5" aria-hidden />
-                      <span>Phân tích AI</span>
-                    </button>
+                      <span>Hỏi AI Doanh Nghiệp</span>
+                      <ArrowUpRight className="h-3.5 w-3.5" aria-hidden />
+                    </Link>
                   </div>
                   <button
                     type="button"
@@ -149,6 +179,7 @@ export function NewsTabList({
                         symbol: item.symbol,
                         title: item.title,
                         source: item.source,
+                        coverImage: item.coverImage ?? null,
                         publishedAt: item.publishedAt,
                       })
                     }

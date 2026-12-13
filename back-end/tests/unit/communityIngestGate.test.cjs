@@ -64,6 +64,8 @@ test('L1: ingestGate promotes CEO/Chairman changes, M&A, and dividend filings wh
   assert.equal(classifyIngest('VDS: Thông báo giấy xác nhận thay đổi nội dung ĐKDN').tier, 'WIRE');
   assert.equal(classifyIngest('VC7: Thay đổi nhân sự').tier, 'WIRE');
   assert.equal(classifyIngest('Ngày 9/12, gửi dưới 100 triệu đồng kỳ hạn 36 tháng tại MB, VPBank nhận được bao nhiêu tiền lãi?').tier, 'WIRE');
+  assert.equal(classifyIngest('Chứng khoán Stanley Brothers muốn đổi tên').tier, 'WIRE');
+  assert.equal(classifyIngest('Con gái 22 tuổi của Chủ tịch Samsung chính thức đầu quân cho Google, vị trí Chuyên gia Khoa học dữ liệu').tier, 'SKIP');
 
   assert.equal(classifyIngest('Kết quả Ngoại hạng Anh hôm nay').tier, 'SKIP');
   assert.equal(classifyIngest('').tier, 'SKIP');

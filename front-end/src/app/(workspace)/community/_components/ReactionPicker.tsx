@@ -3,13 +3,12 @@
 import { useEffect, useRef, useState } from "react"
 import { ChevronDown, Heart } from "lucide-react"
 import type { PostReactionSummary, PostReactionType } from "@/lib/api"
+import { ReactionBadgeSvg } from "./ReactionBadgeSvg"
 import { POST_REACTION_LIST, POST_REACTION_MAP } from "./mediaClientUtils"
 
 /**
- * Facebook-inspired multi-reaction control:
- * - Single click toggles ❤️ Thích (or removes current active reaction)
- * - Hover (desktop) OR clicking the subtle chevron trigger (touch/keyboard accessible per Modern Web Guidance)
- *   reveals the floating 5-reaction tray.
+ * Facebook-inspired multi-reaction control using bespoke multi-tone vector SVG emblems
+ * (zero jagged OS emoji fonts) with floating hover labels and keyboard/touch accessibility.
  */
 export function ReactionPicker({
   myReaction,
@@ -83,19 +82,17 @@ export function ReactionPicker({
           type="button"
           disabled={disabled}
           onClick={() => handleSelect(primaryActionType)}
-          className={`inline-flex items-center gap-1.5 rounded-l-full px-2.5 py-1.5 text-[12.5px] font-medium transition-colors active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-mineral cursor-pointer disabled:opacity-50 ${
+          className={`inline-flex items-center gap-1.5 rounded-l-full px-3 py-1.5 text-[13px] font-medium transition-colors active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-mineral cursor-pointer disabled:opacity-50 ${
             activeMeta
               ? `${activeMeta.activeClass} bg-soft/80`
               : "text-secondary hover:bg-soft/70 hover:text-ink"
           }`}
           aria-pressed={Boolean(myReaction)}
         >
-          {activeMeta ? (
-            <span className="text-[14px] leading-none" aria-hidden>
-              {activeMeta.emoji}
-            </span>
+          {myReaction ? (
+            <ReactionBadgeSvg type={myReaction} size="sm" />
           ) : (
-            <Heart className="h-[15px] w-[15px]" aria-hidden />
+            <Heart className="h-[16px] w-[16px]" aria-hidden />
           )}
           <span>{activeMeta ? activeMeta.label : "Thích"}</span>
           {summary.total > 0 && (
@@ -122,7 +119,7 @@ export function ReactionPicker({
           aria-label="Chọn phản ứng"
           onMouseEnter={openTray}
           onMouseLeave={scheduleClose}
-          className="absolute bottom-full left-0 z-30 mb-1.5 flex items-center gap-1 rounded-full border border-line bg-surface px-2 py-1 shadow-lg"
+          className="absolute bottom-full left-0 z-30 mb-2 flex items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 py-1.5 shadow-xl"
         >
           {POST_REACTION_LIST.map((rx) => {
             const isSelected = myReaction === rx.type
@@ -132,14 +129,17 @@ export function ReactionPicker({
                 key={rx.type}
                 type="button"
                 role="menuitem"
-                title={count > 0 ? `${rx.label} (${count})` : rx.label}
                 aria-label={rx.label}
                 onClick={() => handleSelect(rx.type)}
-                className={`group relative flex h-8 w-8 items-center justify-center rounded-full text-[16px] transition-transform duration-150 hover:scale-125 focus-visible:scale-125 focus-visible:outline-2 focus-visible:outline-mineral cursor-pointer ${
-                  isSelected ? "bg-soft ring-1 ring-mineral/40" : "hover:bg-soft/70"
+                className={`group/rx relative flex h-9 w-9 items-center justify-center rounded-full transition-transform duration-150 hover:scale-125 hover:-translate-y-1 focus-visible:scale-125 focus-visible:outline-2 focus-visible:outline-mineral cursor-pointer ${
+                  isSelected ? "ring-2 ring-mineral/50 ring-offset-2 ring-offset-surface" : ""
                 }`}
               >
-                <span aria-hidden>{rx.emoji}</span>
+                <span className="pointer-events-none absolute -top-7 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-ink px-2 py-0.5 text-[10.5px] font-medium text-surface opacity-0 shadow-sm transition-opacity duration-150 group-hover/rx:opacity-100 group-focus-visible/rx:opacity-100">
+                  {rx.label}
+                  {count > 0 ? ` · ${count}` : ""}
+                </span>
+                <ReactionBadgeSvg type={rx.type} size="lg" />
               </button>
             )
           })}
