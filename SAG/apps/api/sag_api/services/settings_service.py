@@ -40,6 +40,7 @@ _FIELDS = frozenset(
         "llm_max_retries",
         "decision_provider",
         "decision_model",
+        "decision_api_key",
         "siliconflow_api_key",
         "embedding_model",
         "embedding_base_url",
@@ -62,6 +63,7 @@ _FIELDS = frozenset(
 _SECRET_FIELDS = frozenset(
     {
         "llm_api_key",
+        "decision_api_key",
         "siliconflow_api_key",
         "embedding_api_key",
         "mineru_official_api_token",
@@ -83,6 +85,7 @@ _LOCKABLE_LLM_FIELDS = frozenset(
         "llm_max_retries",
         "decision_provider",
         "decision_model",
+        "decision_api_key",
         "siliconflow_api_key",
     }
 )
@@ -171,8 +174,16 @@ def _normalize_overrides(overrides: dict) -> dict:
         else None
     )
     if legacy_provider:
-        normalized["decision_provider"] = "siliconflow"
-    if legacy_provider or normalized.get("decision_model") == "typesafe/jev-1.14":
+        normalized["decision_provider"] = "deepinfra"
+    eff_provider = (
+        str(normalized.get("decision_provider") or "deepinfra").strip().lower()
+    )
+    raw_dmodel = str(normalized.get("decision_model") or "").strip().lower()
+    if eff_provider == "deepinfra" and (
+        legacy_provider or raw_dmodel in {"typesafe/jev-1.14", "kev-4b", "siliconflow/kev-4b"}
+    ):
+        normalized["decision_model"] = "nace-ai/drex-max"
+    elif eff_provider == "siliconflow" and raw_dmodel == "typesafe/jev-1.14":
         normalized["decision_model"] = "Kev-4b"
     for obsolete_field in (
         "openrouter_api_key",
@@ -328,6 +339,7 @@ def effective_model_config() -> dict:
         "llm_api_key_set": bool(_settings.llm_api_key),
         "decision_provider": _settings.decision_provider,
         "decision_model": _settings.decision_model,
+        "decision_api_key_set": bool(_settings.effective_decision_api_key),
         "siliconflow_api_key_set": bool(_settings.siliconflow_api_key),
         "embedding_model": _settings.embedding_model,
         "embedding_base_url": _settings.embedding_base_url,

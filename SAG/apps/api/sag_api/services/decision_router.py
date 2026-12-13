@@ -1,4 +1,4 @@
-"""Decision routing through SiliconFlow's System One API."""
+"""Decision routing through System One API (DeepInfra default, optional SiliconFlow legacy)."""
 
 from __future__ import annotations
 
@@ -887,7 +887,8 @@ async def aroute_research_query(
             "reason_codes": ["EMPTY_QUERY"],
         }
 
-    if settings.decision_provider == "disabled":
+    provider = settings.decision_provider
+    if provider == "disabled":
         return _research_fail_open_route(
             cleaned,
             chat_mode=chat_mode,
@@ -895,11 +896,12 @@ async def aroute_research_query(
             session_state=session_state,
         )
 
-    if not settings.siliconflow_api_key:
+    api_key = settings.effective_decision_api_key
+    if not api_key:
         return _research_fail_open_route(
             cleaned,
             chat_mode=chat_mode,
-            reason="siliconflow_api_key_missing",
+            reason=f"{provider}_api_key_missing",
             session_state=session_state,
         )
 
@@ -940,7 +942,7 @@ async def aroute_research_query(
         last_turn_summary=last_turn_summary,
         has_user_memories=has_user_memories,
     )
-    use_cache = http_client is None and settings.siliconflow_api_key != "sf-test-key"
+    use_cache = http_client is None and api_key not in {"sf-test-key", "di-test-key"}
     if use_cache:
         cached = _get_cached_research_route(cache_key)
         if cached is not None:
@@ -961,9 +963,9 @@ async def aroute_research_query(
                 session_state=session_state,
             )
 
-    url = f"{settings.siliconflow_base_url.rstrip('/')}/systemone"
+    url = f"{settings.effective_decision_base_url.rstrip('/')}/systemone"
     headers = {
-        "Authorization": f"Bearer {settings.siliconflow_api_key}",
+        "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
     body = {
@@ -991,7 +993,7 @@ async def aroute_research_query(
             return _research_fail_open_route(
                 cleaned,
                 chat_mode=chat_mode,
-                reason="siliconflow_invalid_response",
+                reason=f"{provider}_invalid_response",
                 latency_ms=round((time.perf_counter() - start_time) * 1000, 2),
                 session_state=session_state,
             )
@@ -1009,20 +1011,20 @@ async def aroute_research_query(
             session_state=session_state,
         )
     except httpx.HTTPStatusError as exc:
-        log.warning("SiliconFlow research decision gate failed (HTTP %d)", exc.response.status_code)
+        log.warning("Decision gate (%s) failed (HTTP %d)", provider, exc.response.status_code)
         return _research_fail_open_route(
             cleaned,
             chat_mode=chat_mode,
-            reason=f"siliconflow_http_{exc.response.status_code}",
+            reason=f"{provider}_http_{exc.response.status_code}",
             latency_ms=round((time.perf_counter() - start_time) * 1000, 2),
             session_state=session_state,
         )
     except Exception as exc:  # noqa: BLE001
-        log.warning("SiliconFlow research decision gate failed (%s)", type(exc).__name__)
+        log.warning("Decision gate (%s) failed (%s)", provider, type(exc).__name__)
         return _research_fail_open_route(
             cleaned,
             chat_mode=chat_mode,
-            reason="siliconflow_request_failed",
+            reason=f"{provider}_request_failed",
             latency_ms=round((time.perf_counter() - start_time) * 1000, 2),
             session_state=session_state,
         )
@@ -1088,21 +1090,23 @@ def route_query(query: str, context: dict[str, Any] | None = None) -> dict[str, 
             "reason_codes": ["EMPTY_QUERY"],
         }
 
-    if settings.decision_provider == "disabled":
+    provider = settings.decision_provider
+    if provider == "disabled":
         return _fallback_route(query, "decision_router_disabled")
 
     state: dict[str, Any] = {"query": cleaned}
     if context:
         state.update({key: value for key, value in context.items() if key != "query"})
 
-    if not settings.siliconflow_api_key:
-        return _fallback_route(query, "siliconflow_api_key_missing")
+    api_key = settings.effective_decision_api_key
+    if not api_key:
+        return _fallback_route(query, f"{provider}_api_key_missing")
 
     start_time = time.perf_counter()
     use_in_memory_cache = (
         httpx.post is _ORIG_HTTPX_POST
         and not context
-        and settings.siliconflow_api_key != "sf-test-key"
+        and api_key not in {"sf-test-key", "di-test-key"}
     )
     if use_in_memory_cache:
         cached = _get_cached_decision_answers(settings.decision_model, cleaned)
@@ -1115,13 +1119,13 @@ def route_query(query: str, context: dict[str, Any] | None = None) -> dict[str, 
             except Exception:  # noqa: BLE001
                 pass
             latency_ms = round((time.perf_counter() - start_time) * 1000, 2)
-            return _route_from_answers(query, cached_answers, cached_model, latency_ms, "siliconflow")
+            return _route_from_answers(query, cached_answers, cached_model, latency_ms, provider)
 
     try:
         response = httpx.post(
-            f"{settings.siliconflow_base_url.rstrip('/')}/systemone",
+            f"{settings.effective_decision_base_url.rstrip('/')}/systemone",
             headers={
-                "Authorization": f"Bearer {settings.siliconflow_api_key}",
+                "Authorization": f"Bearer {api_key}",
                 "Content-Type": "application/json",
             },
             json={"model": settings.decision_model, "state": state, "questions": _DECISION_QUESTIONS},
@@ -1131,18 +1135,18 @@ def route_query(query: str, context: dict[str, Any] | None = None) -> dict[str, 
         payload = response.json()
         answers = payload.get("answers") if isinstance(payload, dict) else None
         if not isinstance(answers, dict):
-            return _fallback_route(query, "siliconflow_invalid_response")
+            return _fallback_route(query, f"{provider}_invalid_response")
         latency_ms = round((time.perf_counter() - start_time) * 1000, 2)
         model = str(payload.get("model") or settings.decision_model)
         _record_decision_token_usage(model, payload.get("usage"), cleaned)
         if use_in_memory_cache:
             _put_cached_decision_answers(settings.decision_model, cleaned, answers, model)
-        return _route_from_answers(query, answers, model, latency_ms, "siliconflow")
+        return _route_from_answers(query, answers, model, latency_ms, provider)
     except httpx.HTTPStatusError as exc:
         # Status codes help diagnose provider configuration without exposing
         # the response body or request credentials in application logs.
-        log.warning("SiliconFlow Decision request failed (HTTP %d)", exc.response.status_code)
-        return _fallback_route(query, "siliconflow_request_failed")
+        log.warning("Decision request (%s) failed (HTTP %d)", provider, exc.response.status_code)
+        return _fallback_route(query, f"{provider}_request_failed")
     except Exception as exc:  # noqa: BLE001 - provider failure must not block retrieval
-        log.warning("SiliconFlow Decision request failed (%s)", type(exc).__name__)
-        return _fallback_route(query, "siliconflow_request_failed")
+        log.warning("Decision request (%s) failed (%s)", provider, type(exc).__name__)
+        return _fallback_route(query, f"{provider}_request_failed")

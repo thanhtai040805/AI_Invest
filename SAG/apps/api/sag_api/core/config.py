@@ -351,8 +351,10 @@ class Settings(BaseSettings):
     history_keep_recent: int = 8  # 历史压缩时原文保留的最近消息数
     # 只装载最近有界窗口；更旧对话应进入滚动摘要，不做全表回放。
     history_load_limit: int = Field(default=200, ge=1, le=1000)
-    decision_provider: Literal["siliconflow", "disabled"] = "disabled"
-    decision_model: str = Field(default="Kev-4b", min_length=1, max_length=200)
+    decision_provider: Literal["deepinfra", "siliconflow", "disabled"] = "deepinfra"
+    decision_model: str = Field(default="nace-ai/drex-max", min_length=1, max_length=200)
+    decision_base_url: str | None = None
+    decision_api_key: str | None = None
     decision_timeout_seconds: float = Field(default=4.5, ge=0.5, le=15.0)
     siliconflow_base_url: str = "https://api.siliconflow.com/v1"
     siliconflow_api_key: str | None = None
@@ -399,18 +401,23 @@ class Settings(BaseSettings):
         data = dict(value)
         provider = data.get("decision_provider")
         normalized_provider = provider.strip().lower() if isinstance(provider, str) else provider
-        has_sf_key = any(
-            isinstance(k, str)
-            and k.lower() in ("siliconflow_api_key", "sag_siliconflow_api_key")
-            and isinstance(v, str)
-            and bool(v.strip())
-            for k, v in data.items()
+        if normalized_provider in ("laya", "openrouter", None, ""):
+            data["decision_provider"] = "deepinfra"
+            effective_provider = "deepinfra"
+        else:
+            effective_provider = normalized_provider
+
+        raw_decision_model = data.get("decision_model")
+        norm_decision_model = (
+            raw_decision_model.strip().lower() if isinstance(raw_decision_model, str) else ""
         )
-        if normalized_provider in ("laya", "openrouter"):
-            data["decision_provider"] = "siliconflow"
-        elif normalized_provider is None or normalized_provider == "":
-            data["decision_provider"] = "siliconflow" if has_sf_key else "disabled"
-        if normalized_provider in ("laya", "openrouter") or data.get("decision_model") == "typesafe/jev-1.14":
+        if effective_provider == "deepinfra":
+            if (
+                normalized_provider in ("laya", "openrouter")
+                or norm_decision_model in ("typesafe/jev-1.14", "kev-4b", "siliconflow/kev-4b")
+            ):
+                data["decision_model"] = "nace-ai/drex-max"
+        elif effective_provider == "siliconflow" and norm_decision_model == "typesafe/jev-1.14":
             data["decision_model"] = "Kev-4b"
 
         # Support arbitrary indexed MinerU tokens (`mineru_official_api_token_4`, `_5`, ...) beyond `_0.._3`
@@ -479,6 +486,8 @@ class Settings(BaseSettings):
         "mineru_official_api_token_3",
         "sag_qdrant_api_key",
         "core_database_url",
+        "decision_base_url",
+        "decision_api_key",
         "siliconflow_api_key",
         "rerank_base_url",
         "rerank_api_key",
@@ -731,6 +740,31 @@ class Settings(BaseSettings):
         )
         has_token = bool(self.r2_account_id and self.r2_token)
         return has_s3 or has_token
+
+    @property
+    def effective_decision_api_key(self) -> str | None:
+        if self.decision_api_key:
+            return self.decision_api_key
+        if self.decision_provider == "deepinfra":
+            return self.llm_api_key or self.embedding_api_key
+        if self.decision_provider == "siliconflow":
+            return self.siliconflow_api_key
+        return None
+
+    @property
+    def effective_decision_base_url(self) -> str:
+        if self.decision_base_url:
+            clean = self.decision_base_url.strip().rstrip("/")
+            if clean.endswith("/systemone"):
+                clean = clean[: -len("/systemone")].rstrip("/")
+            elif clean.endswith("/openai"):
+                clean = clean[: -len("/openai")].rstrip("/")
+            return clean
+        if self.decision_provider == "deepinfra":
+            return "https://api.deepinfra.com/v1"
+        if self.decision_provider == "siliconflow":
+            return self.siliconflow_base_url.rstrip("/")
+        return ""
 
     @property
     def effective_rerank_api_key(self) -> str | None:

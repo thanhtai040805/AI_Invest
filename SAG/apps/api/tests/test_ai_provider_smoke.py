@@ -1,4 +1,4 @@
-"""Opt-in live smoke test for SiliconFlow Decision and the configured LLM provider.
+"""Opt-in live smoke test for DeepInfra SystemOne Decision and the configured LLM provider.
 
 Run with SAG_RUN_AI_SMOKE=1 to make one small request to each configured service.
 """
@@ -24,7 +24,7 @@ def test_ai_services_and_configured_provider_smoke() -> None:
     from sag_api.services.decision_router import route_query
 
     config = Settings()
-    assert config.siliconflow_api_key, "SAG_SILICONFLOW_API_KEY is not configured"
+    assert config.effective_decision_api_key, "DeepInfra / Decision API key is not configured"
     assert config.llm_configured, "SAG_LLM_API_KEY is not configured"
 
     provider = get_model_provider(config.llm_provider)
@@ -33,7 +33,7 @@ def test_ai_services_and_configured_provider_smoke() -> None:
     failures = []
     decision = route_query("Xin chào, hãy phân loại câu hỏi này.")
     if decision["fallback_used"]:
-        failures.append("SiliconFlow Decision request fell back")
+        failures.append(f"Decision request ({config.decision_provider}) fell back")
 
     # Keep the live generation probe small and avoid retries in a smoke test.
     config.llm_max_tokens = min(config.llm_max_tokens, 32)
