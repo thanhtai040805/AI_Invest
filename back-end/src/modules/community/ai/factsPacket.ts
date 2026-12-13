@@ -92,7 +92,7 @@ export function formatFactsPacketForPrompt(packet: FactsPacket): string {
     const rawLeads = packet.articleLeads
       .map((a, idx) => `[Bài ${idx + 1} · ${a.source}] ${a.title}\n${a.lead}`)
       .join('\n\n');
-    lines.push('', fenceUntrusted('ARTICLE_LEAD', rawLeads, 2200));
+    lines.push('', fenceUntrusted('ARTICLE_LEAD', rawLeads, 5500));
   }
 
   return lines.join('\n');

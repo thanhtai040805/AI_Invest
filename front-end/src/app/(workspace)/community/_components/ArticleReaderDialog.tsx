@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState } from "react"
 import {
+  ArrowUpRight,
   BookmarkCheck,
   BookmarkPlus,
   ExternalLink,
@@ -13,17 +14,15 @@ import { Link } from "@/lib/router"
 import { PercentChange, fmt } from "@/components/ui"
 import {
   communityApi,
-  extractApiErrorCode,
   extractApiErrorMessage,
-  type AnalyzeNewsApiResponse,
   type NewsDetailResponse,
   type NewsReactionVoteType,
   type StreamQuotedArticle,
 } from "@/lib/api"
-import { AiAnalysisSection, EVENT_CATEGORY_META } from "./AiAnalysisSection"
 import { InlineCommentsDrawer } from "./InlineCommentsDrawer"
 import { shouldRevealVoteDistribution } from "./streamUtils"
 import {
+  EVENT_CATEGORY_META,
   formatDecimalVi,
   formatEditorialTimeVi,
   formatSourceLabel,
@@ -31,7 +30,7 @@ import {
   prepareArticleParagraphs,
 } from "./editorialUtils"
 
-export type ReaderTabKey = "article" | "ai" | "discussion"
+export type ReaderTabKey = "article" | "discussion"
 
 const READER_VOTE_OPTIONS: Array<{
   key: NewsReactionVoteType
@@ -75,25 +74,21 @@ function formatRatioPct(val: number | null): string {
 export function ArticleReaderDialog({
   docId,
   initialTab = "article",
-  initialAiOverride,
   isAuthenticated,
   watchedSymbols,
   onClose,
   onToggleWatchlist,
   onQuoteToComposer,
-  onAiReady,
   onReactionUpdated,
   onNotify,
 }: {
   docId: number | null
   initialTab?: ReaderTabKey
-  initialAiOverride?: AnalyzeNewsApiResponse | null
   isAuthenticated: boolean
   watchedSymbols: Set<string>
   onClose: () => void
   onToggleWatchlist: (symbol: string) => void
   onQuoteToComposer: (article: StreamQuotedArticle) => void
-  onAiReady: (docId: number, res: AnalyzeNewsApiResponse) => void
   onReactionUpdated?: (
     docId: number,
     myVote: NewsReactionVoteType,
@@ -107,10 +102,6 @@ export function ArticleReaderDialog({
   const [detail, setDetail] = useState<NewsDetailResponse | null>(null)
   const [errorState, setErrorState] = useState<{ docId: number; message: string } | null>(null)
   const [imgFailedDocId, setImgFailedDocId] = useState<number | null>(null)
-  const [analyzing, setAnalyzing] = useState(false)
-  const [aiError, setAiError] = useState("")
-  const [aiErrorCode, setAiErrorCode] = useState<string | null>(null)
-  const [localAi, setLocalAi] = useState<AnalyzeNewsApiResponse | null>(null)
   const [voting, setVoting] = useState(false)
   const [liveCommentCount, setLiveCommentCount] = useState<{ docId: number; count: number } | null>(null)
 
@@ -130,41 +121,6 @@ export function ArticleReaderDialog({
   const activeError = docId !== null && errorState?.docId === docId ? errorState.message : ""
   const loading = docId !== null && activeDetail === null && !activeError
   const imgFailed = docId !== null && imgFailedDocId === docId
-
-  const aiState: AnalyzeNewsApiResponse | null = (() => {
-    if (docId === null) return null
-    if (initialAiOverride && initialAiOverride.docId === docId && !initialAiOverride.degraded) {
-      return initialAiOverride
-    }
-    if (localAi && localAi.docId === docId) return localAi
-    if (activeDetail?.aiAnalysis) {
-      return {
-        docId: activeDetail.docId,
-        symbol: activeDetail.symbol,
-        cached: activeDetail.aiAnalysis.cached,
-        degraded: activeDetail.aiAnalysis.degraded,
-        degradedReason: activeDetail.aiAnalysis.degradedReason,
-        providerSlot: activeDetail.aiAnalysis.providerSlot,
-        model: activeDetail.aiAnalysis.model,
-        analysis: activeDetail.aiAnalysis.payload,
-        valuation: activeDetail.valuation ?? {
-          symbol: activeDetail.symbol,
-          price: null,
-          changePct: null,
-          pe: null,
-          pb: null,
-          roe: null,
-          debtEquity: null,
-          grossMargin: null,
-          yoyRevenueGrowth: null,
-          yoyEarningsGrowth: null,
-          ratioDate: null,
-        },
-        createdAt: activeDetail.aiAnalysis.createdAt,
-      }
-    }
-    return null
-  })()
 
   const cleanedParagraphs = useMemo(
     () => (activeDetail ? prepareArticleParagraphs(activeDetail.paragraphs, activeDetail.title) : []),
@@ -239,8 +195,6 @@ export function ArticleReaderDialog({
       .then((res) => {
         if (cancelled) return
         setErrorState(null)
-        setAiError("")
-        setAiErrorCode(null)
         setDetail(res)
       })
       .catch((err) => {
@@ -255,28 +209,6 @@ export function ArticleReaderDialog({
       cancelled = true
     }
   }, [docId])
-
-  const triggerAi = async () => {
-    if (!activeDetail) return
-    if (aiState && !aiState.degraded) return
-    if (!isAuthenticated) {
-      onNotify("Vui lòng đăng nhập để chạy phân tích chuyên sâu theo BCTC.")
-      return
-    }
-    setAnalyzing(true)
-    setAiError("")
-    setAiErrorCode(null)
-    try {
-      const res = await communityApi.analyzeNews(activeDetail.docId)
-      setLocalAi(res)
-      onAiReady(activeDetail.docId, res)
-    } catch (err) {
-      setAiErrorCode(extractApiErrorCode(err))
-      setAiError(extractApiErrorMessage(err, "Không thể chạy phân tích AI lúc này."))
-    } finally {
-      setAnalyzing(false)
-    }
-  }
 
   const handleVote = async (vote: NewsReactionVoteType) => {
     if (!activeDetail) return
@@ -380,6 +312,17 @@ export function ArticleReaderDialog({
               </button>
             )}
             {activeDetail && (
+              <Link
+                to={!isMacro ? `/research-chat?symbol=${encodeURIComponent(activeDetail.symbol)}` : "/research-chat"}
+                onClick={() => dialogRef.current?.close()}
+                title="Chuyển sang AI Doanh Nghiệp để đào sâu BCTC"
+                className="inline-flex items-center gap-1 h-8 rounded-[7px] border border-mineral/40 bg-mineral/10 px-2.5 text-[12px] font-medium text-mineral hover:bg-mineral/15 transition-colors"
+              >
+                <span className="hidden sm:inline">Hỏi AI Doanh Nghiệp</span>
+                <ArrowUpRight className="w-3.5 h-3.5" aria-hidden />
+              </Link>
+            )}
+            {activeDetail && (
               <button
                 type="button"
                 onClick={() => {
@@ -388,6 +331,7 @@ export function ArticleReaderDialog({
                     symbol: activeDetail.symbol,
                     title: activeDetail.title,
                     source: activeDetail.source,
+                    coverImage: activeDetail.coverImage ?? null,
                     publishedAt: activeDetail.publishedAt,
                   })
                   dialogRef.current?.close()
@@ -478,7 +422,7 @@ export function ArticleReaderDialog({
               </div>
             )}
 
-            {/* Underlined 3-Layer Tabs (Article & Financials | AI Memo | Community Discussion) */}
+            {/* Underlined 2-Layer Tabs (Article & Financials | Community Discussion) */}
             <div
               role="tablist"
               aria-label="Chế độ xem bài viết"
@@ -496,27 +440,6 @@ export function ArticleReaderDialog({
                 }`}
               >
                 Bài viết &amp; BCTC
-              </button>
-
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === "ai"}
-                onClick={() => setActiveTab("ai")}
-                className={`relative pb-2.5 inline-flex items-center gap-1.5 text-[13px] whitespace-nowrap transition-colors cursor-pointer ${
-                  activeTab === "ai"
-                    ? "text-ink font-semibold after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-mineral"
-                    : "text-secondary hover:text-ink"
-                }`}
-              >
-                <span>Phân tích AI</span>
-                {aiState && !aiState.degraded && (
-                  <span
-                    className="w-1.5 h-1.5 rounded-full bg-teal"
-                    title="Đã có ghi chú phân tích AI"
-                    aria-hidden
-                  />
-                )}
               </button>
 
               <button
@@ -718,13 +641,14 @@ export function ArticleReaderDialog({
                       Muốn đối chiếu góc nhìn sâu hơn cho sự kiện này?
                     </span>
                     <div className="flex items-center gap-4">
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab("ai")}
-                        className="font-semibold text-mineral hover:underline cursor-pointer"
+                      <Link
+                        to={!isMacro ? `/research-chat?symbol=${encodeURIComponent(activeDetail.symbol)}` : "/research-chat"}
+                        onClick={() => dialogRef.current?.close()}
+                        className="inline-flex items-center gap-1 font-semibold text-mineral hover:underline"
                       >
-                        {aiState && !aiState.degraded ? "Đọc phân tích AI →" : "Mở phân tích AI →"}
-                      </button>
+                        <span>Hỏi AI Doanh Nghiệp</span>
+                        <ArrowUpRight className="w-3.5 h-3.5" aria-hidden />
+                      </Link>
                       <button
                         type="button"
                         onClick={() => setActiveTab("discussion")}
@@ -737,19 +661,7 @@ export function ArticleReaderDialog({
                 </div>
               )}
 
-              {/* TAB 2: AI Fundamental Research Memo */}
-              {activeTab === "ai" && (
-                <AiAnalysisSection
-                  symbol={activeDetail.symbol}
-                  aiState={aiState}
-                  analyzing={analyzing}
-                  aiError={aiError}
-                  aiErrorCode={aiErrorCode}
-                  onTrigger={() => void triggerAi()}
-                />
-              )}
-
-              {/* TAB 3: Community Consensus & Comments */}
+              {/* TAB 2: Community Consensus & Comments */}
               {activeTab === "discussion" && (
                 <div className="space-y-6 max-w-[66ch]">
                   <section className="space-y-3">

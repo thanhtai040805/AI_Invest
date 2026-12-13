@@ -239,6 +239,18 @@ export function formatEditorialTimeVi(iso?: string | null, nowMs = Date.now()): 
   }
 }
 
+export const EVENT_CATEGORY_META: Record<
+  string,
+  { label: string; shortLabel: string; tone: string }
+> = {
+  EARNINGS: { label: "KQKD & Lợi nhuận", shortLabel: "KQKD", tone: "gain" },
+  DIVIDEND_CAPITAL: { label: "Cổ tức & Vốn", shortLabel: "Cổ tức & Vốn", tone: "teal" },
+  PROJECT_CONTRACT: { label: "Dự án & Hợp đồng", shortLabel: "Dự án & M&A", tone: "mineral" },
+  LEGAL_GOVERNANCE: { label: "Quản trị & Pháp lý", shortLabel: "Quản trị", tone: "warning" },
+  MARKET_FLOW: { label: "Dòng tiền & Chỉ số", shortLabel: "Dòng tiền", tone: "gold" },
+  MACRO_POLICY: { label: "Vĩ mô & Chính sách", shortLabel: "Vĩ mô", tone: "neutral" },
+}
+
 export function formatSourceLabel(source?: string | null): string {
   if (!source) return "Bản tin"
   const lower = source.trim().toLowerCase()

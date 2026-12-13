@@ -8,7 +8,6 @@ import {
   communityApi,
   extractApiErrorMessage,
   marketApi,
-  type AnalyzeNewsApiResponse,
   type CommunityStreamEntry,
   type CommunityStreamResponse,
   type LiveNewsWireResponse,
@@ -81,7 +80,6 @@ export default function CommunityPage() {
     docId: null,
     tab: "article",
   })
-  const [aiOverrides, setAiOverrides] = useState<Record<number, AnalyzeNewsApiResponse>>({})
 
   // Optimistic local overrides so edit/delete/comment/bookmark feel instant
   const [removedPostIds, setRemovedPostIds] = useState<Set<string>>(() => new Set())
@@ -789,17 +787,15 @@ export default function CommunityPage() {
         onClose={() => setLightboxState({ images: [], index: null })}
       />
 
-      {/* Article Reader + BCTC + Deep AI Memo + Blind Vote Dialog */}
+      {/* Article Reader + BCTC + Discussion Dialog */}
       <ArticleReaderDialog
         docId={readerState.docId}
         initialTab={readerState.tab}
-        initialAiOverride={readerState.docId != null ? aiOverrides[readerState.docId] ?? null : null}
         isAuthenticated={isAuthenticated}
         watchedSymbols={watchedSymbols}
         onClose={() => setReaderState({ docId: null, tab: "article" })}
         onToggleWatchlist={(sym) => void handleToggleWatchlist(sym)}
         onQuoteToComposer={handleQuoteArticle}
-        onAiReady={(docId, res) => setAiOverrides((prev) => ({ ...prev, [docId]: res }))}
         onNotify={setStatusMessage}
       />
     </div>

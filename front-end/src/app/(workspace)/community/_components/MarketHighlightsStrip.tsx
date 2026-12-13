@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react"
 import { ChevronLeft, ChevronRight } from "lucide-react"
 import type { WireItemDto } from "@/lib/api"
-import { EVENT_CATEGORY_META } from "./AiAnalysisSection"
+import { EVENT_CATEGORY_META } from "./editorialUtils"
 import { formatSocialTimeVi } from "./mediaClientUtils"
 
 /**

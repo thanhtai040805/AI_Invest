@@ -13,7 +13,6 @@ import {
 import {
   AlertCircle,
   BarChart3,
-  Bot,
   ImagePlus,
   Loader2,
   Newspaper,
@@ -95,7 +94,6 @@ export function CreatePostModal({
   const [stance, setStance] = useState<PostStanceTag | null>(() =>
     editingPost ? editingPost.stanceTag ?? null : null,
   )
-  const [allowAiReply, setAllowAiReply] = useState(true)
   const [images, setImages] = useState<PostImageAttachment[]>(() =>
     editingPost ? editingPost.images ?? [] : [],
   )
@@ -405,7 +403,7 @@ export function CreatePostModal({
           kind: quote?.type === "post" ? "COUNTER" : "THESIS",
           quotedDocId: quote?.type === "article" ? quote.article.docId : null,
           quotedPostId: quote?.type === "post" ? quote.post.postId : null,
-          allowAiReply,
+          allowAiReply: false,
           images,
           poll: showPoll ? { options: cleanPollOptions, durationDays: pollDays } : null,
         })
@@ -929,25 +927,6 @@ export function CreatePostModal({
                   </div>
                 )}
               </div>
-
-              {/* Quiet AI fact-check toggle */}
-              {!isEdit && (
-                <button
-                  type="button"
-                  onClick={() => setAllowAiReply((v) => !v)}
-                  aria-pressed={allowAiReply}
-                  title={
-                    allowAiReply
-                      ? "Đang bật: AIInvest Research tự đối chiếu số liệu BCTC nếu sau 30 phút chưa có phản hồi"
-                      : "Đang tắt: Không cho phép AI đối chiếu bài viết này"
-                  }
-                  className={`inline-flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer ${
-                    allowAiReply ? "bg-soft text-mineral" : "text-muted hover:bg-soft hover:text-ink"
-                  }`}
-                >
-                  <Bot className="h-4 w-4" aria-hidden />
-                </button>
-              )}
             </div>
 
             <div className="flex items-center gap-2.5">

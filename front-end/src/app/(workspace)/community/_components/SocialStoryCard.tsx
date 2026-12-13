@@ -5,9 +5,8 @@ import { ArrowUpRight, BookOpen, Repeat2 } from "lucide-react"
 import { Link } from "@/lib/router"
 import { fmt } from "@/components/ui"
 import type { StreamQuotedArticle, StreamStoryEntry } from "@/lib/api"
-import { EVENT_CATEGORY_META } from "./AiAnalysisSection"
 import type { ReaderTabKey } from "./ArticleReaderDialog"
-import { formatDecimalVi, formatSourceLabel, scrubEditorialText } from "./editorialUtils"
+import { EVENT_CATEGORY_META, formatDecimalVi, formatSourceLabel, scrubEditorialText } from "./editorialUtils"
 import { formatSocialTimeVi } from "./mediaClientUtils"
 
 /**

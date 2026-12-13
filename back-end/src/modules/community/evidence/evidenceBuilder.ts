@@ -262,11 +262,15 @@ export async function buildStoryEvidencePacket(
         })
       : [];
 
-  const articleLeads: PacketArticleLead[] = docs.map((d) => ({
+  const articleLeads: PacketArticleLead[] = docs.map((d, idx) => ({
     docId: d.id,
     title: d.title,
     source: d.source || 'cafef',
-    lead: stripScrapedNewsNoise(d.article_content || d.ai_summary || '', d.title).slice(0, 500),
+    // Feed rich primary article body (3600 chars, like F6 Deep Memo) so AI cites concrete events & mechanisms
+    lead: stripScrapedNewsNoise(d.article_content || d.ai_summary || '', d.title).slice(
+      0,
+      idx === 0 ? 3600 : 1200,
+    ),
     url: d.url,
   }));
 

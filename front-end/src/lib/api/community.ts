@@ -96,18 +96,6 @@ export interface QuarterlyRatioPoint {
   yoyEarningsGrowth: number | null
 }
 
-export function extractApiErrorCode(err: unknown): string | null {
-  if (err && typeof err === "object") {
-    const record = err as {
-      code?: unknown
-      response?: { data?: { code?: unknown } }
-    }
-    const code = record.response?.data?.code ?? record.code
-    if (typeof code === "string" && code.trim()) return code.trim()
-  }
-  return null
-}
-
 export function extractApiErrorMessage(err: unknown, fallback: string): string {
   if (err && typeof err === "object") {
     const record = err as {
@@ -122,35 +110,6 @@ export function extractApiErrorMessage(err: unknown, fallback: string): string {
   return fallback
 }
 
-export interface CommunityNewsAnalysisPayload {
-  scope?: "COMPANY" | "MULTI_COMPANY" | "SECTOR" | "MARKET" | "MACRO" | "GLOBAL"
-  primary_event?: string
-  horizon_tag: "LONG_TERM_MOAT" | "CYCLICAL_SHIFT" | "SHORT_TERM_NOISE"
-  impact_polarity: "POSITIVE" | "NEUTRAL" | "NEGATIVE"
-  materiality_level: "HIGH" | "MEDIUM" | "LOW"
-  magnitude?: number
-  evidence_strength?: "HIGH" | "MEDIUM" | "LOW"
-  affected_entities?: Array<{
-    name: string
-    type: "COMPANY" | "SECTOR" | "MACRO"
-    impact: "POSITIVE" | "NEGATIVE" | "NEUTRAL"
-  }>
-  core_fundamental_takeaway: string
-  financial_transmission?: {
-    revenue_and_margin: string
-    cashflow_and_balance_sheet: string
-    sentiment_vs_fundamental: string
-  }
-  bull_case_catalyst: string
-  bull_case_points?: string[]
-  bear_case_risk: string
-  bear_case_points?: string[]
-  valuation_context_note: string
-  next_bctc_metric_to_watch: string
-  bctc_verification_checklist?: string[]
-  evidence_fact_ids?: string[]
-}
-
 export interface NewsReactionBreakdown {
   total: number
   counts: {
@@ -163,16 +122,6 @@ export interface NewsReactionBreakdown {
     SHORT_TERM_NOISE: number
     FUNDAMENTAL_RISK: number
   }
-}
-
-export interface NewsAiAnalysisBlock {
-  cached: boolean
-  degraded: boolean
-  degradedReason?: string
-  providerSlot: string
-  model: string
-  payload: CommunityNewsAnalysisPayload
-  createdAt: string
 }
 
 export interface EvaluatedClaimVerdict {
@@ -354,7 +303,6 @@ export interface NewsDetailResponse {
     docType: string
     publishedDate: string | null
   }>
-  aiAnalysis: NewsAiAnalysisBlock | null
   reactions: NewsReactionBreakdown
   myVote: NewsReactionVoteType | null
   threadPostId: string | null
@@ -394,19 +342,6 @@ export interface ThreadedCommentDto extends CommunityCommentDto {
   likedByMe: boolean
   authorIsAi: boolean
   replies: ThreadedCommentDto[]
-}
-
-export interface AnalyzeNewsApiResponse {
-  docId: number
-  symbol: string
-  cached: boolean
-  degraded: boolean
-  degradedReason?: string
-  providerSlot: string
-  model: string
-  analysis: CommunityNewsAnalysisPayload
-  valuation: CommunityValuationSnapshot
-  createdAt: string
 }
 
 export interface AnalystProfileResponse {
@@ -496,11 +431,6 @@ export const communityApi = {
 
   newsDetail: (docId: number) =>
     apiClient.get<NewsDetailResponse>(`/community/news/${docId}`, { timeout: 20_000 }).then((r) => r.data),
-
-  analyzeNews: (docId: number) =>
-    apiClient
-      .post<AnalyzeNewsApiResponse>(`/community/news/${docId}/analyze`, {}, { timeout: 120_000 })
-      .then((r) => r.data),
 
   voteNews: (docId: number, vote: NewsReactionVoteType) =>
     apiClient

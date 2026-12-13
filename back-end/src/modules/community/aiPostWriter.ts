@@ -83,7 +83,7 @@ export async function generateVerifiedAiPost(
   const llm = options.llmService ?? xkiroCommunityLlmService;
   const runCritic = options.runCritic ?? true;
   const minWords = options.minWords ?? 85;
-  const maxWords = options.maxWords ?? 225;
+  const maxWords = options.maxWords ?? 380;
   const formattedPacket = formatFactsPacketForPrompt(packet);
   const factsHash = computeFactsHash(packet);
   const validFactIds = new Set(packet.facts.map((f) => f.id));

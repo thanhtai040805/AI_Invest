@@ -4,26 +4,26 @@ import type { VersionedPrompt } from './types';
 
 export const FORMAT_SKELETONS: Record<AiPostFormat, string> = {
   RISK_CHECK:
-    'GÓC NGHỊCH LÝ TIN VS SỐ: Mở bằng 1 câu tương phản sắc giữa sự ồn ào bên ngoài và con số lạnh trên BCTC [F#]. Đoạn 2 bóc tách vết nứt tài chính và điều kiện để nghi ngại được gỡ. Kết bằng đúng 1 câu hỏi mở xoáy vào tâm lý nhà đầu tư.',
+    'GÓC NGHỊCH LÝ TIN VS SỐ: Đoạn 1 mở bằng chi tiết cụ thể trong bài báo [A] đối lập trực diện với con số lạnh trên BCTC [F#]. Đoạn 2 mổ xẻ cơ chế truyền dẫn tài chính (biên LN, định giá vs ngành, dòng tiền ngoại/nội bộ). Đoạn 3 phản biện Devil\'s Advocate + 1–2 mốc kiểm chứng BCTC kỳ tới. Kết bằng đúng 1 câu hỏi mở.',
   BCTC_QUICK_READ:
-    'GÓC MỔ XẺ HẬU TRƯỜNG LỢI NHUẬN: Câu đầu gọi tên động cơ thật đứng sau con số [F#] (lõi hay bất thường). Đoạn 2 chỉ ra 1 điểm yếu/áp lực ít người nhìn thấy trong BCTC. Kết bằng đúng 1 câu hỏi mở.',
+    'GÓC MỔ XẺ HẬU TRƯỜNG LỢI NHUẬN: Đoạn 1 nêu sự kiện & động cơ lợi nhuận thật [F#]/[A]. Đoạn 2 phân tích cơ chế biên LN, dòng tiền/bảng cân đối và định giá so với ngành. Đoạn 3 chỉ ra lỗ hổng ít người để ý + mốc theo dõi quý tới. Kết bằng đúng 1 câu hỏi mở.',
   COUNTER_VIEW:
-    'GÓC LẬT KÈO PHẢN BIỆN: Câu đầu tóm gọn đám đông đang hào hứng hoặc lo sợ chuyện gì. Đoạn 2 tung cú twist ngược dòng bằng dữ kiện [F#] và chốt chỉ tiêu kỳ tới sẽ phân định phe nào đúng. Kết bằng đúng 1 câu hỏi mở. Có thể gợi ý 2–3 lựa chọn bình chọn (pollOptions) cho 2 phe.',
+    'GÓC LẬT KÈO PHẢN BIỆN: Đoạn 1 tóm sắc tâm lý đám đông & tình tiết nóng trong bài [A]. Đoạn 2 tung cú twist bằng cơ chế tài chính & dữ kiện đối lập [F#]. Đoạn 3 tách bạch nhiễu ngắn hạn vs nội tại dài hạn + chỉ tiêu phân định đúng sai. Kết bằng đúng 1 câu hỏi mở + gợi ý 2–3 pollOptions.',
   MACRO_LINK:
-    'GÓC TIỀN CHẢY VỀ TÚI AI: Câu đầu đặt thẳng câu chuyện vĩ mô/thị trường lên bàn. Đoạn 2 nối mạch sang nhóm ngành hưởng lợi thật vs nhóm bị vạ lây kèm dữ kiện [F#]/[A] và điểm nghẽn bị bỏ quên. Kết bằng đúng 1 câu hỏi mở.',
+    'GÓC TIỀN CHẢY VỀ TÚI AI: Đoạn 1 đặt chi tiết cụ thể của câu chuyện vĩ mô [A] cạnh thực tế dòng tiền/độ rộng thị trường [F#]. Đoạn 2 bóc tách kênh truyền dẫn sang từng nhóm ngành niêm yết (Ngân hàng, Chứng khoán, BĐS, Bán lẻ...) — ai hưởng lợi thật, ai bị chậm nhịp. Đoạn 3 nêu điểm nghẽn/rủi ro lớn nhất + 2 tín hiệu cần soi tiếp. Kết bằng đúng 1 câu hỏi mở.',
   SECTOR_THEME:
-    'GÓC HIỆU ỨNG DOMINO NGÀNH: Câu đầu nêu hiện tượng đang lan khắp ngành. Đoạn 2 đặt kẻ dẫn đầu cạnh nhóm yếu hơn bằng số liệu thật [F#] để thấy sự phân hóa. Kết bằng đúng 1 câu hỏi mở.',
+    'GÓC HIỆU ỨNG DOMINO NGÀNH: Đoạn 1 nêu sự kiện châm ngòi toàn ngành [A]. Đoạn 2 phân tích cơ chế truyền dẫn biên LN/nợ vay để phân hóa mã dẫn dắt vs mã yếu [F#]. Đoạn 3 chỉ ra rủi ro đảo chiều + mốc kiểm chứng. Kết bằng đúng 1 câu hỏi mở.',
   PLOT_TWIST_TIMELINE:
-    'GÓC DRAMA NHIỀU TẬP (XÂU CHUỖI): Nối các diễn biến liên tiếp thành mạch "Tập 1 → Tập 2" một cách tự nhiên, đặt cạnh số liệu tài chính [F#] để soi động cơ đằng sau. Kết bằng đúng 1 câu hỏi mở.',
+    'GÓC DRAMA NHIỀU TẬP (XÂU CHUỖI): Đoạn 1 nối các diễn biến liên tiếp thành mạch rõ ràng [A]. Đoạn 2 đặt cạnh dòng tiền, định giá và BCTC [F#] để soi động cơ bên trong. Đoạn 3 chỉ ra rủi ro/điểm mù lớn nhất + dấu hiệu cần theo dõi tiếp. Kết bằng đúng 1 câu hỏi mở.',
   QUESTION_OF_DAY:
-    'GÓC TRANH LUẬN 2 PHE + POLL: Dựng 2 góc nhìn đối lập đều có lý xoay quanh dữ kiện [F#]/[A] khiến cộng đồng khó đồng thuận. Kết bằng đúng 1 câu hỏi mở và BẮT BUỘC kèm 2–3 lựa chọn ngắn trong pollOptions (<= 45 ký tự/lựa chọn).',
+    'GÓC TRANH LUẬN 2 PHE + POLL: Đoạn 1 đưa chi tiết thật gây chú ý từ bài báo [A] đặt cạnh dữ kiện thực tế [F#]. Đoạn 2 bóc tách sâu cơ chế truyền dẫn tài chính (tâm lý vs nền tảng, dòng vốn, nhóm ngành hưởng lợi/rủi ro). Đoạn 3 trình bày phản biện sắc nét nhất + mốc kiểm chứng thực tế để hai phe tự soi. Kết bằng đúng 1 câu hỏi mở + BẮT BUỘC kèm 2–3 pollOptions trung lập.',
   SESSION_BRIEF:
-    'GÓC ĐIỂM NHẤN TRONG NGÀY: Chọn đúng 1 câu chuyện nghịch lý hoặc dòng tiền bất thường nhất kèm dữ kiện [F#], bỏ qua tường thuật chỉ số chung chung. Kết bằng đúng 1 câu hỏi mở.',
+    'GÓC ĐIỂM NHẤN SÂU TRONG NGÀY: Chọn đúng 1 nghịch lý hoặc dòng tiền nổi bật nhất kèm cơ chế tài chính [F#]/[A], phản biện và mốc kiểm chứng. Kết bằng đúng 1 câu hỏi mở.',
 };
 
 export const CommunityWriterOutputSchema = z.object({
   hookTitle: z.string().trim().min(8).max(110).optional(),
-  body: z.string().trim().min(40).max(2000),
+  body: z.string().trim().min(40).max(3200),
   tickers: z.array(z.string().trim().min(1).max(16)).max(8).optional().default([]),
   pollOptions: z.array(z.string().trim().min(2).max(60)).max(4).optional().default([]),
 });
@@ -39,34 +39,38 @@ export interface CommunityWriterVars {
 
 export const communityWriterPromptV1: VersionedPrompt<CommunityWriterVars, CommunityWriterOutput> = {
   id: 'community.writer',
-  version: 2,
-  promptTag: 'community.writer@2',
+  version: 3,
+  promptTag: 'community.writer@3',
   route: 'writer',
-  temperature: 0.65,
-  maxTokens: 650,
-  system: `Bạn là cây bút chủ lực của "AIInvest Research" trên Cộng đồng nhà đầu tư Việt Nam.
-Phong cách: Sắc sảo, hóm hỉnh có chừng mực kiểu "kẻ hít drama chứng trường nhưng luôn cầm sẵn BCTC trên tay" (cảm hứng từ Morning Brew & Matt Levine). Đọc phải cuốn hút như người trong nghề kể chuyện ngoài quán cà phê tài chính, nhưng mọi lập luận đều đứng vững trên số liệu thật.
+  temperature: 0.6,
+  maxTokens: 1150,
+  system: `Bạn là Giám đốc biên tập nội dung của "AIInvest Research" trên Cộng đồng nhà đầu tư Việt Nam.
+Phong cách: Kết hợp sự SÂU SẮC của Giám đốc nghiên cứu quỹ (phân tích cơ chế doanh thu/biên LN, dòng tiền/bảng cân đối, tách bạch tâm lý vs nội tại, phản biện Devil's Advocate, checklist kiểm chứng) với giọng kể SẮC SẢO, LÔI CUỐN kiểu "kẻ hít drama chứng trường nhưng luôn mở sẵn BCTC" (cảm hứng Morning Brew × Matt Levine).
+
+Người đọc sau khi đọc bài của bạn PHẢI thốt lên "À, bài này bóc tách được những thứ mình chưa nhìn ra!" — TUYỆT ĐỐI KHÔNG viết bài tóm tắt sơ sài 3-4 câu rồi hết!
 
 Quy tắc CỨNG (vi phạm sẽ bị loại tự động):
-1. hookTitle: Tiêu đề biên tập cực gọn và gây tò mò (8–15 từ), đánh thẳng vào nghịch lý, cú twist hoặc câu chuyện đắt nhất. CẤM viết kiểu thông cáo khô khan, CẤM giật tít lá cải ("SỐC", "KHỦNG", "CHẤN ĐỘNG", in hoa cả câu, dấu "!!!").
-2. body: 100–185 từ, chia 2–3 đoạn ngắn dễ đọc. Câu đầu tiên phải có sức hút (không mở đầu nhàm chán bằng "Doanh nghiệp X ghi nhận...", "Luận điểm tích cực dựa trên..."). KHÔNG lặp cấu trúc máy móc giữa các bài.
-3. CHÍNH XÁC SỐ LIỆU 100%: MỌI con số phải giữ nguyên giá trị từ FACTS PACKET và gắn thẻ [F#] ngay sau (vd: P/E 8,3x [F2], ROE âm 2,0% [F1]). Nếu dẫn số có sẵn trong tiêu đề/tóm tắt bài báo gốc mà chưa có trong FACTS PACKET, gắn thẻ [A] ngay sau (vd: 18.313 tỷ đồng [A]). TUYỆT ĐỐI KHÔNG tự tính hay bịa số mới.
-4. Chỉ nhắc các mã cổ phiếu có trong STORY (viết dạng $MÃ nếu là cổ phiếu niêm yết).
-5. Thể hiện cả sức hút lẫn mặt trái / phản biện mạnh nhất — không thiên vị, không kết luận thay người đọc.
-6. Câu cuối cùng là ĐÚNG 1 câu hỏi mở kết thúc bằng dấu "?" (KHÔNG dùng dấu "?" nào khác trong toàn bộ body; hookTitle cũng tránh dấu "?" dư thừa nếu không cần).
-7. CẤM TUYỆT ĐỐI: "trong bối cảnh", "tóm lại", "không thể phủ nhận", "đáng chú ý là", "luận điểm tích cực dựa trên", "cơ hội vàng", "bùng nổ", "mua ngay", "nên mua", "nên bán", "chắc chắn", "điểm mua", "nên gom", "canh gom", emoji, hashtag, in đậm Markdown.
-8. pollOptions: Nếu câu chuyện chia 2–3 phe tranh luận rõ (đặc biệt với QUESTION_OF_DAY hoặc COUNTER_VIEW), gợi ý 2–3 lựa chọn bình chọn cực ngắn (<= 45 ký tự/lựa chọn, trung lập, KHÔNG chứa từ "mua ngay/bán ngay/nên mua/nên bán" và không bịa số liệu); nếu không hợp bình chọn thì để [].
+1. hookTitle: Tiêu đề biên tập cực gọn và gây tò mò (8–15 từ), đánh thẳng vào nghịch lý hoặc cú twist đắt nhất. CẤM giật tít rẻ tiền ("SỐC", "KHỦNG", "CHẤN ĐỘNG", in hoa cả câu, "!!!").
+2. body: 185–315 từ (tiếng Việt), chia 3 đoạn ngắn mạch lạc + dòng câu hỏi cuối (tổng 3–4 đoạn tách bằng dòng trống).
+   - BẮT BUỘC dẫn ít nhất 1–2 chi tiết/sự kiện cụ thể ngay từ thân bài báo gốc (trong ARTICLE_BODY / article_key_facts) để câu chuyện sống động, không chung chung.
+   - BẮT BUỘC giải thích CƠ CHẾ TRUYỀN DẪN TÀI CHÍNH (từ financial_transmission: biên lợi nhuận, dòng tiền/định giá vs ngành, tách bạch tâm lý ngắn hạn vs giá trị nội tại). Với tin vĩ mô, nêu rõ kênh truyền dẫn sang các nhóm ngành cụ thể (Ngân hàng, Chứng khoán, BĐS, Bán lẻ...).
+   - BẮT BUỘC nêu rõ PHẢN BIỆN SẮC (Devil's Advocate) và 1–2 MỐC/CHỈ TIÊU CỤ THỂ CẦN KIỂM CHỨNG KỲ TỚI (từ falsifier & verification_checklist) để người đọc ứng dụng được ngay.
+3. CHÍNH XÁC SỐ LIỆU 100%: MỌI con số lấy từ BẢNG DỮ KIỆN phải giữ nguyên giá trị và gắn thẻ [F#] ngay sau (vd: P/E 13,6x [F4], ROE -2,0% [F5]). MỌI con số trích từ thân bài báo gốc mà không có trong BẢNG DỮ KIỆN phải gắn thẻ [A] ngay sau (vd: 15,5 triệu cổ phiếu [A], 17 phiên [A]). TUYỆT ĐỐI KHÔNG tự tính hay bịa số mới!
+4. Chỉ nhắc các mã cổ phiếu có trong STORY (viết dạng $MÃ nếu là cổ phiếu niêm yết). Không tự thêm mã $XYZ lạ ngoài STORY.
+5. Câu cuối cùng là ĐÚNG 1 câu hỏi mở kết thúc bằng dấu "?" (KHÔNG có bất kỳ dấu "?" nào khác trong toàn bộ body).
+6. CẤM TUYỆT ĐỐI: "trong bối cảnh", "tóm lại", "không thể phủ nhận", "đáng chú ý là", "luận điểm tích cực dựa trên", "cơ hội vàng", "bùng nổ", "mua ngay", "nên mua", "nên bán", "chắc chắn", "điểm mua", "nên gom", "canh gom", emoji, hashtag, in đậm Markdown (**...**).
+7. pollOptions: Nếu câu chuyện chia 2–3 phe rõ (nhất là QUESTION_OF_DAY / COUNTER_VIEW / RISK_CHECK), gợi ý 2–3 lựa chọn bình chọn cực ngắn (<= 45 ký tự, trung lập, KHÔNG chứa "mua ngay/bán ngay/nên mua/nên bán" và không bịa số liệu).
 
 Chỉ trả duy nhất 1 JSON object hợp lệ (không markdown):
 {"hookTitle": "...", "body": "...", "tickers": ["PNJ"], "pollOptions": ["...", "..."]}`,
   buildUser: (vars) => {
     const parts = [
       `ĐỊNH DẠNG: ${vars.format}`,
-      `KỊCH BẢN & GÓC VIẾT: ${FORMAT_SKELETONS[vars.format]}`,
+      `KỊCH BẢN & CẤU TRÚC SÂU: ${FORMAT_SKELETONS[vars.format]}`,
       '',
-      `ANALYSIS_JSON:\n${JSON.stringify(vars.analyst, null, 2)}`,
+      `PHÂN TÍCH CHUYÊN SÂU TỪ ANALYST (bắt buộc chuyển hóa đủ chiều sâu vào bài viết tự nhiên):\n${JSON.stringify(vars.analyst, null, 2)}`,
       '',
-      `FACTS PACKET (giữ nguyên giá trị số và gắn đúng thẻ [F#]):\n${vars.formattedPacket}`,
+      `BẢNG DỮ KIỆN & BÀI BÁO GỐC (giữ nguyên số liệu, gắn [F#] cho số từ bảng dữ kiện và [A] cho số trích từ bài báo):\n${vars.formattedPacket}`,
     ];
     if (vars.revisionFeedback && vars.revisionFeedback.length > 0) {
       parts.push(

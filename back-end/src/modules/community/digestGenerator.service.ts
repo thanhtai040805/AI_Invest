@@ -475,7 +475,7 @@ export async function generateVerifiedDigestPost(
       facts: table.facts,
       allowedSymbols: table.symbols,
       minWords: 15,
-      maxWords: 110,
+      maxWords: 185,
       requireSingleClosingQuestion: true,
     });
 

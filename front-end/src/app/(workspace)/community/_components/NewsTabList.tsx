@@ -4,9 +4,8 @@ import { useState } from "react"
 import { ArrowUpRight, BookOpen, ChevronDown, Repeat2 } from "lucide-react"
 import { Link } from "@/lib/router"
 import type { StreamQuotedArticle, WireFilterType, WireItemDto } from "@/lib/api"
-import { EVENT_CATEGORY_META } from "./AiAnalysisSection"
 import type { ReaderTabKey } from "./ArticleReaderDialog"
-import { formatSourceLabel } from "./editorialUtils"
+import { EVENT_CATEGORY_META, formatSourceLabel } from "./editorialUtils"
 import { formatSocialTimeVi } from "./mediaClientUtils"
 
 /**
