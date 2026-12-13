@@ -7,6 +7,7 @@ import { PlanIdentityBadge } from "@/components/billing/PlanIdentityBadge"
 import {
   communityApi,
   extractApiErrorMessage,
+  resolveCommunityMediaUrl,
   type EvaluatedClaimVerdict,
   type PostImageAttachment,
   type StreamPostEntry,
@@ -97,6 +98,9 @@ export function CommentsSheetModal({
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  const backdropPressRef = useRef(false)
+  const likingCommentIdsRef = useRef<Set<string>>(new Set())
+  const fetchGenRef = useRef(0)
   const titleId = useId()
 
   const [sort, setSort] = useState<"top" | "new">("top")
@@ -113,6 +117,7 @@ export function CommentsSheetModal({
   const [showEmoji, setShowEmoji] = useState(false)
   const [hidingAi, setHidingAi] = useState(false)
   const [submitError, setSubmitError] = useState("")
+  const [coverFailed, setCoverFailed] = useState(false)
 
   const open = Boolean(post)
   const fetchKey = post ? `${post.id}:${sort}` : ""
@@ -129,21 +134,25 @@ export function CommentsSheetModal({
     } else if (!open && dialog.open) {
       dialog.close()
     }
+    return () => {
+      if (dialog.open) dialog.close()
+    }
   }, [open])
 
   useEffect(() => {
     if (!post) return
     let cancelled = false
+    const gen = ++fetchGenRef.current
     const key = `${post.id}:${sort}`
     communityApi
       .postComments(post.id, sort)
       .then((res) => {
-        if (cancelled) return
+        if (cancelled || fetchGenRef.current !== gen) return
         setLoaded({ key, comments: res.comments ?? [], totalCount: res.commentsCount, error: "" })
         onCountChanged(post.id, res.commentsCount)
       })
       .catch((err) => {
-        if (!cancelled) {
+        if (!cancelled && fetchGenRef.current === gen) {
           setLoaded({
             key,
             comments: [],
@@ -163,6 +172,8 @@ export function CommentsSheetModal({
       onNotify("Đăng nhập để thích bình luận này.")
       return
     }
+    if (likingCommentIdsRef.current.has(commentId)) return
+    likingCommentIdsRef.current.add(commentId)
     try {
       const res = await communityApi.reactComment(commentId)
       const liked = res.action === "added"
@@ -182,6 +193,8 @@ export function CommentsSheetModal({
       }))
     } catch (err) {
       onNotify(extractApiErrorMessage(err, "Không thể cập nhật tương tác bình luận."))
+    } finally {
+      likingCommentIdsRef.current.delete(commentId)
     }
   }
 
@@ -194,6 +207,7 @@ export function CommentsSheetModal({
     setSubmitError("")
     try {
       const created = await communityApi.addPostComment(post.id, clean, replyTo?.id ?? null)
+      fetchGenRef.current += 1
       const normalized: ThreadedCommentDto = {
         ...created,
         parentCommentId: created.parentCommentId ?? replyTo?.id ?? null,
@@ -265,15 +279,45 @@ export function CommentsSheetModal({
   return (
     <dialog
       ref={dialogRef}
-      closedby="any"
       aria-labelledby={titleId}
       onCancel={(e) => {
         e.preventDefault()
+        if (showEmoji) {
+          setShowEmoji(false)
+          return
+        }
         onClose()
       }}
       onClose={onClose}
+      onPointerDown={(e) => {
+        const dialog = dialogRef.current
+        if (!dialog || e.target !== dialog) {
+          backdropPressRef.current = false
+          return
+        }
+        const rect = dialog.getBoundingClientRect()
+        backdropPressRef.current =
+          e.clientX < rect.left ||
+          e.clientX > rect.right ||
+          e.clientY < rect.top ||
+          e.clientY > rect.bottom
+      }}
       onClick={(e) => {
-        if (e.target === dialogRef.current) onClose()
+        const dialog = dialogRef.current
+        if (!dialog || !backdropPressRef.current || e.target !== dialog) {
+          backdropPressRef.current = false
+          return
+        }
+        backdropPressRef.current = false
+        const rect = dialog.getBoundingClientRect()
+        if (
+          e.clientX < rect.left ||
+          e.clientX > rect.right ||
+          e.clientY < rect.top ||
+          e.clientY > rect.bottom
+        ) {
+          onClose()
+        }
       }}
       className="fixed inset-0 m-auto w-[min(820px,calc(100vw-24px))] max-h-[90dvh] overflow-hidden rounded-2xl border border-line bg-surface p-0 text-ink shadow-2xl backdrop:bg-black/60 backdrop:backdrop-blur-[2px]"
     >
@@ -313,16 +357,21 @@ export function CommentsSheetModal({
                 {post.headline}
               </h3>
             )}
-            {post.coverImage && (
-              <div className="overflow-hidden rounded-xl border border-line bg-soft/40">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={post.coverImage}
-                  alt={post.headline || ""}
-                  className="max-h-[260px] w-full object-cover"
-                />
-              </div>
-            )}
+            {post.kind === "AI_BRIEF" &&
+              (!post.images || post.images.length === 0) &&
+              post.coverImage &&
+              !coverFailed && (
+                <div className="overflow-hidden rounded-xl border border-line bg-soft/40">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={resolveCommunityMediaUrl(post.coverImage)}
+                    alt={post.headline || ""}
+                    referrerPolicy="no-referrer"
+                    onError={() => setCoverFailed(true)}
+                    className="max-h-[260px] w-full object-cover"
+                  />
+                </div>
+              )}
             {post.images && post.images.length > 0 && (
               <PostMediaGrid
                 images={post.images}

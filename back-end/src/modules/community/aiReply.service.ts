@@ -502,6 +502,16 @@ export async function runMemberDataCheckReply(
   }
 
   const created = await prisma.$transaction(async (tx) => {
+    const fresh = await tx.post.findUnique({
+      where: { id: post.id },
+      select: { id: true, status: true, metadata: true, _count: { select: { comments: true } } },
+    });
+    if (!fresh || fresh.status !== 'PUBLISHED' || fresh._count.comments > 0) {
+      return null;
+    }
+    const freshMeta = ((fresh.metadata as Record<string, unknown> | null) ?? {}) as Record<string, unknown>;
+    if (freshMeta.allowAiReply === false) return null;
+
     const comment = await tx.comment.create({
       data: {
         postId: post.id,
@@ -514,7 +524,7 @@ export async function runMemberDataCheckReply(
       data: {
         commentsCount: { increment: 1 },
         metadata: {
-          ...meta,
+          ...freshMeta,
           aiReply: {
             commentId: comment.id,
             verdicts: gen.verdicts,
@@ -529,6 +539,16 @@ export async function runMemberDataCheckReply(
     });
     return comment;
   });
+
+  if (!created) {
+    return {
+      ok: false,
+      status: 'SKIPPED',
+      reason: 'POST_CHANGED_DURING_GENERATION',
+      verdicts: gen.verdicts,
+      tokensUsed: gen.tokensUsed,
+    };
+  }
 
   if (redisService.isConnected()) {
     const client = redisService.getClient();

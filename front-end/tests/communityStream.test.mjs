@@ -11,6 +11,7 @@ import {
 import {
   formatSocialTimeVi,
   getInitials,
+  isPollExpired,
   tokenizeRichText,
   validateClientMediaFile,
 } from "../src/app/(workspace)/community/_components/mediaClientUtils.ts"
@@ -151,4 +152,12 @@ test("formatSocialTimeVi, getInitials, and tokenizeRichText work deterministical
 
   const segs = tokenizeRichText("Theo dõi $pnj và $TCB quý tới")
   assert.equal(segs.filter((s) => s.kind === "ticker").map((s) => s.symbol).join(","), "PNJ,TCB")
+})
+
+test("isPollExpired honors backend isExpired contract and client clock fallback", () => {
+  const now = Date.parse("2026-12-13T10:00:00Z")
+  assert.equal(isPollExpired({ isExpired: true, endsAt: "2026-12-20T10:00:00Z" }, now), true)
+  assert.equal(isPollExpired({ isExpired: false, endsAt: "2026-12-13T09:59:00Z" }, now), true)
+  assert.equal(isPollExpired({ isExpired: false, endsAt: "2026-12-15T10:00:00Z" }, now), false)
+  assert.equal(isPollExpired({ isExpired: false, endsAt: null }, now), false)
 })

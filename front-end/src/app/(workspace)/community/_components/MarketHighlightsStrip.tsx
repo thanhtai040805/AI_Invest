@@ -79,75 +79,76 @@ export function MarketHighlightsStrip({
             const showPhoto = Boolean(item.coverImage) && !brokenImages.has(item.docId)
 
             return (
-              <button
-                key={item.docId}
-                type="button"
-                role="listitem"
-                onClick={() => onOpenArticle(item.docId)}
-                className="snap-start shrink-0 w-[212px] sm:w-[228px] overflow-hidden rounded-2xl border border-line bg-surface text-left transition-colors hover:border-line-strong hover:bg-soft/25 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-mineral cursor-pointer flex flex-col"
-              >
-                {showPhoto && (
-                  <div className="relative h-[96px] w-full overflow-hidden bg-soft/60">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={item.coverImage!}
-                      alt=""
-                      loading="lazy"
-                      decoding="async"
-                      onError={() =>
-                        setBrokenImages((prev) => new Set(prev).add(item.docId))
-                      }
-                      className="h-full w-full object-cover"
-                    />
-                    <span className="absolute left-2 top-2 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-white backdrop-blur-[2px]">
-                      {isMacro ? cat?.shortLabel || "Vĩ mô" : `$${item.symbol}`}
-                    </span>
-                    {pct !== undefined && Number.isFinite(pct) && (
-                      <span
-                        className={`absolute right-2 top-2 rounded-md bg-black/65 px-1.5 py-0.5 font-mono tnum text-[10.5px] font-semibold backdrop-blur-[2px] ${
-                          pct > 0 ? "text-emerald-300" : pct < 0 ? "text-rose-300" : "text-white/90"
-                        }`}
-                      >
-                        {pct > 0 ? "+" : ""}
-                        {pct.toFixed(2).replace(".", ",")}%
-                      </span>
-                    )}
-                  </div>
-                )}
-
-                <div className="p-3 flex-1 flex flex-col justify-between">
-                  {!showPhoto && (
-                    <div className="mb-1.5 flex items-center justify-between gap-1.5 text-[11px]">
-                      <span className="font-mono font-semibold text-mineral truncate">
+              <div key={item.docId} role="listitem" className="snap-start shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onOpenArticle(item.docId)}
+                  className="w-[212px] sm:w-[228px] h-full overflow-hidden rounded-2xl border border-line bg-surface text-left transition-colors hover:border-line-strong hover:bg-soft/25 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-mineral cursor-pointer flex flex-col"
+                >
+                  {showPhoto && (
+                    <div className="relative h-[96px] w-full overflow-hidden bg-soft/60">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={item.coverImage!}
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                        referrerPolicy="no-referrer"
+                        onError={() =>
+                          setBrokenImages((prev) => new Set(prev).add(item.docId))
+                        }
+                        className="h-full w-full object-cover"
+                      />
+                      <span className="absolute left-2 top-2 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-white backdrop-blur-[2px]">
                         {isMacro ? cat?.shortLabel || "Vĩ mô" : `$${item.symbol}`}
                       </span>
-                      {pct !== undefined && Number.isFinite(pct) ? (
+                      {pct !== undefined && Number.isFinite(pct) && (
                         <span
-                          className={`font-mono tnum font-medium ${
-                            pct > 0 ? "text-gain" : pct < 0 ? "text-loss" : "text-muted"
+                          className={`absolute right-2 top-2 rounded-md bg-black/65 px-1.5 py-0.5 font-mono tnum text-[10.5px] font-semibold backdrop-blur-[2px] ${
+                            pct > 0 ? "text-emerald-300" : pct < 0 ? "text-rose-300" : "text-white/90"
                           }`}
                         >
                           {pct > 0 ? "+" : ""}
                           {pct.toFixed(2).replace(".", ",")}%
                         </span>
-                      ) : (
-                        <span className="font-mono tnum text-muted">
-                          {formatSocialTimeVi(item.publishedAt)}
-                        </span>
                       )}
                     </div>
                   )}
 
-                  <p className="line-clamp-2 text-[12.5px] font-medium leading-[1.4] text-ink text-pretty">
-                    {item.title}
-                  </p>
-                  {showPhoto && (
-                    <span className="mt-1.5 font-mono tnum text-[10.5px] text-muted">
-                      {formatSocialTimeVi(item.publishedAt)}
-                    </span>
-                  )}
-                </div>
-              </button>
+                  <div className="p-3 flex-1 flex flex-col justify-between">
+                    {!showPhoto && (
+                      <div className="mb-1.5 flex items-center justify-between gap-1.5 text-[11px]">
+                        <span className="font-mono font-semibold text-mineral truncate">
+                          {isMacro ? cat?.shortLabel || "Vĩ mô" : `$${item.symbol}`}
+                        </span>
+                        {pct !== undefined && Number.isFinite(pct) ? (
+                          <span
+                            className={`font-mono tnum font-medium ${
+                              pct > 0 ? "text-gain" : pct < 0 ? "text-loss" : "text-muted"
+                            }`}
+                          >
+                            {pct > 0 ? "+" : ""}
+                            {pct.toFixed(2).replace(".", ",")}%
+                          </span>
+                        ) : (
+                          <span className="font-mono tnum text-muted">
+                            {formatSocialTimeVi(item.publishedAt)}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    <p className="line-clamp-2 text-[12.5px] font-medium leading-[1.4] text-ink text-pretty">
+                      {item.title}
+                    </p>
+                    {showPhoto && (
+                      <span className="mt-1.5 font-mono tnum text-[10.5px] text-muted">
+                        {formatSocialTimeVi(item.publishedAt)}
+                      </span>
+                    )}
+                  </div>
+                </button>
+              </div>
             )
           })}
         </div>

@@ -20,6 +20,7 @@ import {
   getLiveNewsWire,
   getThreadedPostComments,
   hideAiReplyOnPost,
+  isUserAdminRole,
   POST_REACTION_TYPES,
   reviewCommunityPost,
   searchCommunitySymbols,
@@ -33,6 +34,42 @@ import {
 } from './communityStream.service';
 import { readCommunityImage, saveCommunityImage } from './communityMedia.service';
 import { computeComposerNumericHints } from './memberModeration';
+import { adminSessionService } from '../admin/adminSession.service';
+import { hashClientIp, hashUserAgent } from '../admin/admin.crypto';
+
+/**
+ * Zero-Trust MFA guard for privileged community moderation on public routes:
+ * If the admin account has enrolled active MFA credentials (all production admins),
+ * require a live, IP/UA-verified admin MFA session cookie matching `userId`.
+ */
+async function assertAdminMfaIfEnrolled(req: AuthRequest, userId: string): Promise<void> {
+  if (typeof (prisma as any).adminCredential?.count !== 'function') return;
+  const activeCreds = await prisma.adminCredential
+    .count({ where: { userId, isActive: true } })
+    .catch(() => 0);
+  if (activeCreds === 0) return;
+
+  const sid = adminSessionService.readSessionIdFromRequest(req);
+  if (!sid) {
+    throw new CommunityError(
+      401,
+      'ADMIN_MFA_REQUIRED',
+      'Thao tác quản trị yêu cầu phiên xác thực MFA đang hoạt động tại /admin.',
+    );
+  }
+  const session = await adminSessionService.getAndTouchSession(
+    sid,
+    hashClientIp(req.ip),
+    hashUserAgent(req.headers['user-agent']),
+  );
+  if (!session || session.userId !== userId) {
+    throw new CommunityError(
+      401,
+      'ADMIN_MFA_REQUIRED',
+      'Phiên quản trị MFA đã hết hạn hoặc không khớp. Vui lòng xác thực lại tại /admin.',
+    );
+  }
+}
 
 const PostImageInputSchema = z.object({
   key: z.string().trim().min(8).max(140),
@@ -268,6 +305,7 @@ export const communityController = {
     try {
       const postId = String(req.params.id || '').trim();
       const parsed = ReviewPostSchema.parse(req.body);
+      await assertAdminMfaIfEnrolled(req, req.userId!);
       const result = await reviewCommunityPost({
         adminUserId: req.userId!,
         postId,
@@ -344,11 +382,34 @@ export const communityController = {
           },
         },
       });
+      const rawComments = thread?.comments ?? [];
+      const commentAuthorIds = Array.from(new Set(rawComments.map((c) => c.authorId)));
+      const commentSubs =
+        commentAuthorIds.length > 0 && typeof (prisma as any).userSubscription?.findMany === 'function'
+          ? await prisma.userSubscription
+              .findMany({
+                where: {
+                  userId: { in: commentAuthorIds },
+                  status: 'ACTIVE',
+                  currentPeriodEnd: { gt: new Date() },
+                },
+                select: { userId: true, planCode: true },
+              })
+              .catch(() => [])
+          : [];
+      const commentPlanMap = new Map(commentSubs.map((s) => [s.userId, s.planCode]));
+      const comments = rawComments.map((c) => ({
+        ...c,
+        author: {
+          ...c.author,
+          planCode: commentPlanMap.get(c.authorId) ?? 'FREE',
+        },
+      }));
       res.json({
         docId,
         postId: thread?.id ?? null,
         commentsCount: thread?.commentsCount ?? 0,
-        comments: thread?.comments ?? [],
+        comments,
       });
     } catch (error) {
       handleCommunityError(error, res, next);
@@ -375,13 +436,25 @@ export const communityController = {
         content: `[Thảo luận tin tức] ${doc.title}`,
       });
 
+      let resolvedParentId: string | null = null;
+      if (data.parentCommentId) {
+        const parent = await prisma.comment.findUnique({
+          where: { id: data.parentCommentId },
+          select: { id: true, postId: true, parentCommentId: true },
+        });
+        if (!parent || parent.postId !== thread.id) {
+          return res.status(404).json({ error: 'Parent comment not found' });
+        }
+        resolvedParentId = parent.parentCommentId ?? parent.id;
+      }
+
       const comment = await prisma.$transaction(async (tx: any) => {
         const created = await tx.comment.create({
           data: {
             postId: thread.id,
             authorId: req.userId!,
             content: data.content,
-            parentCommentId: data.parentCommentId,
+            parentCommentId: resolvedParentId,
           },
           include: { author: { select: { id: true, displayName: true } } },
         });
@@ -392,7 +465,24 @@ export const communityController = {
         return created;
       });
 
-      res.status(201).json({ comment, postId: thread.id });
+      const activeSub =
+        typeof (prisma as any).userSubscription?.findFirst === 'function'
+          ? await prisma.userSubscription
+              .findFirst({
+                where: { userId: req.userId!, status: 'ACTIVE', currentPeriodEnd: { gt: new Date() } },
+                orderBy: { currentPeriodEnd: 'desc' },
+                select: { planCode: true },
+              })
+              .catch(() => null)
+          : null;
+
+      res.status(201).json({
+        comment: {
+          ...comment,
+          author: { ...comment.author, planCode: activeSub?.planCode ?? 'FREE' },
+        },
+        postId: thread.id,
+      });
     } catch (error) {
       handleCommunityError(error, res, next);
     }
@@ -424,11 +514,20 @@ export const communityController = {
       const take = Math.min(Math.max(parseInt(limit as string, 10) || 20, 1), 50);
 
       const posts = await prisma.post.findMany({
-        where: { postKind: 'USER_THESIS' },
+        where: { postKind: 'USER_THESIS', status: 'PUBLISHED' },
         take,
         ...(cursor ? { skip: 1, cursor: { id: cursor as string } } : {}),
         orderBy: { createdAt: 'desc' },
-        include: {
+        select: {
+          id: true,
+          authorId: true,
+          content: true,
+          taggedSymbols: true,
+          stanceTag: true,
+          postKind: true,
+          likesCount: true,
+          commentsCount: true,
+          createdAt: true,
           author: { select: { id: true, displayName: true } },
           _count: { select: { comments: true, reactions: true } },
         },
@@ -466,8 +565,11 @@ export const communityController = {
   async createBotPost(req: Request, res: Response, next: NextFunction) {
     try {
       const { content, taggedSymbols, stanceTag } = CreatePostSchema.parse(req.body);
+      if (!content || !content.trim()) {
+        return res.status(400).json({ error: 'Nội dung bài viết bot không được để trống.' });
+      }
 
-      const aiBot = await prisma.user.findFirst({ where: { email: 'bot@aiinvest.com' } });
+      const aiBot = await prisma.user.findFirst({ where: { email: config.communityDesk.botEmail } });
       if (!aiBot) {
         console.error('AI-Bot user not found');
         return res.status(500).json({ error: 'Internal server error: AI-Bot user not found. Please contact admin.' });
@@ -476,7 +578,7 @@ export const communityController = {
       const post = await prisma.post.create({
         data: {
           authorId: aiBot.id,
-          content,
+          content: content.trim(),
           taggedSymbols: taggedSymbols.map((s) => s.toUpperCase()),
           stanceTag: stanceTag ?? null,
           postKind: 'USER_THESIS',
@@ -494,12 +596,23 @@ export const communityController = {
     }
   },
 
-  async getPost(req: Request, res: Response, next: NextFunction) {
+  async getPost(req: AuthRequest, res: Response, next: NextFunction) {
     try {
       const { id } = req.params;
       const post = await prisma.post.findUnique({
         where: { id },
-        include: {
+        select: {
+          id: true,
+          authorId: true,
+          content: true,
+          taggedSymbols: true,
+          stanceTag: true,
+          postKind: true,
+          status: true,
+          metadata: true,
+          likesCount: true,
+          commentsCount: true,
+          createdAt: true,
           author: { select: { id: true, displayName: true } },
           comments: {
             include: {
@@ -514,7 +627,36 @@ export const communityController = {
       if (!post) {
         return res.status(404).json({ error: 'Post not found' });
       }
-      res.json(post);
+      if (post.status && post.status !== 'PUBLISHED') {
+        const isAdmin = await isUserAdminRole(req.userId ?? null);
+        if (!isAdmin) {
+          return res.status(404).json({ error: 'Post not found' });
+        }
+      }
+
+      // Omit raw internal moderation metadata and filter out author-hidden AI replies
+      const meta = (post.metadata as Record<string, unknown> | null) ?? {};
+      const aiReplyMeta = (meta.aiReply as Record<string, unknown> | null) ?? null;
+      const aiReplyCommentId = typeof aiReplyMeta?.commentId === 'string' ? aiReplyMeta.commentId : null;
+      const aiReplyHidden = Boolean(aiReplyMeta?.hiddenByAuthor);
+      const visibleComments = post.comments.filter(
+        (c) => !(aiReplyHidden && aiReplyCommentId && c.id === aiReplyCommentId),
+      );
+      const { metadata: _omittedMetadata, ...safePost } = post;
+      const safeImages = Array.isArray(meta.images) ? meta.images : [];
+      res.json({
+        ...safePost,
+        headline: typeof meta.headline === 'string' ? meta.headline : null,
+        coverImage: typeof meta.coverImage === 'string' ? meta.coverImage : null,
+        digestType: typeof meta.digestType === 'string' ? meta.digestType : null,
+        periodLabel: typeof meta.periodLabel === 'string' ? meta.periodLabel : null,
+        sourceNote: typeof meta.sourceNote === 'string' ? meta.sourceNote : null,
+        images: safeImages,
+        authorIsAi: post.postKind === 'AI_BRIEF' || post.postKind === 'AI_DIGEST',
+        aiReplyHidden,
+        canHideAiReply: Boolean(req.userId && req.userId === post.authorId && aiReplyCommentId && !aiReplyHidden),
+        comments: visibleComments,
+      });
     } catch (error) {
       handleCommunityError(error, res, next);
     }
@@ -589,7 +731,11 @@ export const communityController = {
   async deletePost(req: AuthRequest, res: Response, next: NextFunction) {
     try {
       const postId = String(req.params.id || '').trim();
-      const result = await deleteMemberPost({ userId: req.userId!, postId });
+      const result = await deleteMemberPost({
+        userId: req.userId!,
+        postId,
+        requireAdminOverrideCheck: () => assertAdminMfaIfEnrolled(req, req.userId!),
+      });
       res.json({ success: true, ...result });
     } catch (error) {
       handleCommunityError(error, res, next);
@@ -623,8 +769,13 @@ export const communityController = {
       const { id: postId } = req.params;
       const data = AddCommentSchema.parse(req.body);
 
-      const post = await prisma.post.findUnique({ where: { id: postId } });
-      if (!post) return res.status(404).json({ error: 'Post not found' });
+      const post = await prisma.post.findUnique({
+        where: { id: postId },
+        select: { id: true, status: true },
+      });
+      if (!post || (post.status && post.status !== 'PUBLISHED')) {
+        return res.status(404).json({ error: 'Post not found' });
+      }
 
       let resolvedParentId: string | null = null;
       if (data.parentCommentId) {
@@ -706,20 +857,31 @@ export const communityController = {
       const comment = await prisma.comment.findUnique({ where: { id: commentId } });
       if (!comment) return res.status(404).json({ error: 'Comment not found' });
 
-      const existingReaction = await prisma.reaction.findUnique({
-        where: { userId_commentId: { userId, commentId } },
-      });
-
-      if (existingReaction) {
-        await prisma.reaction.delete({ where: { id: existingReaction.id } });
-      } else {
-        await prisma.reaction.create({
-          data: { userId, commentId },
+      let action: 'added' | 'removed' = 'added';
+      try {
+        const existingReaction = await prisma.reaction.findUnique({
+          where: { userId_commentId: { userId, commentId } },
         });
+
+        if (existingReaction) {
+          await prisma.reaction.delete({ where: { id: existingReaction.id } });
+          action = 'removed';
+        } else {
+          await prisma.reaction.create({
+            data: { userId, commentId },
+          });
+          action = 'added';
+        }
+      } catch (err: any) {
+        if (err?.code !== 'P2002' && err?.code !== 'P2025') throw err;
+        const latest = await prisma.reaction.findUnique({
+          where: { userId_commentId: { userId, commentId } },
+        });
+        action = latest ? 'added' : 'removed';
       }
 
       const likesCount = await prisma.reaction.count({ where: { commentId } });
-      res.json({ success: true, action: existingReaction ? 'removed' : 'added', likesCount });
+      res.json({ success: true, action, likesCount });
     } catch (error) {
       handleCommunityError(error, res, next);
     }

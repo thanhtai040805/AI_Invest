@@ -78,7 +78,9 @@ export function CreatePostModal({
     postId: string
     held?: boolean
     updatedContent?: string
+    updatedTaggedSymbols?: string[]
     updatedStance?: PostStanceTag | null
+    updatedStatus?: string
     updatedImages?: PostImageAttachment[]
     editedAt?: string
   }) => void
@@ -86,6 +88,8 @@ export function CreatePostModal({
   const dialogRef = useRef<HTMLDialogElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const uploadingCountRef = useRef(0)
+  const backdropPressRef = useRef(false)
   const titleId = useId()
 
   const isEdit = Boolean(editingPost)
@@ -161,7 +165,10 @@ export function CreatePostModal({
           textareaRef.current?.focus()
         }
       }, 40)
-      return () => window.clearTimeout(timer)
+      return () => {
+        window.clearTimeout(timer)
+        if (dialog.open) dialog.close()
+      }
     }
     if (dialog.open) dialog.close()
   }, [open, editingPost, initialMode])
@@ -228,7 +235,11 @@ export function CreatePostModal({
     const timer = window.setTimeout(() => {
       const sym =
         detectedTickers[0] ||
-        (quote?.type === "article" && quote.article.symbol !== "GENERAL" ? quote.article.symbol : undefined)
+        (quote?.type === "article" &&
+        quote.article.symbol !== "GENERAL" &&
+        quote.article.symbol !== "MACRO"
+          ? quote.article.symbol
+          : undefined)
       communityApi
         .composerHints(snapshotText, sym)
         .then((res) => {
@@ -286,7 +297,7 @@ export function CreatePostModal({
     if (arr.length === 0) return
 
     setError("")
-    const remaining = MAX_POST_IMAGES - images.length
+    const remaining = MAX_POST_IMAGES - images.length - uploadingCountRef.current
     if (remaining <= 0) {
       setError(`Mỗi bài viết tối đa ${MAX_POST_IMAGES} ảnh.`)
       return
@@ -305,7 +316,8 @@ export function CreatePostModal({
     }
     if (validFiles.length === 0) return
 
-    setUploadingCount((c) => c + validFiles.length)
+    uploadingCountRef.current += validFiles.length
+    setUploadingCount(uploadingCountRef.current)
     try {
       for (const file of validFiles) {
         const compressed = await compressImageToWebpDataUrl(file)
@@ -314,21 +326,24 @@ export function CreatePostModal({
           compressed.width,
           compressed.height,
         )
-        setImages((prev) => [
-          ...prev,
-          {
-            key: uploaded.key,
-            url: uploaded.url,
-            width: uploaded.width,
-            height: uploaded.height,
-            alt: null,
-          },
-        ])
+        setImages((prev) =>
+          [
+            ...prev,
+            {
+              key: uploaded.key,
+              url: uploaded.url,
+              width: uploaded.width,
+              height: uploaded.height,
+              alt: null,
+            },
+          ].slice(0, MAX_POST_IMAGES),
+        )
       }
     } catch (err) {
       setError(extractApiErrorMessage(err, "Không thể tải ảnh lên. Vui lòng thử lại."))
     } finally {
-      setUploadingCount((c) => Math.max(0, c - validFiles.length))
+      uploadingCountRef.current = Math.max(0, uploadingCountRef.current - validFiles.length)
+      setUploadingCount(uploadingCountRef.current)
     }
   }
 
@@ -383,14 +398,18 @@ export function CreatePostModal({
           mode: "edit",
           postId: editingPost.id,
           updatedContent: res.post.content,
+          updatedTaggedSymbols: res.post.taggedSymbols,
           updatedStance: res.post.stanceTag,
+          updatedStatus: res.post.status,
           updatedImages: res.post.images,
           editedAt: res.post.editedAt,
         })
         onClose()
       } else {
         const quoteSym =
-          quote?.type === "article" && quote.article.symbol !== "GENERAL"
+          quote?.type === "article" &&
+          quote.article.symbol !== "GENERAL" &&
+          quote.article.symbol !== "MACRO"
             ? [quote.article.symbol]
             : quote?.type === "post"
               ? quote.post.taggedSymbols.slice(0, 2)
@@ -426,15 +445,47 @@ export function CreatePostModal({
   return (
     <dialog
       ref={dialogRef}
-      closedby="any"
       aria-labelledby={titleId}
       onCancel={(e) => {
         e.preventDefault()
+        if (symbolMatches.length > 0 || showEmoji || showStanceMenu) {
+          setTickerQuery(null)
+          setShowEmoji(false)
+          setShowStanceMenu(false)
+          return
+        }
         onClose()
       }}
       onClose={onClose}
+      onPointerDown={(e) => {
+        const dialog = dialogRef.current
+        if (!dialog || e.target !== dialog) {
+          backdropPressRef.current = false
+          return
+        }
+        const rect = dialog.getBoundingClientRect()
+        backdropPressRef.current =
+          e.clientX < rect.left ||
+          e.clientX > rect.right ||
+          e.clientY < rect.top ||
+          e.clientY > rect.bottom
+      }}
       onClick={(e) => {
-        if (e.target === dialogRef.current) onClose()
+        const dialog = dialogRef.current
+        if (!dialog || !backdropPressRef.current || e.target !== dialog) {
+          backdropPressRef.current = false
+          return
+        }
+        backdropPressRef.current = false
+        const rect = dialog.getBoundingClientRect()
+        if (
+          e.clientX < rect.left ||
+          e.clientX > rect.right ||
+          e.clientY < rect.top ||
+          e.clientY > rect.bottom
+        ) {
+          onClose()
+        }
       }}
       className="fixed inset-0 m-auto w-[min(660px,calc(100vw-24px))] max-h-[90dvh] overflow-visible rounded-2xl border border-line bg-surface p-0 text-ink shadow-2xl backdrop:bg-black/60 backdrop:backdrop-blur-[2px]"
     >
@@ -524,6 +575,8 @@ export function CreatePostModal({
                       return
                     }
                     if (e.key === "Escape") {
+                      e.preventDefault()
+                      e.stopPropagation()
                       setTickerQuery(null)
                       return
                     }
@@ -537,12 +590,12 @@ export function CreatePostModal({
                 }`}
               />
 
-              {/* Live $SYMBOL Popover */}
+              {/* Live $SYMBOL Popover (in-flow so overflow-y-auto never clips it) */}
               {symbolMatches.length > 0 && (
                 <div
                   role="listbox"
                   aria-label="Gợi ý mã cổ phiếu"
-                  className="absolute left-0 top-full z-20 mt-1 w-full max-w-[360px] overflow-hidden rounded-xl border border-line bg-surface shadow-lg"
+                  className="mt-2 w-full max-w-[360px] overflow-hidden rounded-xl border border-line bg-surface shadow-lg"
                 >
                   {symbolMatches.map((item, idx) => (
                     <button
@@ -705,7 +758,9 @@ export function CreatePostModal({
                   <div className="text-[11px] font-medium text-mineral">
                     {quote.type === "article"
                       ? `Trích dẫn tin · ${
-                          quote.article.symbol === "GENERAL" ? "Vĩ mô" : `$${quote.article.symbol}`
+                          quote.article.symbol === "GENERAL" || quote.article.symbol === "MACRO"
+                            ? "Vĩ mô"
+                            : `$${quote.article.symbol}`
                         }`
                       : `Trích dẫn bài viết của ${quote.post.authorName}`}
                   </div>
@@ -733,6 +788,7 @@ export function CreatePostModal({
                     <input
                       type="text"
                       value={quoteSearch}
+                      maxLength={80}
                       onChange={(e) => setQuoteSearch(e.target.value)}
                       placeholder="Tìm tin thị trường để trích dẫn (vd: PNJ, lãi suất…)"
                       className="h-8 w-full rounded-lg border border-line bg-surface pl-8 pr-3 text-[12.5px] text-ink placeholder:text-muted focus:border-mineral focus:outline-none"
@@ -870,8 +926,8 @@ export function CreatePostModal({
                 $
               </button>
 
-              {/* Categorized Emoji Picker */}
-              <div className="relative">
+              {/* Categorized Emoji Picker (sm:relative keeps mobile popover anchored inside modal footer) */}
+              <div className="sm:relative">
                 <button
                   type="button"
                   onClick={() => {
@@ -888,7 +944,7 @@ export function CreatePostModal({
               </div>
 
               {/* Optional Stance popover */}
-              <div className="relative">
+              <div className="sm:relative">
                 <button
                   type="button"
                   onClick={() => {

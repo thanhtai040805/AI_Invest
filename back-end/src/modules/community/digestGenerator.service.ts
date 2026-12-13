@@ -268,7 +268,7 @@ export function buildInsiderDigestTable(
     const sym = r.symbol.toUpperCase();
     const tUpper = (r.tradeType || '').toUpperCase();
     const isBuy = tUpper.includes('BUY') || tUpper.includes('MUA');
-    const isSell = tUpper.includes('SELL') || tUpper.includes('BAN');
+    const isSell = tUpper.includes('SELL') || tUpper.includes('BÁN') || tUpper.includes('BAN');
     if (!isBuy && !isSell) continue;
 
     const signedShares = isBuy ? r.quantity : -r.quantity;
@@ -617,8 +617,7 @@ export function buildDividendCalendarTable(
       }
       return false;
     })
-    .sort((a, b) => b.sortScore - a.sortScore)
-    .slice(0, 10);
+    .sort((a, b) => b.sortScore - a.sortScore);
 
   const cashPool = normalized
     .filter((r) => r.actionType === 'DIVIDEND')

@@ -34,6 +34,16 @@ test('moderateMemberPost: holds pump-keo, room VIP, and phone solicitation as HE
   assert.ok(res.flags.includes('PHONE_SOLICITATION'));
 });
 
+test('moderateMemberPost: catches Vietnamese diacritic pump phrases (đội lái, kèo nội bộ)', () => {
+  const res1 = moderateMemberPost('Nghe nói đội lái chuẩn bị kéo mạnh $TCB trong tuần này.');
+  assert.equal(res1.status, 'HELD');
+  assert.ok(res1.flags.includes('PUMP_KEO'));
+
+  const res2 = moderateMemberPost('Chia sẻ kèo nội bộ siêu chuẩn cho anh em theo dõi.');
+  assert.equal(res2.status, 'HELD');
+  assert.ok(res2.flags.includes('PUMP_KEO'));
+});
+
 test('computePostDuplicateHash: normalizes whitespace and casing identically per user', () => {
   const h1 = computePostDuplicateHash('user-1', '  $HPG   P/E 12x rất đáng chú ý  ');
   const h2 = computePostDuplicateHash('user-1', '$hpg p/e 12x rất đáng chú ý');

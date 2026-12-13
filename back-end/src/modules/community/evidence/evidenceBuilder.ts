@@ -204,6 +204,7 @@ export function computeRiskFlags(input: {
   const flags: string[] = [];
   const statusUpper = (input.beneishStatus || '').toUpperCase();
   if (
+    statusUpper === 'FAIL' ||
     statusUpper.includes('RISK') ||
     statusUpper.includes('HIGH') ||
     statusUpper.includes('MANIPUL') ||
@@ -551,7 +552,7 @@ export async function buildStoryEvidencePacket(
         if (!Number.isFinite(qty) || qty <= 0) continue;
         const t = (r.trade_type || '').toUpperCase();
         if (t.includes('BUY') || t.includes('MUA')) netShares += qty;
-        else if (t.includes('SELL') || t.includes('BAN')) netShares -= qty;
+        else if (t.includes('SELL') || t.includes('BÁN') || t.includes('BAN')) netShares -= qty;
       }
       if (Math.abs(netShares) >= 50_000) {
         const useMillions = Math.abs(netShares) >= 1_000_000;

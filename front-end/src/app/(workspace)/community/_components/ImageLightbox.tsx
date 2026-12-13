@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef } from "react"
+import { useEffect, useRef, useState } from "react"
 import { ChevronLeft, ChevronRight, X } from "lucide-react"
 import { resolveCommunityMediaUrl, type PostImageAttachment } from "@/lib/api"
 
@@ -16,6 +16,8 @@ export function ImageLightbox({
   onClose: () => void
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null)
+  const backdropPressRef = useRef(false)
+  const [failedUrls, setFailedUrls] = useState<Set<string>>(() => new Set())
   const open = index !== null && images.length > 0
 
   useEffect(() => {
@@ -25,6 +27,9 @@ export function ImageLightbox({
       dialog.showModal()
     } else if (!open && dialog.open) {
       dialog.close()
+    }
+    return () => {
+      if (dialog.open) dialog.close()
     }
   }, [open])
 
@@ -43,18 +48,46 @@ export function ImageLightbox({
 
   if (!open || index === null) return null
   const current = images[index] ?? images[0]
+  const currentSrc = resolveCommunityMediaUrl(current.url)
+  const imgFailed = failedUrls.has(currentSrc)
 
   return (
     <dialog
       ref={dialogRef}
-      closedby="any"
       onCancel={(e) => {
         e.preventDefault()
         onClose()
       }}
       onClose={onClose}
+      onPointerDown={(e) => {
+        const dialog = dialogRef.current
+        if (!dialog || e.target !== dialog) {
+          backdropPressRef.current = false
+          return
+        }
+        const rect = dialog.getBoundingClientRect()
+        backdropPressRef.current =
+          e.clientX < rect.left ||
+          e.clientX > rect.right ||
+          e.clientY < rect.top ||
+          e.clientY > rect.bottom
+      }}
       onClick={(e) => {
-        if (e.target === dialogRef.current) onClose()
+        const dialog = dialogRef.current
+        if (!dialog || !backdropPressRef.current || e.target !== dialog) {
+          backdropPressRef.current = false
+          return
+        }
+        backdropPressRef.current = false
+        const rect = dialog.getBoundingClientRect()
+        if (
+          e.clientX < rect.left ||
+          e.clientX > rect.right ||
+          e.clientY < rect.top ||
+          e.clientY > rect.bottom
+        ) {
+          onClose()
+        }
       }}
       aria-label="Xem ảnh phóng to"
       className="fixed inset-0 m-auto max-h-[94dvh] max-w-[94vw] overflow-visible bg-transparent p-0 backdrop:bg-black/80 backdrop:backdrop-blur-xs"
@@ -86,12 +119,20 @@ export function ImageLightbox({
             </button>
           )}
 
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src={resolveCommunityMediaUrl(current.url)}
-            alt={current.alt || "Ảnh phóng to"}
-            className="max-h-[82dvh] max-w-[88vw] rounded-xl object-contain shadow-2xl"
-          />
+          {imgFailed ? (
+            <div className="flex h-[240px] w-[min(420px,84vw)] items-center justify-center rounded-xl border border-white/15 bg-black/70 px-6 text-center text-[13px] text-white/80">
+              Không thể tải hình ảnh này.
+            </div>
+          ) : (
+            /* eslint-disable-next-line @next/next/no-img-element */
+            <img
+              src={currentSrc}
+              alt={current.alt || "Ảnh phóng to"}
+              referrerPolicy="no-referrer"
+              onError={() => setFailedUrls((prev) => new Set(prev).add(currentSrc))}
+              className="max-h-[82dvh] max-w-[88vw] rounded-xl object-contain shadow-2xl"
+            />
+          )}
 
           {images.length > 1 && (
             <button

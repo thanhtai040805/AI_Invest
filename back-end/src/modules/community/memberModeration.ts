@@ -68,9 +68,9 @@ export interface ModerationDecision {
 }
 
 const PUMP_DUMP_PATTERNS: Array<{ code: string; re: RegExp }> = [
-  { code: 'PUMP_KEO', re: /\b(?:kèo\s+(?:thơm|ngon|chắc|vip|nội bộ)|phím hàng|lái kéo|đội lái)\b/i },
-  { code: 'ROOM_VIP', re: /\b(?:room\s*vip|nhóm\s*vip|group\s*vip|vào\s*room|vào\s*nhóm\s*kín)\b/i },
-  { code: 'GUARANTEED_RETURN', re: /\b(?:x2|x3|x5|x10)\s*tài\s*khoản|\bcam\s*kết\s*lãi|\bbao\s*lãi|\blãi\s*chắc\s*chắn/i },
+  { code: 'PUMP_KEO', re: /(?<![\p{L}\p{N}_])(?:kèo\s+(?:thơm|ngon|chắc|vip|nội bộ)|phím hàng|lái kéo|đội lái)(?![\p{L}\p{N}_])/iu },
+  { code: 'ROOM_VIP', re: /(?<![\p{L}\p{N}_])(?:room\s*vip|nhóm\s*vip|group\s*vip|vào\s*room|vào\s*nhóm\s*kín)(?![\p{L}\p{N}_])/iu },
+  { code: 'GUARANTEED_RETURN', re: /(?<![\p{L}\p{N}_])(?:(?:x2|x3|x5|x10)\s*tài\s*khoản|cam\s*kết\s*lãi|bao\s*lãi|lãi\s*chắc\s*chắn)(?![\p{L}\p{N}_])/iu },
   { code: 'EXTERNAL_INVITE_LINK', re: /(?:zalo\.me|t\.me|telegram\.me|bit\.ly)\/\S+/i },
   { code: 'PHONE_SOLICITATION', re: /(?:zalo|lh|liên hệ|ib|inbox|sđt|hotline)[\s:.-]*(?:\+84|0)[35789](?:[\s.-]?\d){8}\b/i },
 ];
@@ -136,7 +136,7 @@ const REGEX_CLAIM_SPECS: Array<{
   { metric: 'NET_MARGIN', re: /biên\s+(?:lợi nhuận\s+)?ròng[^0-9+-]{0,18}([+-]?\d+(?:[.,]\d+)?)\s*%/gi, defaultUnit: '%' },
   { metric: 'EARNINGS_YOY', re: /(?:lnst|lợi nhuận(?:\s+sau thuế)?)[^0-9+-]{0,24}(?:tăng|giảm|yoy|đạt)[^0-9+-]{0,10}([+-]?\d+(?:[.,]\d+)?)\s*%/gi, defaultUnit: '%' },
   { metric: 'REVENUE_YOY', re: /doanh thu[^0-9+-]{0,24}(?:tăng|giảm|yoy|đạt)[^0-9+-]{0,10}([+-]?\d+(?:[.,]\d+)?)\s*%/gi, defaultUnit: '%' },
-  { metric: 'DEBT_EQUITY', re: /\b(?:d\s*\/\s*e|nợ\s*\/\s*vốn chủ)\b[^0-9+-]{0,16}([+-]?\d+(?:[.,]\d+)?)\s*(x|lần)?/gi, defaultUnit: 'x' },
+  { metric: 'DEBT_EQUITY', re: /(?<![\p{L}\p{N}_])(?:d\s*\/\s*e|nợ\s*\/\s*vốn chủ)(?![\p{L}\p{N}_])[^0-9+-]{0,16}([+-]?\d+(?:[.,]\d+)?)\s*(x|lần)?/giu, defaultUnit: 'x' },
   { metric: 'DIVIDEND_YIELD', re: /(?:tỉ suất|tỷ suất|lợi suất)\s+cổ tức[^0-9+-]{0,16}([+-]?\d+(?:[.,]\d+)?)\s*%/gi, defaultUnit: '%' },
 ];
 

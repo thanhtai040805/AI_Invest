@@ -7,6 +7,7 @@
 
 import prisma from '../../config/database';
 import { config } from '../../config';
+import { redisService } from '../../services/redis.service';
 import {
   xkiroCommunityLlmService,
   type XkiroCommunityLlmService,
@@ -152,6 +153,8 @@ export async function runNewsTriageBatch(
   const industryBySymbol = new Map(stocks.map((s) => [s.symbol.toUpperCase(), s.industry]));
 
   // Backfill community_tier on legacy rows and filter strictly to CANDIDATE items
+  const SHADOW_TRIAGE_TTL_SEC = 7 * 24 * 60 * 60;
+  const isShadowOnly = mode === 'shadow' && !options.forceRun;
   const toTriage: typeof rawCandidates = [];
   for (const row of rawCandidates) {
     const decision = classifyIngest(row.title);
@@ -164,6 +167,13 @@ export async function runNewsTriageBatch(
         .catch(() => {});
     }
     if (decision.tier !== 'CANDIDATE') continue;
+    if (isShadowOnly && redisService.isConnected()) {
+      const alreadyShadowed = await redisService
+        .getClient()
+        .get(`community:triage:shadow:${row.id}`)
+        .catch(() => null);
+      if (alreadyShadowed) continue;
+    }
     toTriage.push(row);
     if (toTriage.length >= limit) break;
   }
@@ -249,6 +259,16 @@ export async function runNewsTriageBatch(
             err instanceof Error ? err.message : err,
           );
         });
+    } else if (redisService.isConnected()) {
+      await redisService
+        .getClient()
+        .set(
+          `community:triage:shadow:${doc.id}`,
+          JSON.stringify({ docId: doc.id, symbol, output, triagedAt: new Date().toISOString() }),
+          'EX',
+          SHADOW_TRIAGE_TTL_SEC,
+        )
+        .catch(() => {});
     }
 
     succeeded += 1;

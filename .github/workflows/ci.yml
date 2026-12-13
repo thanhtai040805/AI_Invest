@@ -31,6 +31,7 @@ jobs:
       - run: npx prisma generate
       - run: npm run build
       - run: npm run test:critical
+      - run: npm run test:community-desk
       - run: npm audit --omit=dev --audit-level=high
 
   frontend:
@@ -48,6 +49,7 @@ jobs:
           cache-dependency-path: front-end/package-lock.json
       - run: npm ci
       - run: npm run test:market
+      - run: npm run test:community
       - run: npm run build
         env:
           NEXT_TELEMETRY_DISABLED: 1

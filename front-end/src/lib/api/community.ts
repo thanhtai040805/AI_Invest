@@ -34,7 +34,7 @@ export interface PostPollDto {
   options: PostPollOptionDto[]
   totalVotes: number
   endsAt: string | null
-  expired: boolean
+  isExpired: boolean
   myOptionId: string | null
 }
 
@@ -463,6 +463,32 @@ export const communityApi = {
 
   profile: (id: string) =>
     apiClient.get<AnalystProfileResponse>(`/community/profile/${encodeURIComponent(id)}`).then((r) => r.data),
+
+  postDetail: (postId: string) =>
+    apiClient
+      .get<{
+        id: string
+        authorId: string
+        content: string
+        taggedSymbols: string[]
+        stanceTag: PostStanceTag | null
+        postKind: string
+        status?: string
+        likesCount: number
+        commentsCount: number
+        createdAt: string
+        author: { id: string; displayName?: string | null }
+        headline?: string | null
+        coverImage?: string | null
+        digestType?: string | null
+        periodLabel?: string | null
+        sourceNote?: string | null
+        images?: PostImageAttachment[]
+        authorIsAi?: boolean
+        aiReplyHidden?: boolean
+        canHideAiReply?: boolean
+      }>(`/community/posts/${encodeURIComponent(postId)}`)
+      .then((r) => r.data),
 
   postComments: (postId: string, sort: "top" | "new" = "top") =>
     apiClient

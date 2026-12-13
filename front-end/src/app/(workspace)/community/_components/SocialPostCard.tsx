@@ -471,6 +471,7 @@ export function SocialPostCard({
                 alt={entry.headline || "Ảnh minh họa sự kiện"}
                 loading="lazy"
                 decoding="async"
+                referrerPolicy="no-referrer"
                 onError={() => setCoverFailed(true)}
                 className="max-h-[340px] w-full object-cover transition-transform duration-200 group-hover:scale-[1.01]"
               />
@@ -515,7 +516,7 @@ export function SocialPostCard({
         {primarySymbol && val && (val.price != null || val.pe != null) && (
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-xl bg-soft/45 px-3 py-2 font-mono tnum text-[12px] text-secondary">
             <Link
-              to={`/company/${encodeURIComponent(primarySymbol)}`}
+              to={`/stock/${encodeURIComponent(primarySymbol)}`}
               className="font-semibold text-ink hover:text-mineral hover:underline"
             >
               ${primarySymbol}
@@ -600,6 +601,7 @@ export function SocialPostCard({
                     alt=""
                     loading="lazy"
                     decoding="async"
+                    referrerPolicy="no-referrer"
                     onError={() => setQuoteImgFailed(true)}
                     className="h-full w-full object-cover"
                   />
@@ -653,10 +655,11 @@ export function SocialPostCard({
           <button
             type="button"
             onClick={() => onOpenComments(entry)}
+            aria-label={entry.commentsCount > 0 ? `Bình luận (${entry.commentsCount})` : "Bình luận"}
             className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-[12.5px] font-medium text-secondary transition-colors hover:bg-soft/70 hover:text-ink active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-mineral cursor-pointer"
           >
             <MessageCircle className="h-[15px] w-[15px]" aria-hidden />
-            <span>Bình luận</span>
+            <span className="hidden sm:inline">Bình luận</span>
             {entry.commentsCount > 0 && (
               <span className="font-mono tnum text-[12px]">{entry.commentsCount}</span>
             )}

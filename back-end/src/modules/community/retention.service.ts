@@ -250,8 +250,17 @@ export async function runCommunityRetention(
       r4Count = res.count;
     }
     if (oldDraftPosts.length > 0) {
-      const res = await prisma.post.deleteMany({
-        where: { id: { in: oldDraftPosts.map((p) => p.id) } },
+      const draftIds = oldDraftPosts.map((p) => p.id);
+      const res = await prisma.$transaction(async (tx: any) => {
+        await tx.comment.deleteMany({ where: { postId: { in: draftIds } } });
+        await tx.reaction.deleteMany({ where: { postId: { in: draftIds } } });
+        if (tx.communityStory?.updateMany) {
+          await tx.communityStory.updateMany({
+            where: { postId: { in: draftIds } },
+            data: { postId: null, status: 'EXPIRED' },
+          });
+        }
+        return tx.post.deleteMany({ where: { id: { in: draftIds } } });
       });
       r5Count = res.count;
     }

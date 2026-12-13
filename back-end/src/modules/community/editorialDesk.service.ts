@@ -302,11 +302,12 @@ export async function runStoryRankingPass(
     upserted.push(saved);
   }
 
-  // Expire unselected CANDIDATE stories older than 24h
+  // Expire unselected CANDIDATE and stale unpublished SELECTED stories older than 24h
   await prisma.communityStory
     .updateMany({
       where: {
-        status: 'CANDIDATE',
+        status: { in: ['CANDIDATE', 'SELECTED'] },
+        postId: null,
         createdAt: { lt: new Date(now.getTime() - 24 * 60 * 60 * 1000) },
       },
       data: { status: 'EXPIRED' },
@@ -367,7 +368,11 @@ export async function runEditorialPublishPass(
       select: { id: true, createdAt: true, metadata: true },
     }),
     prisma.communityStory.findMany({
-      where: { status: 'SELECTED', postId: null },
+      where: {
+        status: 'SELECTED',
+        postId: null,
+        createdAt: { gte: new Date(now.getTime() - 24 * 60 * 60 * 1000) },
+      },
       orderBy: { score: 'desc' },
       take: 8,
     }),
@@ -471,7 +476,7 @@ export async function runEditorialPublishPass(
       votesSplit: evidence.votesSplit,
       lastPublishedFormat: rollingLastFormat,
       counterViewCountToday: rollingCounterCount,
-      forceSessionBrief: false,
+      forceSessionBrief: cadence.forceSessionBrief && published + drafted === 0,
     });
 
     const gen = await generateVerifiedAiPost(evidence.packet, format, centralQuestion, {

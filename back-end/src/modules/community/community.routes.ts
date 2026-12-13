@@ -37,7 +37,7 @@ router.get('/profile/:id', optionalAuth, communityController.getProfile);
 // Member Posts / Edit / Delete / Bookmarks / Polls / Moderation Review / AI Reply Hide / Threaded Comments / Multi-Reactions
 router.get('/posts', communityController.getPosts);
 router.post('/posts', authMiddleware, communityPostWriteLimiter, communityController.createPost);
-router.get('/posts/:id', communityController.getPost);
+router.get('/posts/:id', optionalAuth, communityController.getPost);
 router.patch('/posts/:id', authMiddleware, communityController.updatePost);
 router.delete('/posts/:id', authMiddleware, communityController.deletePost);
 router.post('/posts/:id/bookmark', authMiddleware, communityController.toggleBookmark);

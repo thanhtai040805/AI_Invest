@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { BarChart3, Bookmark, ImagePlus, Newspaper, Search, X } from "lucide-react"
 import { Link } from "@/lib/router"
 import { useAuth } from "@/lib/auth"
@@ -82,14 +82,26 @@ export default function CommunityPage() {
 
   // Optimistic local overrides so edit/delete/comment/bookmark feel instant
   const [removedPostIds, setRemovedPostIds] = useState<Set<string>>(() => new Set())
+  const [unsavedPostIds, setUnsavedPostIds] = useState<Set<string>>(() => new Set())
+  const [hiddenAiPostIds, setHiddenAiPostIds] = useState<Set<string>>(() => new Set())
   const [approvedPostIds, setApprovedPostIds] = useState<Set<string>>(() => new Set())
   const [commentCountOverrides, setCommentCountOverrides] = useState<Record<string, number>>({})
   const [editedPostOverrides, setEditedPostOverrides] = useState<
     Record<
       string,
-      { content: string; stanceTag: PostStanceTag | null; images: PostImageAttachment[]; editedAt: string }
+      {
+        content: string
+        taggedSymbols?: string[]
+        stanceTag: PostStanceTag | null
+        status?: string
+        images: PostImageAttachment[]
+        editedAt: string
+      }
     >
   >({})
+  const streamMoreGenRef = useRef(0)
+  const wireMoreGenRef = useRef(0)
+  const deepLinkHandledRef = useRef(false)
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -106,32 +118,49 @@ export default function CommunityPage() {
   }, [statusMessage])
 
   const streamTabParam: StreamTabType = activeTab === "news" ? "hot" : activeTab
-  const streamKey = `${streamTabParam}:${symbolFilter}:${searchQuery}`
+  const streamKey = `${streamTabParam}:${symbolFilter}:${searchQuery}:${user?.id ?? "anon"}`
   const wireKey = `${wireFilter}:${symbolFilter}:${searchQuery}`
 
-  const streamResource = useResource<CommunityStreamResponse>(
-    () =>
-      communityApi.stream({
+  const streamResource = useResource<{ key: string; data: CommunityStreamResponse }>(
+    async () => {
+      const data = await communityApi.stream({
         tab: streamTabParam,
         symbol: symbolFilter || undefined,
         q: searchQuery || undefined,
         offset: 0,
         limit: 15,
-      }),
+      })
+      return { key: streamKey, data }
+    },
     [streamTabParam, symbolFilter, searchQuery, user?.id],
   )
 
-  const wireResource = useResource<LiveNewsWireResponse>(
-    () =>
-      communityApi.wire({
+  const wireResource = useResource<{ key: string; data: LiveNewsWireResponse }>(
+    async () => {
+      const data = await communityApi.wire({
         filter: wireFilter,
         symbol: symbolFilter || undefined,
         q: searchQuery || undefined,
         offset: 0,
         limit: 20,
-      }),
+      })
+      return { key: wireKey, data }
+    },
     [wireFilter, symbolFilter, searchQuery],
   )
+
+  const streamData = streamResource.data?.key === streamKey ? streamResource.data.data : null
+  const wireData = wireResource.data?.key === wireKey ? wireResource.data.data : null
+  const isStreamLoading = streamResource.loading || (streamResource.fetching && !streamData)
+  const isWireLoading = wireResource.loading || (wireResource.fetching && !wireData)
+  const streamErrorMessage =
+    !isStreamLoading && streamResource.error
+      ? extractApiErrorMessage(streamResource.error, "Không thể tải luồng Cộng đồng.")
+      : null
+  const wireErrorMessage =
+    !isWireLoading && wireResource.error
+      ? extractApiErrorMessage(wireResource.error, "Không thể tải tin thị trường.")
+      : null
 
   const auxResource = useResource<{
     snapshot: { stocks?: SnapshotStockRow[] } | null
@@ -151,7 +180,7 @@ export default function CommunityPage() {
     nextOffset: number | null
     hasMore: boolean | null
   }>({ key: "", items: [], nextOffset: null, hasMore: null })
-  const [loadingMoreStream, setLoadingMoreStream] = useState(false)
+  const [loadingMoreStreamKey, setLoadingMoreStreamKey] = useState<string | null>(null)
 
   const [extraWire, setExtraWire] = useState<{
     key: string
@@ -159,7 +188,9 @@ export default function CommunityPage() {
     nextOffset: number | null
     hasMore: boolean | null
   }>({ key: "", items: [], nextOffset: null, hasMore: null })
-  const [loadingMoreWire, setLoadingMoreWire] = useState(false)
+  const [loadingMoreWireKey, setLoadingMoreWireKey] = useState<string | null>(null)
+  const loadingMoreStream = loadingMoreStreamKey === streamKey
+  const loadingMoreWire = loadingMoreWireKey === wireKey
 
   const changeBySymbol = useMemo(() => {
     const map = new Map<string, number>()
@@ -257,13 +288,94 @@ export default function CommunityPage() {
     }
   }
 
+  // Invalidate any in-flight load-more pagination when the active filter/tab changes
+  useEffect(() => {
+    streamMoreGenRef.current += 1
+  }, [streamKey])
+
+  useEffect(() => {
+    wireMoreGenRef.current += 1
+  }, [wireKey])
+
+  // Support shared deep-links `/community?post=<id>` by opening the post discussion sheet
+  useEffect(() => {
+    if (deepLinkHandledRef.current || typeof window === "undefined") return
+    const postId = new URLSearchParams(window.location.search).get("post")?.trim()
+    if (!postId) return
+    deepLinkHandledRef.current = true
+    let cancelled = false
+
+    communityApi
+      .postDetail(postId)
+      .then((detail) => {
+        if (cancelled) return
+        const kind: StreamPostEntry["kind"] =
+          detail.postKind === "AI_DIGEST"
+            ? "AI_DIGEST"
+            : detail.postKind === "AI_BRIEF"
+              ? "AI_BRIEF"
+              : "USER_THESIS"
+        setCommentsPost({
+          kind,
+          id: detail.id,
+          status: detail.status ?? "PUBLISHED",
+          pinned: false,
+          hotScore: 0,
+          authorId: detail.authorId,
+          authorName: detail.author?.displayName || (detail.authorIsAi ? "AIInvest Research" : "Nhà đầu tư"),
+          authorIsAi: Boolean(detail.authorIsAi),
+          authorPlanCode: null,
+          content: detail.content,
+          taggedSymbols: detail.taggedSymbols ?? [],
+          postType: null,
+          stanceTag: detail.stanceTag ?? null,
+          format: null,
+          digestType: detail.digestType ?? null,
+          periodLabel: detail.periodLabel ?? null,
+          sourceNote: detail.sourceNote ?? null,
+          headline: detail.headline ?? null,
+          coverImage: detail.coverImage ?? null,
+          impactLean: null,
+          criticAvg: null,
+          moderationFlags: [],
+          dataSnapshot: null,
+          liveValuation: null,
+          quotedArticle: null,
+          quotedPost: null,
+          counterCount: 0,
+          likesCount: detail.likesCount ?? 0,
+          likedByMe: false,
+          images: detail.images ?? [],
+          poll: null,
+          commentsCount: detail.commentsCount ?? 0,
+          topComments: [],
+          reactions: null,
+          myVote: null,
+          aiReplyHidden: Boolean(detail.aiReplyHidden),
+          canHideAiReply: Boolean(detail.canHideAiReply),
+          createdAt: detail.createdAt,
+        })
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setStatusMessage("Bài viết được chia sẻ không tồn tại hoặc đã bị gỡ.")
+        }
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   const handleLoadMoreStream = async () => {
     const nextOffset =
       extraStream.key === streamKey && extraStream.nextOffset != null
         ? extraStream.nextOffset
-        : streamResource.data?.nextOffset ?? 0
+        : streamData?.nextOffset ?? 0
     if (loadingMoreStream) return
-    setLoadingMoreStream(true)
+    const gen = ++streamMoreGenRef.current
+    const targetKey = streamKey
+    setLoadingMoreStreamKey(targetKey)
     try {
       const res = await communityApi.stream({
         tab: streamTabParam,
@@ -272,16 +384,21 @@ export default function CommunityPage() {
         offset: nextOffset,
         limit: 15,
       })
+      if (streamMoreGenRef.current !== gen) return
       setExtraStream((prev) => ({
-        key: streamKey,
-        items: prev.key === streamKey ? [...prev.items, ...res.items] : res.items,
+        key: targetKey,
+        items: prev.key === targetKey ? [...prev.items, ...res.items] : res.items,
         nextOffset: res.nextOffset,
         hasMore: res.hasMore,
       }))
     } catch (err) {
-      setStatusMessage(extractApiErrorMessage(err, "Không thể tải thêm bài viết."))
+      if (streamMoreGenRef.current === gen) {
+        setStatusMessage(extractApiErrorMessage(err, "Không thể tải thêm bài viết."))
+      }
     } finally {
-      setLoadingMoreStream(false)
+      if (streamMoreGenRef.current === gen) {
+        setLoadingMoreStreamKey(null)
+      }
     }
   }
 
@@ -289,9 +406,11 @@ export default function CommunityPage() {
     const nextOffset =
       extraWire.key === wireKey && extraWire.nextOffset != null
         ? extraWire.nextOffset
-        : wireResource.data?.nextOffset ?? 0
+        : wireData?.nextOffset ?? 0
     if (loadingMoreWire) return
-    setLoadingMoreWire(true)
+    const gen = ++wireMoreGenRef.current
+    const targetKey = wireKey
+    setLoadingMoreWireKey(targetKey)
     try {
       const res = await communityApi.wire({
         filter: wireFilter,
@@ -300,36 +419,49 @@ export default function CommunityPage() {
         offset: nextOffset,
         limit: 20,
       })
+      if (wireMoreGenRef.current !== gen) return
       setExtraWire((prev) => ({
-        key: wireKey,
-        items: prev.key === wireKey ? [...prev.items, ...res.items] : res.items,
+        key: targetKey,
+        items: prev.key === targetKey ? [...prev.items, ...res.items] : res.items,
         nextOffset: res.nextOffset,
         hasMore: res.hasMore,
       }))
     } catch (err) {
-      setStatusMessage(extractApiErrorMessage(err, "Không thể tải thêm tin thị trường."))
+      if (wireMoreGenRef.current === gen) {
+        setStatusMessage(extractApiErrorMessage(err, "Không thể tải thêm tin thị trường."))
+      }
     } finally {
-      setLoadingMoreWire(false)
+      if (wireMoreGenRef.current === gen) {
+        setLoadingMoreWireKey(null)
+      }
     }
   }
 
   const combinedStreamItems = useMemo(() => {
-    const base = streamResource.data?.items ?? []
+    const base = streamData?.items ?? []
     const extra = extraStream.key === streamKey ? extraStream.items : []
     const seen = new Set<string>()
     const merged: CommunityStreamEntry[] = []
     for (const item of [...base, ...extra]) {
       if (item.kind === "STORY" || seen.has(item.id) || removedPostIds.has(item.id)) continue
+      if (activeTab === "saved" && unsavedPostIds.has(item.id)) continue
       seen.add(item.id)
       const edited = editedPostOverrides[item.id]
       const countOverride = commentCountOverrides[item.id]
-      const status = approvedPostIds.has(item.id) ? "PUBLISHED" : item.status
+      const aiHidden = hiddenAiPostIds.has(item.id) || item.aiReplyHidden
+      const status = approvedPostIds.has(item.id)
+        ? "PUBLISHED"
+        : edited?.status ?? item.status
       merged.push({
         ...item,
         status,
+        aiReplyHidden: aiHidden,
+        canHideAiReply: aiHidden ? false : item.canHideAiReply,
+        topComments: aiHidden ? item.topComments.filter((c) => !c.authorIsAi) : item.topComments,
         ...(edited
           ? {
               content: edited.content,
+              taggedSymbols: edited.taggedSymbols ?? item.taggedSymbols,
               stanceTag: edited.stanceTag,
               images: edited.images,
               editedAt: edited.editedAt,
@@ -340,17 +472,20 @@ export default function CommunityPage() {
     }
     return merged
   }, [
-    streamResource.data?.items,
+    streamData?.items,
     extraStream,
     streamKey,
+    activeTab,
     removedPostIds,
+    unsavedPostIds,
+    hiddenAiPostIds,
     approvedPostIds,
     editedPostOverrides,
     commentCountOverrides,
   ])
 
   const combinedWireItems = useMemo(() => {
-    const base = wireResource.data?.items ?? []
+    const base = wireData?.items ?? []
     const extra = extraWire.key === wireKey ? extraWire.items : []
     const seen = new Set<number>()
     const out: LiveNewsWireResponse["items"] = []
@@ -360,17 +495,17 @@ export default function CommunityPage() {
       out.push(item)
     }
     return out
-  }, [wireResource.data?.items, extraWire, wireKey])
+  }, [wireData?.items, extraWire, wireKey])
 
   const streamHasMore =
     extraStream.key === streamKey && extraStream.hasMore !== null
       ? extraStream.hasMore
-      : streamResource.data?.hasMore ?? false
+      : streamData?.hasMore ?? false
 
   const wireHasMore =
     extraWire.key === wireKey && extraWire.hasMore !== null
       ? extraWire.hasMore
-      : wireResource.data?.hasMore ?? false
+      : wireData?.hasMore ?? false
 
   const handleSelectSymbol = (sym: string) => {
     const upper = sym.trim().toUpperCase()
@@ -500,6 +635,7 @@ export default function CommunityPage() {
                 <input
                   type="search"
                   autoFocus
+                  maxLength={80}
                   value={searchInput}
                   onChange={(e) => setSearchInput(e.target.value)}
                   placeholder="Tìm $MÃ, bài viết…"
@@ -556,9 +692,10 @@ export default function CommunityPage() {
           <NewsTabList
             filter={wireFilter}
             items={combinedWireItems}
-            adminFilings={wireResource.data?.adminFilings ?? []}
-            adminFilingsCount={wireResource.data?.adminFilingsCount ?? 0}
-            loading={wireResource.loading}
+            adminFilings={wireData?.adminFilings ?? []}
+            adminFilingsCount={wireData?.adminFilingsCount ?? 0}
+            loading={isWireLoading}
+            error={wireErrorMessage}
             hasMore={wireHasMore}
             loadingMore={loadingMoreWire}
             onChangeFilter={setWireFilter}
@@ -566,10 +703,11 @@ export default function CommunityPage() {
             onOpenReader={(docId, tab) => setReaderState({ docId, tab })}
             onQuoteArticle={handleQuoteArticle}
             onLoadMore={() => void handleLoadMoreWire()}
+            onRetry={() => void wireResource.reload()}
           />
         ) : (
           <section aria-label="Bảng tin Cộng đồng" className="space-y-6">
-            {streamResource.loading && combinedStreamItems.length === 0 ? (
+            {isStreamLoading && combinedStreamItems.length === 0 ? (
               <div className="space-y-5">
                 {[0, 1, 2].map((i) => (
                   <div
@@ -587,6 +725,17 @@ export default function CommunityPage() {
                     <div className="h-4 w-2/3 rounded bg-soft/70 animate-pulse" />
                   </div>
                 ))}
+              </div>
+            ) : streamErrorMessage && combinedStreamItems.length === 0 ? (
+              <div role="alert" className="rounded-2xl border border-line bg-surface p-8 text-center space-y-3">
+                <p className="text-[13.5px] text-loss">{streamErrorMessage}</p>
+                <button
+                  type="button"
+                  onClick={() => void streamResource.reload()}
+                  className="inline-flex h-9 items-center justify-center rounded-full border border-line bg-surface px-5 text-[13px] font-medium text-ink hover:border-line-strong cursor-pointer"
+                >
+                  Thử lại
+                </button>
               </div>
             ) : activeTab === "saved" && !isAuthenticated ? (
               <div className="rounded-2xl border border-line bg-surface p-8 text-center space-y-2.5">
@@ -607,7 +756,7 @@ export default function CommunityPage() {
                 </div>
               </div>
             ) : activeTab === "saved" &&
-              (streamResource.data?.savedEmpty || combinedStreamItems.length === 0) ? (
+              (streamData?.savedEmpty || combinedStreamItems.length === 0) ? (
               <div className="rounded-2xl border border-line bg-surface p-8 text-center space-y-2">
                 <Bookmark className="mx-auto h-7 w-7 text-muted" aria-hidden />
                 <h2 className="text-[15.5px] font-semibold text-ink">Chưa có bài viết nào được lưu</h2>
@@ -615,7 +764,7 @@ export default function CommunityPage() {
                   Bấm biểu tượng dấu trang ở góc phải mỗi bài viết để lưu lại cho sau này.
                 </p>
               </div>
-            ) : activeTab === "following" && streamResource.data?.followingEmpty ? (
+            ) : activeTab === "following" && streamData?.followingEmpty ? (
               <div className="rounded-2xl border border-line bg-surface p-8 text-center space-y-2">
                 <h2 className="text-[15.5px] font-semibold text-ink">
                   Danh mục theo dõi của bạn chưa có mã nào
@@ -633,23 +782,13 @@ export default function CommunityPage() {
               </div>
             ) : (
               <>
-                {combinedStreamItems.map((entry, idx) => (
-                  <div
-                    key={entry.id}
-                    style={
-                      idx >= 4
-                        ? {
-                            contentVisibility: "auto",
-                            containIntrinsicSize: "auto none auto 320px",
-                          }
-                        : undefined
-                    }
-                  >
+                {combinedStreamItems.map((entry) => (
+                  <div key={entry.id}>
                     {entry.kind !== "STORY" && (
                       <SocialPostCard
                         entry={entry}
                         isAuthenticated={isAuthenticated}
-                        isAdmin={Boolean(streamResource.data?.isAdmin)}
+                        isAdmin={Boolean(streamData?.isAdmin)}
                         onSelectSymbol={handleSelectSymbol}
                         onOpenReader={(docId, tab) => setReaderState({ docId, tab })}
                         onOpenComments={(post) => setCommentsPost(post)}
@@ -660,9 +799,12 @@ export default function CommunityPage() {
                           setRemovedPostIds((prev) => new Set(prev).add(postId))
                         }}
                         onBookmarkChanged={(postId, bookmarked) => {
-                          if (activeTab === "saved" && !bookmarked) {
-                            setRemovedPostIds((prev) => new Set(prev).add(postId))
-                          }
+                          setUnsavedPostIds((prev) => {
+                            const next = new Set(prev)
+                            if (bookmarked) next.delete(postId)
+                            else next.add(postId)
+                            return next
+                          })
                         }}
                         onReviewPost={handleReviewPost}
                         onNotify={setStatusMessage}
@@ -709,22 +851,31 @@ export default function CommunityPage() {
                 ...prev,
                 [res.postId]: {
                   content: res.updatedContent!,
+                  taggedSymbols: res.updatedTaggedSymbols,
                   stanceTag: res.updatedStance ?? null,
+                  status: res.updatedStatus,
                   images: res.updatedImages ?? [],
                   editedAt: res.editedAt!,
                 },
               }))
-              setStatusMessage("Đã lưu chỉnh sửa bài viết.")
+              if (res.updatedStatus === "HELD") {
+                setStatusMessage("Chỉnh sửa đã được lưu và đang chờ quản trị viên kiểm duyệt lại.")
+                setExtraStream({ key: "", items: [], nextOffset: null, hasMore: null })
+                void streamResource.reload()
+              } else {
+                setStatusMessage("Đã lưu chỉnh sửa bài viết.")
+              }
             } else {
               setStatusMessage(
                 res.held
                   ? "Bài viết đang chờ quản trị viên kiểm duyệt trước khi hiển thị công khai."
                   : "Đã đăng bài viết lên Cộng đồng.",
               )
+              setExtraStream({ key: "", items: [], nextOffset: null, hasMore: null })
               if (activeTab === "news" || activeTab === "saved") {
                 setActiveTab("new")
               }
-              streamResource.reload()
+              void streamResource.reload()
             }
           }}
         />
@@ -746,6 +897,17 @@ export default function CommunityPage() {
           }}
           onHideAiReply={async (postId) => {
             await communityApi.hideAiReply(postId)
+            setHiddenAiPostIds((prev) => new Set(prev).add(postId))
+            setCommentsPost((cur) =>
+              cur && cur.id === postId
+                ? {
+                    ...cur,
+                    aiReplyHidden: true,
+                    canHideAiReply: false,
+                    topComments: cur.topComments.filter((c) => !c.authorIsAi),
+                  }
+                : cur,
+            )
             setStatusMessage("Đã ẩn phản hồi đối chiếu AI trên bài viết của bạn.")
           }}
           onNotify={setStatusMessage}

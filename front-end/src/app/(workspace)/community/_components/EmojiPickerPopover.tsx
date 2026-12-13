@@ -73,7 +73,7 @@ export function EmojiPickerPopover({
     <div
       role="dialog"
       aria-label="Chọn biểu cảm"
-      className={`absolute bottom-full ${align === "right" ? "right-0" : "left-0"} z-30 mb-2 w-[276px] overflow-hidden rounded-2xl border border-line bg-surface shadow-xl`}
+      className={`absolute bottom-full ${align === "right" ? "right-0" : "left-0"} z-30 mb-2 w-[min(276px,calc(100vw-40px))] overflow-hidden rounded-2xl border border-line bg-surface shadow-xl`}
     >
       <div className="flex items-center gap-1 border-b border-line/70 px-2 py-1.5">
         {EMOJI_GROUPS.map((g) => (

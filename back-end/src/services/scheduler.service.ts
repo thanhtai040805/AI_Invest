@@ -326,7 +326,7 @@ export async function queueMemberAiReply(postId: string, now: Date = new Date())
     'member-ai-reply',
     { postId },
     {
-      jobId: `reply:${postId}`,
+      jobId: `reply-${postId}`,
       delay,
       removeOnComplete: 20,
       removeOnFail: 20,

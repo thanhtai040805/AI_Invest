@@ -3,7 +3,7 @@
 import { useState } from "react"
 import { Check } from "lucide-react"
 import type { PostPollDto } from "@/lib/api"
-import { formatPollRemainingVi } from "./mediaClientUtils"
+import { formatPollRemainingVi, isPollExpired } from "./mediaClientUtils"
 
 export function PostPollCard({
   poll,
@@ -17,10 +17,11 @@ export function PostPollCard({
   onNotify: (msg: string) => void
 }) {
   const [votingId, setVotingId] = useState<string | null>(null)
-  const revealResults = Boolean(poll.myOptionId) || poll.expired
+  const expired = isPollExpired(poll)
+  const revealResults = Boolean(poll.myOptionId) || expired
 
   const handleSelect = async (optionId: string) => {
-    if (poll.expired || votingId) return
+    if (expired || votingId) return
     if (!isAuthenticated) {
       onNotify("Đăng nhập để tham gia bình chọn cùng cộng đồng.")
       return
@@ -47,13 +48,13 @@ export function PostPollCard({
             <button
               key={opt.id}
               type="button"
-              disabled={poll.expired || votingId !== null}
+              disabled={expired || votingId !== null}
               onClick={() => void handleSelect(opt.id)}
               className={`relative w-full overflow-hidden rounded-lg border px-3 py-2 text-left text-[13px] transition-colors active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-mineral ${
                 isMine
                   ? "border-mineral/60 bg-surface text-ink font-medium"
                   : "border-line bg-surface/80 text-ink-2 hover:border-line-strong hover:bg-surface"
-              } ${poll.expired ? "cursor-default" : "cursor-pointer"}`}
+              } ${expired ? "cursor-default" : "cursor-pointer"}`}
             >
               {revealResults && (
                 <span
@@ -88,7 +89,7 @@ export function PostPollCard({
         <span className="font-mono tnum">
           {poll.totalVotes} lượt bình chọn
         </span>
-        <span>{formatPollRemainingVi(poll.endsAt, poll.expired)}</span>
+        <span>{formatPollRemainingVi(poll.endsAt, expired)}</span>
       </div>
     </div>
   )

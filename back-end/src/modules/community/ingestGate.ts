@@ -35,8 +35,8 @@ const NON_INVESTMENT_NOISE_PATTERNS: RegExp[] = [
   /thời tiết/i,
   /bão số/i,
   // Personal/family/celebrity lifestyle fluff unrelated to listed company fundamentals
-  /\b(con gái|con trai|ái nữ|quý tử)\s+\d{1,2}\s+tuổi\b/i,
-  /\b(con gái|con trai|ái nữ|quý tử)\s+của\s+(chủ tịch|tỷ phú|đại gia)\b/i,
+  /(?<![\p{L}\p{N}_])(?:con gái|con trai|ái nữ|quý tử)\s+\d{1,2}\s+tuổi(?![\p{L}\p{N}_])/iu,
+  /(?<![\p{L}\p{N}_])(?:con gái|con trai|ái nữ|quý tử)\s+của\s+(?:chủ tịch|tỷ phú|đại gia)(?![\p{L}\p{N}_])/iu,
   /đám cưới|hôn lễ|du lịch nghỉ dưỡng|siêu xe triệu đô|biệt thự triệu đô/i,
   /đầu quân cho\s+(google|meta|apple|amazon|netflix)/i,
 ];

@@ -32,7 +32,7 @@ import { trafficRadarService } from './trafficRadar.service';
 import { ipBlockService } from './ipBlock.service';
 import { adminDataQualityService } from './dataQuality.service';
 import { BillingServiceError, billingService } from '../billing/billing.service';
-import { getCommunityDeskMetrics } from '../community/communityStream.service';
+import { getCommunityDeskMetrics, reviewCommunityPost } from '../community/communityStream.service';
 import {
   ADMIN_ROLES,
   AdminRequest,
@@ -1916,6 +1916,31 @@ router.get(
     try {
       const metrics = await getCommunityDeskMetrics();
       res.json(metrics);
+    } catch (err) {
+      forwardRouteError(err, res, next);
+    }
+  },
+);
+
+router.post(
+  '/community/posts/:id/review',
+  requireAdminPermission('community:moderate'),
+  async (req: AdminRequest, res: Response, next: NextFunction) => {
+    try {
+      const postId = String(req.params.id || '').trim();
+      const action = req.body?.action === 'APPROVE' ? 'APPROVE' : req.body?.action === 'REJECT' ? 'REJECT' : null;
+      if (!postId || !action) {
+        res.status(400).json({ error: 'Invalid post review payload.' });
+        return;
+      }
+      const reason = typeof req.body?.reason === 'string' ? req.body.reason.slice(0, 300) : undefined;
+      const result = await reviewCommunityPost({
+        adminUserId: req.adminSession!.userId,
+        postId,
+        action,
+        reason,
+      });
+      res.json(result);
     } catch (err) {
       forwardRouteError(err, res, next);
     }

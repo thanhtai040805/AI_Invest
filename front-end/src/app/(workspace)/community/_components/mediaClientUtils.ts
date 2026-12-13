@@ -202,6 +202,16 @@ export function tokenizeRichText(text: string): RichTextSegment[] {
   return segments
 }
 
+export function isPollExpired(
+  poll: { isExpired?: boolean; endsAt?: string | null },
+  nowMs = Date.now(),
+): boolean {
+  if (poll.isExpired) return true
+  if (!poll.endsAt) return false
+  const endsMs = Date.parse(poll.endsAt)
+  return Number.isFinite(endsMs) && endsMs <= nowMs
+}
+
 export function formatPollRemainingVi(endsAt?: string | null, expired?: boolean): string {
   if (expired) return "Đã kết thúc"
   if (!endsAt) return "Đang mở"

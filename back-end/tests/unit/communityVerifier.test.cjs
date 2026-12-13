@@ -106,3 +106,26 @@ test('L1: fenceUntrusted neutralizes spoofed delimiters before wrapping untruste
   const inner = fenced.split('\n').slice(1, -1).join('\n');
   assert.doesNotMatch(inner, /<<<|>>>/);
 });
+
+test('L1: verifyAiText catches Vietnamese diacritic advice and judgmental phrases using Unicode boundaries', () => {
+  const baseOpts = {
+    facts: SAMPLE_FACTS,
+    allowedSymbols: ['TCB'],
+    requireSingleClosingQuestion: true,
+  };
+
+  const diemMua = verifyAiText('Với P/E 8,3x [F2], đây là điểm mua hấp dẫn cho $TCB. Anh chị thấy sao?', baseOpts);
+  assert.ok(diemMua.failures.some((f) => f.code === 'ADVICE_LANGUAGE'), 'Must catch "điểm mua"');
+
+  const namGiu = verifyAiText('Với ROE 15,2% [F4], khuyến nghị nắm giữ $TCB dài hạn. Anh chị nghĩ sao?', baseOpts);
+  assert.ok(namGiu.failures.some((f) => f.code === 'ADVICE_LANGUAGE'), 'Must catch "khuyến nghị nắm giữ"');
+
+  const nenNamGiu = verifyAiText('Với ROE 15,2% [F4], nhà đầu tư nên nắm giữ $TCB dài hạn. Anh chị nghĩ sao?', baseOpts);
+  assert.ok(nenNamGiu.failures.some((f) => f.code === 'ADVICE_LANGUAGE'), 'Must catch "nên nắm giữ"');
+
+  const voLy = verifyAiText('Nhận định này quá vô lý khi P/E $TCB là 8,3x [F2]. Bạn nghĩ sao?', {
+    ...baseOpts,
+    checkJudgmentalTone: true,
+  });
+  assert.ok(voLy.failures.some((f) => f.code === 'JUDGMENTAL_TONE'), 'Must catch "vô lý"');
+});

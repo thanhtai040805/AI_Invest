@@ -339,3 +339,55 @@ test('L1: Event-Driven Earnings Radar enforces >=10 filings gate and separates Q
   assert.match(radar.markdownTable, /\$WARN/);
   assert.match(radar.markdownTable, /Cảnh báo Beneish/);
 });
+
+test('L1: Insider digest parses Vietnamese "Bán" rows and Dividend filter preserves non-cash slots past 10 cash rows', () => {
+  const vnSell = buildInsiderDigestTable([
+    {
+      symbol: 'VHM',
+      traderName: 'Nguyễn Văn B',
+      traderPosition: 'Phó TGĐ',
+      tradeType: 'Bán',
+      quantity: 1_500_000,
+      closeVnd: 40_000,
+      tradeDate: '2026-12-10',
+    },
+  ]);
+  assert.ok(vnSell, 'Vietnamese "Bán" row MUST NOT be silently dropped');
+  assert.deepEqual(vnSell.symbols, ['VHM']);
+  assert.match(vnSell.markdownTable, /\$VHM/);
+  assert.match(vnSell.markdownTable, /Bán/);
+
+  // 12 high-yield cash dividends + 1 RIGHTS + 1 STOCK_DIVIDEND: non-cash MUST survive without premature slice(0, 10)
+  const manyCash = Array.from({ length: 12 }, (_, i) => ({
+    symbol: `C${i + 1}`,
+    actionType: 'DIVIDEND',
+    valueVnd: 3000 - i * 50,
+    closeVnd: 30000,
+    actionDate: `2026-12-${String(10 + i).padStart(2, '0')}`,
+    recordDate: `2026-12-${String(11 + i).padStart(2, '0')}`,
+  }));
+  const divRes = buildDividendCalendarTable([
+    ...manyCash,
+    {
+      symbol: 'RTS',
+      actionType: 'RIGHTS',
+      valueVnd: null,
+      ratioPct: 50,
+      closeVnd: 25000,
+      actionDate: '2026-12-20',
+      recordDate: '2026-12-21',
+    },
+    {
+      symbol: 'STK',
+      actionType: 'STOCK_DIVIDEND',
+      valueVnd: null,
+      ratioPct: 20,
+      closeVnd: 28000,
+      actionDate: '2026-12-21',
+      recordDate: '2026-12-22',
+    },
+  ]);
+  assert.ok(divRes);
+  assert.ok(divRes.symbols.includes('RTS'), 'RIGHTS row must be preserved alongside >=10 cash rows');
+  assert.ok(divRes.symbols.includes('STK'), 'STOCK_DIVIDEND row must be preserved alongside >=10 cash rows');
+});

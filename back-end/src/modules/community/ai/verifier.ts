@@ -74,28 +74,29 @@ const DEFAULT_BANNED_PHRASES: string[] = [
 ];
 
 const ADVICE_LANGUAGE_PATTERNS: RegExp[] = [
-  /\bmua ngay\b/i,
-  /\bnên mua\b/i,
-  /\bnên bán\b/i,
-  /\bđiểm mua\b/i,
-  /\bchốt lời\b/i,
-  /\bcắt lỗ tại\b/i,
-  /\bgiá mục tiêu\b/i,
-  /\bchắc chắn tăng\b/i,
-  /\bchắc chắn giảm\b/i,
-  /\bkhuyến nghị (mua|bán|nắm giữ|giải ngân)\b/i,
-  /\bcanh gom\b/i,
-  /\bnên gom\b/i,
-  /\bx2\b|\bx3\b/i,
+  /(?<![\p{L}\p{N}_])mua ngay(?![\p{L}\p{N}_])/iu,
+  /(?<![\p{L}\p{N}_])nên mua(?![\p{L}\p{N}_])/iu,
+  /(?<![\p{L}\p{N}_])nên bán(?![\p{L}\p{N}_])/iu,
+  /(?<![\p{L}\p{N}_])nên nắm giữ(?![\p{L}\p{N}_])/iu,
+  /(?<![\p{L}\p{N}_])điểm mua(?![\p{L}\p{N}_])/iu,
+  /(?<![\p{L}\p{N}_])chốt lời(?![\p{L}\p{N}_])/iu,
+  /(?<![\p{L}\p{N}_])cắt lỗ tại(?![\p{L}\p{N}_])/iu,
+  /(?<![\p{L}\p{N}_])giá mục tiêu(?![\p{L}\p{N}_])/iu,
+  /(?<![\p{L}\p{N}_])chắc chắn tăng(?![\p{L}\p{N}_])/iu,
+  /(?<![\p{L}\p{N}_])chắc chắn giảm(?![\p{L}\p{N}_])/iu,
+  /(?<![\p{L}\p{N}_])khuyến nghị (?:mua|bán|nắm giữ|giải ngân)(?![\p{L}\p{N}_])/iu,
+  /(?<![\p{L}\p{N}_])canh gom(?![\p{L}\p{N}_])/iu,
+  /(?<![\p{L}\p{N}_])nên gom(?![\p{L}\p{N}_])/iu,
+  /(?<![\p{L}\p{N}_])(?:x2|x3)(?![\p{L}\p{N}_])/iu,
 ];
 
 const JUDGMENTAL_TONE_PATTERNS: RegExp[] = [
-  /\bsai lầm\b/i,
-  /\bthiếu hiểu biết\b/i,
-  /\bngây thơ\b/i,
-  /\bvô lý\b/i,
-  /\bnhầm lẫn nghiêm trọng\b/i,
-  /\bbạn đã sai\b/i,
+  /(?<![\p{L}\p{N}_])sai lầm(?![\p{L}\p{N}_])/iu,
+  /(?<![\p{L}\p{N}_])thiếu hiểu biết(?![\p{L}\p{N}_])/iu,
+  /(?<![\p{L}\p{N}_])ngây thơ(?![\p{L}\p{N}_])/iu,
+  /(?<![\p{L}\p{N}_])vô lý(?![\p{L}\p{N}_])/iu,
+  /(?<![\p{L}\p{N}_])nhầm lẫn nghiêm trọng(?![\p{L}\p{N}_])/iu,
+  /(?<![\p{L}\p{N}_])bạn đã sai(?![\p{L}\p{N}_])/iu,
 ];
 
 const NON_TICKER_ACRONYMS = new Set([

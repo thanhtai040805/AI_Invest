@@ -18,6 +18,7 @@ export function NewsTabList({
   adminFilings,
   adminFilingsCount,
   loading,
+  error,
   hasMore,
   loadingMore,
   onChangeFilter,
@@ -25,12 +26,14 @@ export function NewsTabList({
   onOpenReader,
   onQuoteArticle,
   onLoadMore,
+  onRetry,
 }: {
   filter: WireFilterType
   items: WireItemDto[]
   adminFilings: WireItemDto[]
   adminFilingsCount: number
   loading: boolean
+  error?: string | null
   hasMore: boolean
   loadingMore: boolean
   onChangeFilter: (next: WireFilterType) => void
@@ -38,6 +41,7 @@ export function NewsTabList({
   onOpenReader: (docId: number, tab: ReaderTabKey) => void
   onQuoteArticle: (article: StreamQuotedArticle) => void
   onLoadMore: () => void
+  onRetry?: () => void
 }) {
   const [brokenImages, setBrokenImages] = useState<Set<number>>(() => new Set())
 
@@ -79,6 +83,19 @@ export function NewsTabList({
               <div className="h-4 w-5/6 rounded bg-soft animate-pulse" />
             </div>
           ))}
+        </div>
+      ) : error && items.length === 0 ? (
+        <div role="alert" className="rounded-2xl border border-line bg-surface p-8 text-center space-y-3">
+          <p className="text-[13.5px] text-loss">{error}</p>
+          {onRetry && (
+            <button
+              type="button"
+              onClick={onRetry}
+              className="inline-flex h-9 items-center justify-center rounded-full border border-line bg-surface px-5 text-[13px] font-medium text-ink hover:border-line-strong cursor-pointer"
+            >
+              Thử lại
+            </button>
+          )}
         </div>
       ) : items.length === 0 ? (
         <div className="rounded-2xl border border-line bg-surface p-8 text-center text-[13.5px] text-secondary">
@@ -143,6 +160,7 @@ export function NewsTabList({
                         alt=""
                         loading="lazy"
                         decoding="async"
+                        referrerPolicy="no-referrer"
                         onError={() =>
                           setBrokenImages((prev) => new Set(prev).add(item.docId))
                         }

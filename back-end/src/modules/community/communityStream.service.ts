@@ -27,6 +27,7 @@ import {
   type EvaluatedClaimVerdict,
 } from './memberModeration';
 import { isValidCommunityMediaKey } from './communityMedia.service';
+import { hasAdminPermission, isAdminRole } from '../admin/admin.types';
 
 export type StreamTabType = 'hot' | 'new' | 'following' | 'needs_view' | 'saved';
 export type WireFilterType = 'material' | 'all';
@@ -332,11 +333,12 @@ export function computePostHotScore(params: {
 export async function isUserAdminRole(userId?: string | null): Promise<boolean> {
   if (!userId) return false;
   const user = await prisma.user
-    .findUnique({ where: { id: userId }, select: { role: true } })
+    .findUnique({ where: { id: userId }, select: { role: true, status: true } })
     .catch(() => null);
   if (!user) return false;
+  if (user.status && user.status.toUpperCase() !== 'ACTIVE') return false;
   const role = user.role.toUpperCase();
-  return role === 'ADMIN' || role === 'SUPER_ADMIN' || role === 'MODERATOR';
+  return isAdminRole(role) && hasAdminPermission(role, 'community:moderate');
 }
 
 export async function getCommunityStream(params: {
@@ -403,7 +405,7 @@ export async function getCommunityStream(params: {
       .findMany({
         where: { userId: params.userId },
         orderBy: { createdAt: 'desc' },
-        take: 60,
+        take: Math.max(60, offset + limit + 20),
         select: { postId: true },
       })
       .catch(() => []);
@@ -450,7 +452,22 @@ export async function getCommunityStream(params: {
   }
 
   if (symbolFilter) {
-    postWhere.taggedSymbols = { hasSome: [symbolFilter] };
+    if (tab === 'following') {
+      if (!followingSymbols.includes(symbolFilter)) {
+        return {
+          tab,
+          items: [],
+          nextOffset: 0,
+          hasMore: false,
+          followingEmpty: false,
+          savedEmpty: false,
+          isAdmin,
+        };
+      }
+      postWhere.taggedSymbols = { hasSome: [symbolFilter] };
+    } else {
+      postWhere.taggedSymbols = { hasSome: [symbolFilter] };
+    }
   }
   if (keyword) {
     postWhere.OR = [
@@ -462,7 +479,7 @@ export async function getCommunityStream(params: {
   const posts = await prisma.post.findMany({
     where: postWhere as any,
     orderBy: { createdAt: 'desc' },
-    take: 45,
+    take: Math.max(45, offset + limit + 15),
     include: {
       author: { select: { id: true, email: true, displayName: true, role: true } },
       comments: {
@@ -542,7 +559,7 @@ export async function getCommunityStream(params: {
     quotedPostIds.size > 0
       ? prisma.post
           .findMany({
-            where: { id: { in: Array.from(quotedPostIds) } },
+            where: { id: { in: Array.from(quotedPostIds) }, status: 'PUBLISHED' },
             select: {
               id: true,
               content: true,
@@ -892,8 +909,10 @@ export async function getLiveNewsWire(params: {
 
   const materialItems: WireItemDto[] = [];
   const adminFilings: WireItemDto[] = [];
+  let consumedRaw = 0;
 
   for (const r of rawRows) {
+    consumedRaw += 1;
     const decision = classifyIngest(r.title);
     if (decision.tier === 'SKIP') continue;
     const isAdminWire = decision.tier === 'WIRE' || r.community_tier === 'WIRE';
@@ -921,15 +940,17 @@ export async function getLiveNewsWire(params: {
     } else if (isAdminWire) {
       adminFilings.push(item);
     }
+
+    if (materialItems.length >= limit) break;
   }
 
   return {
     filter,
-    items: materialItems.slice(0, limit),
+    items: materialItems,
     adminFilings: filter === 'material' ? adminFilings.slice(0, 15) : [],
     adminFilingsCount: filter === 'material' ? adminFilings.length : 0,
-    nextOffset: offset + rawRows.length,
-    hasMore: rawRows.length === limit * 3,
+    nextOffset: offset + consumedRaw,
+    hasMore: consumedRaw < rawRows.length || rawRows.length === limit * 3,
   };
 }
 
@@ -1059,7 +1080,15 @@ export async function updateMemberPost(params: {
 }) {
   const existing = await prisma.post.findUnique({
     where: { id: params.postId },
-    select: { id: true, authorId: true, postKind: true, metadata: true, stanceTag: true },
+    select: {
+      id: true,
+      authorId: true,
+      postKind: true,
+      status: true,
+      taggedSymbols: true,
+      metadata: true,
+      stanceTag: true,
+    },
   });
   if (!existing) throw new CommunityError(404, 'POST_NOT_FOUND', 'Không tìm thấy bài viết.');
   if (existing.authorId !== params.userId) {
@@ -1067,6 +1096,9 @@ export async function updateMemberPost(params: {
   }
   if (existing.postKind !== 'USER_THESIS') {
     throw new CommunityError(403, 'FORBIDDEN', 'Không thể chỉnh sửa bài viết hệ thống.');
+  }
+  if (existing.status === 'REJECTED' || existing.status === 'DRAFT') {
+    throw new CommunityError(403, 'POST_LOCKED', 'Bài viết đã bị khóa hoặc từ chối duyệt, không thể chỉnh sửa.');
   }
 
   const cleanContent = params.content.trim();
@@ -1076,9 +1108,21 @@ export async function updateMemberPost(params: {
     throw new CommunityError(400, 'EMPTY_CONTENT', 'Nội dung bài viết không được để trống.');
   }
 
-  const mentioned = Array.from(cleanContent.matchAll(/\$([A-Z0-9.-]{1,16})\b/gi), (m) => m[1].toUpperCase());
-  const taggedSymbols = Array.from(new Set(mentioned)).slice(0, 10);
+  const mentioned = Array.from(cleanContent.matchAll(/\$([A-Z0-9.-]{1,16})\b/gi), (m) => m[1].toUpperCase()).filter(
+    (s) => s !== 'GENERAL' && s !== 'MACRO',
+  );
+  // Preserve ticker attached from a quoted article/post when user edits prose
+  const preservedQuoted: string[] = [];
+  if ((prevMeta.quotedDocId != null || prevMeta.quotedPostId != null) && Array.isArray(existing.taggedSymbols)) {
+    for (const s of existing.taggedSymbols) {
+      const upper = String(s || '').toUpperCase();
+      if (upper && upper !== 'GENERAL' && upper !== 'MACRO') preservedQuoted.push(upper);
+    }
+  }
+  const taggedSymbols = Array.from(new Set([...mentioned, ...preservedQuoted])).slice(0, 10);
   const mod = moderateMemberPost(cleanContent);
+  // Quarantined HELD posts cannot self-unhold via editing; require admin review
+  const nextStatus = existing.status === 'HELD' ? 'HELD' : mod.status;
   const editedAt = new Date().toISOString();
 
   const updated = await prisma.post.update({
@@ -1087,7 +1131,7 @@ export async function updateMemberPost(params: {
       content: cleanContent,
       taggedSymbols,
       stanceTag: params.stanceTag !== undefined ? params.stanceTag : existing.stanceTag,
-      status: mod.status,
+      status: nextStatus,
       metadata: {
         ...prevMeta,
         images: nextImages,
@@ -1105,16 +1149,26 @@ export async function updateMemberPost(params: {
   return { ...updated, images: nextImages, editedAt };
 }
 
-export async function deleteMemberPost(params: { userId: string; postId: string }) {
+export async function deleteMemberPost(params: {
+  userId: string;
+  postId: string;
+  requireAdminOverrideCheck?: () => Promise<void>;
+}) {
   const existing = await prisma.post.findUnique({
     where: { id: params.postId },
-    select: { id: true, authorId: true },
+    select: { id: true, authorId: true, postKind: true },
   });
   if (!existing) throw new CommunityError(404, 'POST_NOT_FOUND', 'Không tìm thấy bài viết.');
 
-  const isAdmin = existing.authorId === params.userId ? false : await isUserAdminRole(params.userId);
-  if (existing.authorId !== params.userId && !isAdmin) {
-    throw new CommunityError(403, 'FORBIDDEN', 'Bạn không có quyền xóa bài viết này.');
+  const isOwnerMemberPost = existing.authorId === params.userId && existing.postKind === 'USER_THESIS';
+  if (!isOwnerMemberPost) {
+    const isAdmin = await isUserAdminRole(params.userId);
+    if (!isAdmin) {
+      throw new CommunityError(403, 'FORBIDDEN', 'Bạn không có quyền xóa bài viết này.');
+    }
+    if (params.requireAdminOverrideCheck) {
+      await params.requireAdminOverrideCheck();
+    }
   }
 
   await prisma.$transaction(async (tx: any) => {
@@ -1125,6 +1179,12 @@ export async function deleteMemberPost(params: { userId: string; postId: string 
     }
     if (tx.communityPollVote?.deleteMany) {
       await tx.communityPollVote.deleteMany({ where: { postId: existing.id } });
+    }
+    if (tx.communityStory?.updateMany) {
+      await tx.communityStory.updateMany({
+        where: { postId: existing.id },
+        data: { postId: null, status: 'EXPIRED' },
+      });
     }
     await tx.post.delete({ where: { id: existing.id } });
   });
@@ -1141,34 +1201,59 @@ export async function togglePostReaction(params: {
   postId: string;
   type?: string | null;
 }) {
-  const post = await prisma.post.findUnique({ where: { id: params.postId }, select: { id: true } });
-  if (!post) throw new CommunityError(404, 'POST_NOT_FOUND', 'Không tìm thấy bài viết.');
+  const post = await prisma.post.findUnique({
+    where: { id: params.postId },
+    select: { id: true, status: true },
+  });
+  if (!post || (post.status && post.status !== 'PUBLISHED')) {
+    throw new CommunityError(404, 'POST_NOT_FOUND', 'Không tìm thấy bài viết.');
+  }
 
   const nextType = normalizePostReactionType(params.type);
-  const existing = await prisma.reaction.findUnique({
-    where: { userId_postId: { userId: params.userId, postId: params.postId } },
-  });
-
-  let action: 'added' | 'removed' | 'switched';
+  let action: 'added' | 'removed' | 'switched' = 'added';
   let myReaction: PostReactionType | null = nextType;
 
-  await prisma.$transaction(async (tx: any) => {
-    if (!existing) {
-      await tx.reaction.create({
-        data: { userId: params.userId, postId: params.postId, type: nextType },
+  try {
+    await prisma.$transaction(async (tx: any) => {
+      const existing = await tx.reaction.findUnique({
+        where: { userId_postId: { userId: params.userId, postId: params.postId } },
       });
-      await tx.post.update({ where: { id: params.postId }, data: { likesCount: { increment: 1 } } });
-      action = 'added';
-    } else if (normalizePostReactionType(existing.type) === nextType) {
-      await tx.reaction.delete({ where: { id: existing.id } });
-      await tx.post.update({ where: { id: params.postId }, data: { likesCount: { decrement: 1 } } });
-      action = 'removed';
-      myReaction = null;
-    } else {
-      await tx.reaction.update({ where: { id: existing.id }, data: { type: nextType } });
-      action = 'switched';
-    }
-  });
+      if (!existing) {
+        await tx.reaction.create({
+          data: { userId: params.userId, postId: params.postId, type: nextType },
+        });
+        action = 'added';
+        myReaction = nextType;
+      } else if (normalizePostReactionType(existing.type) === nextType) {
+        await tx.reaction.delete({ where: { id: existing.id } });
+        action = 'removed';
+        myReaction = null;
+      } else {
+        await tx.reaction.update({ where: { id: existing.id }, data: { type: nextType } });
+        action = 'switched';
+        myReaction = nextType;
+      }
+      const total =
+        typeof tx.reaction.count === 'function'
+          ? await tx.reaction.count({ where: { postId: params.postId } })
+          : undefined;
+      if (typeof total === 'number') {
+        await tx.post.update({ where: { id: params.postId }, data: { likesCount: total } });
+      } else if (action === 'added') {
+        await tx.post.update({ where: { id: params.postId }, data: { likesCount: { increment: 1 } } });
+      } else if (action === 'removed') {
+        await tx.post.update({ where: { id: params.postId }, data: { likesCount: { decrement: 1 } } });
+      }
+    });
+  } catch (err: any) {
+    // Gracefully reconcile concurrent rapid double-click race on unique (userId, postId)
+    if (err?.code !== 'P2002' && err?.code !== 'P2025') throw err;
+    const latest = await prisma.reaction.findUnique({
+      where: { userId_postId: { userId: params.userId, postId: params.postId } },
+    });
+    myReaction = latest ? normalizePostReactionType(latest.type) : null;
+    action = latest ? 'switched' : 'removed';
+  }
 
   const allRx = await prisma.reaction.findMany({
     where: { postId: params.postId },
@@ -1178,27 +1263,40 @@ export async function togglePostReaction(params: {
   return {
     success: true,
     postId: params.postId,
-    action: action!,
+    action,
     myReaction,
     reactionSummary: buildPostReactionSummary(allRx),
   };
 }
 
 export async function togglePostBookmark(params: { userId: string; postId: string }) {
-  const post = await prisma.post.findUnique({ where: { id: params.postId }, select: { id: true } });
-  if (!post) throw new CommunityError(404, 'POST_NOT_FOUND', 'Không tìm thấy bài viết.');
-
-  const existing = await prisma.communityBookmark.findUnique({
-    where: { userId_postId: { userId: params.userId, postId: params.postId } },
+  const post = await prisma.post.findUnique({
+    where: { id: params.postId },
+    select: { id: true, status: true },
   });
-  if (existing) {
-    await prisma.communityBookmark.delete({ where: { id: existing.id } });
-    return { postId: params.postId, bookmarked: false };
+  if (!post || (post.status && post.status !== 'PUBLISHED')) {
+    throw new CommunityError(404, 'POST_NOT_FOUND', 'Không tìm thấy bài viết.');
   }
-  await prisma.communityBookmark.create({
-    data: { userId: params.userId, postId: params.postId },
-  });
-  return { postId: params.postId, bookmarked: true };
+
+  try {
+    const existing = await prisma.communityBookmark.findUnique({
+      where: { userId_postId: { userId: params.userId, postId: params.postId } },
+    });
+    if (existing) {
+      await prisma.communityBookmark.delete({ where: { id: existing.id } });
+      return { postId: params.postId, bookmarked: false };
+    }
+    await prisma.communityBookmark.create({
+      data: { userId: params.userId, postId: params.postId },
+    });
+    return { postId: params.postId, bookmarked: true };
+  } catch (err: any) {
+    if (err?.code !== 'P2002' && err?.code !== 'P2025') throw err;
+    const latest = await prisma.communityBookmark.findUnique({
+      where: { userId_postId: { userId: params.userId, postId: params.postId } },
+    });
+    return { postId: params.postId, bookmarked: Boolean(latest) };
+  }
 }
 
 export async function voteOnPostPoll(params: {
@@ -1208,9 +1306,11 @@ export async function voteOnPostPoll(params: {
 }): Promise<PostPollDto> {
   const post = await prisma.post.findUnique({
     where: { id: params.postId },
-    select: { id: true, metadata: true },
+    select: { id: true, status: true, metadata: true },
   });
-  if (!post) throw new CommunityError(404, 'POST_NOT_FOUND', 'Không tìm thấy bài viết.');
+  if (!post || (post.status && post.status !== 'PUBLISHED')) {
+    throw new CommunityError(404, 'POST_NOT_FOUND', 'Không tìm thấy bài viết.');
+  }
 
   const meta = (post.metadata as Record<string, unknown> | null) ?? {};
   const storedPoll = (meta.poll as StoredPollMeta | undefined) ?? null;
@@ -1268,6 +1368,8 @@ export async function getThreadedPostComments(params: {
     where: { id: params.postId },
     select: {
       id: true,
+      status: true,
+      authorId: true,
       metadata: true,
       comments: {
         include: {
@@ -1280,6 +1382,13 @@ export async function getThreadedPostComments(params: {
     },
   });
   if (!post) throw new CommunityError(404, 'POST_NOT_FOUND', 'Không tìm thấy bài viết.');
+  if (post.status && post.status !== 'PUBLISHED') {
+    const isOwner = Boolean(params.userId && params.userId === post.authorId);
+    const isAdmin = isOwner ? false : await isUserAdminRole(params.userId);
+    if (!isOwner && !isAdmin) {
+      throw new CommunityError(404, 'POST_NOT_FOUND', 'Không tìm thấy bài viết.');
+    }
+  }
 
   const meta = (post.metadata as Record<string, unknown> | null) ?? {};
   const aiReplyMeta = (meta.aiReply as Record<string, unknown> | null) ?? null;

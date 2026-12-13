@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState, type FormEvent } from "react"
+import { useEffect, useRef, useState, type FormEvent } from "react"
 import { EyeOff, MessageSquare, Send } from "lucide-react"
 import { Link } from "@/lib/router"
 import { BrandTile } from "@/components/BrandMark"
@@ -70,11 +70,16 @@ export function InlineCommentsDrawer({
   const [loaded, setLoaded] = useState(false)
   const [loading, setLoading] = useState(defaultOpen)
   const [comments, setComments] = useState<CommunityCommentDto[]>([])
+  const commentsRef = useRef<CommunityCommentDto[]>([])
   const [count, setCount] = useState(initialCount)
   const [draft, setDraft] = useState("")
   const [submitting, setSubmitting] = useState(false)
   const [hidingAi, setHidingAi] = useState(false)
   const [error, setError] = useState("")
+
+  useEffect(() => {
+    commentsRef.current = comments
+  }, [comments])
 
   useEffect(() => {
     if (!open || loaded) return
@@ -115,14 +120,14 @@ export function InlineCommentsDrawer({
     setError("")
     try {
       const created = await onSubmitComment(clean)
-      setComments((prev) => {
-        const humanList = prev.filter((c) => !c.authorIsAi)
-        const aiList = prev.filter((c) => c.authorIsAi)
-        const next = [...humanList, created, ...aiList]
-        setCount(next.length)
-        onCountChange?.(next.length)
-        return next
-      })
+      const prev = commentsRef.current
+      const humanList = prev.filter((c) => !c.authorIsAi)
+      const aiList = prev.filter((c) => c.authorIsAi)
+      const next = [...humanList, created, ...aiList]
+      commentsRef.current = next
+      setComments(next)
+      setCount(next.length)
+      onCountChange?.(next.length)
       setDraft("")
       setLoaded(true)
     } catch (err) {
@@ -137,12 +142,11 @@ export function InlineCommentsDrawer({
     setHidingAi(true)
     try {
       await onHideAiReply()
-      setComments((prev) => {
-        const next = prev.filter((c) => !c.authorIsAi)
-        setCount(next.length)
-        onCountChange?.(next.length)
-        return next
-      })
+      const next = commentsRef.current.filter((c) => !c.authorIsAi)
+      commentsRef.current = next
+      setComments(next)
+      setCount(next.length)
+      onCountChange?.(next.length)
     } catch (err) {
       setError(extractApiErrorMessage(err, "Không thể ẩn phản hồi AI."))
     } finally {

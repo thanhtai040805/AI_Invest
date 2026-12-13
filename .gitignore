@@ -20,6 +20,7 @@ build/
 .agent/
 
 # Local Data & Temporary files
+/.data/
 ai-engine/.data/
 ai-engine/scratch/
 ai-engine/data/*.db

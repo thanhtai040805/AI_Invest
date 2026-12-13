@@ -69,6 +69,27 @@ export interface GeneratedAiPostFailure {
 
 export type GeneratedAiPostResult = GeneratedAiPostSuccess | GeneratedAiPostFailure;
 
+const POLL_ADVICE_BLOCK_RE = /(?<![\p{L}\p{N}_])(?:mua ngay|nên mua|nên bán|bán ngay|điểm mua|chắc chắn|x2|x3)(?![\p{L}\p{N}_])/iu;
+
+function sanitizeAiPollOptions(raw: string[] | undefined): string[] {
+  const clean = Array.from(
+    new Set(
+      (raw ?? [])
+        .map((o) => o.trim().slice(0, 60))
+        .filter((o) => o.length >= 2 && !POLL_ADVICE_BLOCK_RE.test(o)),
+    ),
+  ).slice(0, 3);
+  return clean.length >= 2 ? clean : [];
+}
+
+function sanitizeSafeHookTitle(raw: string | undefined): string | null {
+  const trimmed = raw?.trim() || '';
+  if (!trimmed) return null;
+  const check = verifyAiText(trimmed, { facts: [], allowedSymbols: [], allowArticleTag: true });
+  if (check.failures.some((f) => f.code === 'ADVICE_LANGUAGE')) return null;
+  return trimmed;
+}
+
 export async function generateVerifiedAiPost(
   packet: FactsPacket,
   format: AiPostFormat,
@@ -177,19 +198,8 @@ export async function generateVerifiedAiPost(
 
     if (ver.ok) {
       acceptedBody = writerRes.data.body;
-      acceptedHookTitle = writerRes.data.hookTitle?.trim() || null;
-      const cleanOpts = Array.from(
-        new Set(
-          (writerRes.data.pollOptions ?? [])
-            .map((o) => o.trim().slice(0, 60))
-            .filter(
-              (o) =>
-                o.length >= 2 &&
-                !/\b(mua ngay|nên mua|nên bán|bán ngay|chắc chắn|x2|x3)\b/i.test(o),
-            ),
-        ),
-      ).slice(0, 3);
-      acceptedPollOptions = cleanOpts.length >= 2 ? cleanOpts : [];
+      acceptedHookTitle = sanitizeSafeHookTitle(writerRes.data.hookTitle);
+      acceptedPollOptions = sanitizeAiPollOptions(writerRes.data.pollOptions);
       acceptedTickers = Array.from(
         new Set(
           [...packet.symbols, ...writerRes.data.tickers]
@@ -278,16 +288,11 @@ export async function generateVerifiedAiPost(
           });
           if (reVer.ok) {
             acceptedBody = rewriteRes.data.body;
-            if (rewriteRes.data.hookTitle?.trim()) {
-              acceptedHookTitle = rewriteRes.data.hookTitle.trim();
+            const safeReHook = sanitizeSafeHookTitle(rewriteRes.data.hookTitle);
+            if (safeReHook) {
+              acceptedHookTitle = safeReHook;
             }
-            const cleanReOpts = Array.from(
-              new Set(
-                (rewriteRes.data.pollOptions ?? [])
-                  .map((o) => o.trim().slice(0, 60))
-                  .filter((o) => o.length >= 2),
-              ),
-            ).slice(0, 3);
+            const cleanReOpts = sanitizeAiPollOptions(rewriteRes.data.pollOptions);
             if (cleanReOpts.length >= 2) acceptedPollOptions = cleanReOpts;
             acceptedFactsUsed = reVer.factsUsed;
             const reCritic = await llm.completeJson({

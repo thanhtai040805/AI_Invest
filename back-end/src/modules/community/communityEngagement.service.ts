@@ -524,6 +524,7 @@ export async function analyzeNewsDocument(
         priceMomentum: richContext.priceMomentum,
         officialDisclosures: richContext.officialDisclosures,
         userId,
+        skipLedger: Boolean(options.enforcePlanGate && !options.isSystemPrewarm && userId),
       });
 
       if (!llmRes.ok) {
@@ -541,12 +542,19 @@ export async function analyzeNewsDocument(
         };
       }
 
-      // F6 Compliance Guard: reject advice language in newly generated deep memos (fail closed to degraded fallback)
+      // F6 Compliance Guard: unconditionally reject investment advice across all prose/bullet fields
       const proseToCheck = [
         llmRes.payload.core_fundamental_takeaway,
         llmRes.payload.valuation_context_note,
         llmRes.payload.bull_case_catalyst,
+        ...(llmRes.payload.bull_case_points ?? []),
         llmRes.payload.bear_case_risk,
+        ...(llmRes.payload.bear_case_points ?? []),
+        llmRes.payload.financial_transmission?.revenue_and_margin ?? '',
+        llmRes.payload.financial_transmission?.cashflow_and_balance_sheet ?? '',
+        llmRes.payload.financial_transmission?.sentiment_vs_fundamental ?? '',
+        llmRes.payload.next_bctc_metric_to_watch,
+        ...(llmRes.payload.bctc_verification_checklist ?? []),
       ].join(' ');
       const adviceCheck = verifyAiText(proseToCheck, {
         facts: [],
@@ -554,7 +562,7 @@ export async function analyzeNewsDocument(
         allowArticleTag: true,
       });
       const hasAdviceViolation = adviceCheck.failures.some((f) => f.code === 'ADVICE_LANGUAGE');
-      if (hasAdviceViolation && options.enforcePlanGate) {
+      if (hasAdviceViolation) {
         return {
           docId: doc.id,
           symbol,
@@ -777,12 +785,27 @@ export async function ensureLinkedDiscussionPost(params: {
 }) {
   const existing = await prisma.post.findUnique({ where: { knowledgeDocId: params.docId } });
   if (existing) return existing;
+
+  // Assign shared NEWS_DISCUSSION threads to the system bot account when available so no
+  // individual member owns (or can ever claim ownership of) another user's article thread.
+  const botEmail = (process.env.COMMUNITY_BOT_EMAIL || 'bot@aiinvest.com').trim();
+  const botUser =
+    typeof (prisma as any).user?.findUnique === 'function'
+      ? await prisma.user
+          .findUnique({ where: { email: botEmail }, select: { id: true } })
+          .catch(() => null)
+      : null;
+  const threadOwnerId = botUser?.id ?? params.authorId;
+
   try {
     return await prisma.post.create({
       data: {
-        authorId: params.authorId,
+        authorId: threadOwnerId,
         content: params.content,
-        taggedSymbols: params.symbol && params.symbol !== 'GENERAL' ? [params.symbol] : [],
+        taggedSymbols:
+          params.symbol && params.symbol !== 'GENERAL' && params.symbol !== 'MACRO'
+            ? [params.symbol]
+            : [],
         postKind: 'NEWS_DISCUSSION',
         knowledgeDocId: params.docId,
       },
@@ -816,14 +839,14 @@ export async function getFundamentalLeaderboard(limit = 10) {
     LEFT JOIN (
       SELECT author_id, COUNT(*)::int AS post_count
       FROM posts
-      WHERE post_kind = 'USER_THESIS'
+      WHERE post_kind = 'USER_THESIS' AND status = 'PUBLISHED'
       GROUP BY author_id
     ) p ON p.author_id = u.id
     LEFT JOIN (
       SELECT posts.author_id, COUNT(*)::int AS reaction_count
       FROM reactions
       JOIN posts ON posts.id = reactions.post_id
-      WHERE posts.post_kind = 'USER_THESIS'
+      WHERE posts.post_kind = 'USER_THESIS' AND posts.status = 'PUBLISHED'
       GROUP BY posts.author_id
     ) r ON r.author_id = u.id
     LEFT JOIN (
@@ -901,7 +924,7 @@ export async function getAnalystProfile(targetUserId: string) {
 
   const [posts, newsComments, newsVotesCount, activeSub] = await Promise.all([
     prisma.post.findMany({
-      where: { authorId: targetUserId, postKind: 'USER_THESIS' },
+      where: { authorId: targetUserId, postKind: 'USER_THESIS', status: 'PUBLISHED' },
       orderBy: { createdAt: 'desc' },
       take: 12,
       select: {

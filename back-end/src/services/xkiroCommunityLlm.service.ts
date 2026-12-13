@@ -44,6 +44,7 @@ export interface CompleteJsonRequest<T> {
   userId?: string | null;
   estimateTokens?: number;
   skipBudget?: boolean;
+  skipLedger?: boolean;
 }
 
 export interface CompleteJsonSuccess<T> {
@@ -144,6 +145,7 @@ export interface AnalyzeNewsArticleInput {
   priceMomentum?: { return5dPct: number | null; return20dPct: number | null; latestDate: string | null };
   officialDisclosures?: Array<{ title: string; docType: string; publishedDate: string | null }>;
   userId?: string | null;
+  skipLedger?: boolean;
 }
 
 export interface XkiroAnalysisSuccess {
@@ -412,6 +414,7 @@ async function defaultRecordUsage(entry: {
         completionTokens: entry.completionTokens,
         latencyMs: entry.latencyMs,
         estimatedCostUsd: 0,
+        isBillableToUser: false,
       },
     });
   } catch (err) {
@@ -567,6 +570,8 @@ export class XkiroCommunityLlmService {
           const promptTokens = Number(data.usage?.prompt_tokens ?? 0);
           const completionTokens = Number(data.usage?.completion_tokens ?? 0);
 
+          let totalPromptTokens = promptTokens;
+          let totalCompletionTokens = completionTokens;
           let validated: T;
           try {
             const parsedObj = extractAndParseJsonObject(rawContent);
@@ -611,6 +616,8 @@ export class XkiroCommunityLlmService {
               validated = req.schema.parse(extractAndParseJsonObject(repairedRaw));
               const extraPrompt = Number(repairData.usage?.prompt_tokens ?? 0);
               const extraCompletion = Number(repairData.usage?.completion_tokens ?? 0);
+              totalPromptTokens += extraPrompt;
+              totalCompletionTokens += extraCompletion;
               if (!req.skipBudget) {
                 await this.tokenBudget.commit(budgetPurpose, extraPrompt, extraCompletion);
               }
@@ -626,16 +633,18 @@ export class XkiroCommunityLlmService {
             await this.tokenBudget.recordCounter(budgetPurpose, 'ok');
           }
 
-          await this.recordUsage({
-            userId: req.userId ?? null,
-            workflow: `community_${req.route}`,
-            provider: slot,
-            model,
-            ticker: req.ticker ?? 'GENERAL',
-            promptTokens,
-            completionTokens,
-            latencyMs: totalLatencyMs,
-          });
+          if (!req.skipLedger) {
+            await this.recordUsage({
+              userId: req.userId ?? null,
+              workflow: `community_${req.route}`,
+              provider: slot,
+              model,
+              ticker: req.ticker ?? 'GENERAL',
+              promptTokens: totalPromptTokens,
+              completionTokens: totalCompletionTokens,
+              latencyMs: totalLatencyMs,
+            });
+          }
 
           return {
             ok: true,
@@ -643,7 +652,11 @@ export class XkiroCommunityLlmService {
             providerSlot: slot,
             model,
             data: validated,
-            usage: { promptTokens, completionTokens, latencyMs: totalLatencyMs },
+            usage: {
+              promptTokens: totalPromptTokens,
+              completionTokens: totalCompletionTokens,
+              latencyMs: totalLatencyMs,
+            },
           };
         } catch (err) {
           clearTimeout(timer);
@@ -731,6 +744,7 @@ export class XkiroCommunityLlmService {
       ticker: input.symbol,
       userId: input.userId ?? null,
       skipBudget: true,
+      skipLedger: input.skipLedger,
     });
     if (!res.ok) {
       return {

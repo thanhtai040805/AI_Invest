@@ -479,6 +479,85 @@ test('L3 Social v2 Routes: media upload/serve (zero video), polls, multi-reactio
     });
     assert.equal(authorDel.status, 200);
     assert.equal((await authorDel.json()).deleted, true);
+
+    // 9. Security invariants: non-USER_THESIS cannot be deleted by non-admin; REJECTED/HELD posts cannot self-unreject via PATCH; GET /posts/:id hides non-PUBLISHED & raw metadata
+    posts.set('post-news-thread', {
+      id: 'post-news-thread',
+      authorId: 'u-author',
+      postKind: 'NEWS_DISCUSSION',
+      status: 'PUBLISHED',
+      content: 'Thảo luận tin tức',
+      taggedSymbols: ['TCB'],
+      stanceTag: null,
+      metadata: { moderationFlags: ['INTERNAL_SECRET'], headline: 'Tin tức thị trường' },
+      likesCount: 0,
+      commentsCount: 0,
+      createdAt: new Date(),
+      author: { id: 'u-author', displayName: 'Tác giả A', email: 'a@test.local', role: 'USER' },
+      comments: [],
+      _count: { comments: 0, reactions: 0 },
+    });
+    const newsThreadDel = await fetch(`${baseUrl}/posts/post-news-thread`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${authorToken}` },
+    });
+    assert.equal(newsThreadDel.status, 403, 'Author must NOT delete shared NEWS_DISCUSSION threads');
+
+    posts.set('post-rejected-1', {
+      id: 'post-rejected-1',
+      authorId: 'u-author',
+      postKind: 'USER_THESIS',
+      status: 'REJECTED',
+      content: 'Bài viết đã bị gỡ',
+      taggedSymbols: ['TCB'],
+      stanceTag: null,
+      metadata: { moderationFlags: ['ROOM_VIP'] },
+      likesCount: 0,
+      commentsCount: 0,
+      createdAt: new Date(),
+      author: { id: 'u-author', displayName: 'Tác giả A', email: 'a@test.local', role: 'USER' },
+      comments: [],
+      _count: { comments: 0, reactions: 0 },
+    });
+    const editRejected = await fetch(`${baseUrl}/posts/post-rejected-1`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authorToken}` },
+      body: JSON.stringify({ content: 'Sửa lại nội dung sạch để lách kiểm duyệt' }),
+    });
+    assert.equal(editRejected.status, 403, 'Editing REJECTED post must return 403 POST_LOCKED');
+
+    const getRejectedAnon = await fetch(`${baseUrl}/posts/post-rejected-1`);
+    assert.equal(getRejectedAnon.status, 404, 'GET /posts/:id must hide non-PUBLISHED posts from non-admins');
+
+    posts.set('post-held-2', {
+      id: 'post-held-2',
+      authorId: 'u-author',
+      postKind: 'USER_THESIS',
+      status: 'HELD',
+      content: 'Vào room VIP t.me/abc',
+      taggedSymbols: ['TCB'],
+      stanceTag: null,
+      metadata: { moderationFlags: ['EXTERNAL_INVITE_LINK'] },
+      likesCount: 0,
+      commentsCount: 0,
+      createdAt: new Date(),
+      author: { id: 'u-author', displayName: 'Tác giả A', email: 'a@test.local', role: 'USER' },
+      comments: [],
+      _count: { comments: 0, reactions: 0 },
+    });
+    const editHeld = await fetch(`${baseUrl}/posts/post-held-2`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authorToken}` },
+      body: JSON.stringify({ content: 'Nội dung hoàn toàn sạch sau khi chỉnh sửa $TCB' }),
+    });
+    assert.equal(editHeld.status, 200);
+    assert.equal((await editHeld.json()).post.status, 'HELD', 'Editing a HELD post must remain HELD until admin approves');
+
+    const getPublished = await fetch(`${baseUrl}/posts/post-news-thread`);
+    assert.equal(getPublished.status, 200);
+    const pubBody = await getPublished.json();
+    assert.equal(pubBody.metadata, undefined, 'GET /posts/:id must omit raw internal metadata');
+    assert.equal(pubBody.headline, 'Tin tức thị trường');
   } finally {
     await new Promise((resolve) => server.close(resolve));
     if (prevMediaDir === undefined) delete process.env.COMMUNITY_MEDIA_DIR;
