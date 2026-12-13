@@ -39,6 +39,8 @@ model User {
   aiUsageLedgers          AiUsageLedger[]
   activityEvents          UserActivityEvent[]
   communityNewsReactions  CommunityNewsReaction[]
+  communityBookmarks      CommunityBookmark[]
+  communityPollVotes      CommunityPollVote[]
   billingSubscriptions    UserSubscription[]
   weeklyTokenWindows      WeeklyTokenWindow[]
   billingOrders           BillingOrder[]
@@ -281,8 +283,10 @@ model Post {
   createdAt      DateTime   @default(now()) @map("created_at")
   updatedAt      DateTime   @updatedAt @map("updated_at")
   comments       Comment[]
-  author         User       @relation(fields: [authorId], references: [id])
+  author         User                @relation(fields: [authorId], references: [id])
   reactions      Reaction[]
+  bookmarks      CommunityBookmark[]
+  pollVotes      CommunityPollVote[]
 
   @@index([postKind, createdAt(sort: Desc)], map: "idx_posts_kind_created")
   @@index([status, postKind, createdAt(sort: Desc)], map: "idx_posts_status_kind_created")
@@ -341,6 +345,33 @@ model CommunityNewsReaction {
   @@unique([knowledgeDocId, userId], map: "uq_comm_news_reaction_doc_user")
   @@index([knowledgeDocId], map: "idx_comm_news_reaction_doc")
   @@map("community_news_reactions")
+}
+
+model CommunityBookmark {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  postId    String   @map("post_id")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, postId], map: "uq_comm_bookmarks_user_post")
+  @@index([userId, createdAt(sort: Desc)], map: "idx_comm_bookmarks_user_created")
+  @@map("community_bookmarks")
+}
+
+model CommunityPollVote {
+  id        String   @id @default(uuid())
+  postId    String   @map("post_id")
+  userId    String   @map("user_id")
+  optionId  String   @map("option_id") @db.VarChar(32)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([postId, userId], map: "uq_comm_poll_votes_post_user")
+  @@index([postId], map: "idx_comm_poll_votes_post")
+  @@map("community_poll_votes")
 }
 
 model Comment {

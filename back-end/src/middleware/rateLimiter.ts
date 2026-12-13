@@ -228,6 +228,16 @@ export const communityCommentWriteLimiter: RequestHandler = createGcraRateLimite
   message: 'Bạn bình luận quá nhanh (tối đa 30 bình luận/giờ). Vui lòng chậm lại một chút.',
 });
 
+export const communityMediaUploadLimiter: RequestHandler = createGcraRateLimiter({
+  name: 'community_media_upload',
+  rate: 24,
+  windowMs: 60 * 60 * 1000,
+  burst: 8,
+  keyGenerator: defaultIdentityKey,
+  code: 'COMMUNITY_MEDIA_RATE_LIMITED',
+  message: 'Bạn đã tải quá nhiều ảnh trong 1 giờ. Vui lòng thử lại sau ít phút.',
+});
+
 /** Strict Order Execution Write Limiter (POST/PATCH/DELETE /api/v1/portfolio/order*). */
 export const orderWriteLimiter: RequestHandler = createGcraRateLimiter({
   name: 'order_write',

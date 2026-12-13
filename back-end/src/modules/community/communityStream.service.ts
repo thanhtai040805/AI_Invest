@@ -27,10 +27,125 @@ import {
   moderateMemberPost,
   type EvaluatedClaimVerdict,
 } from './memberModeration';
+import { isValidCommunityMediaKey } from './communityMedia.service';
 
-export type StreamTabType = 'hot' | 'new' | 'following' | 'needs_view';
+export type StreamTabType = 'hot' | 'new' | 'following' | 'needs_view' | 'saved';
 export type WireFilterType = 'material' | 'all';
 export type MemberPostKindType = 'THESIS' | 'QUESTION' | 'COUNTER';
+export const POST_REACTION_TYPES = ['LIKE', 'INSIGHTFUL', 'BULLISH', 'SKEPTICAL', 'FIRE'] as const;
+export type PostReactionType = (typeof POST_REACTION_TYPES)[number];
+
+export interface PostImageAttachment {
+  key: string;
+  url: string;
+  width: number | null;
+  height: number | null;
+  alt?: string | null;
+}
+
+export interface StoredPollMeta {
+  options: Array<{ id: string; label: string }>;
+  endsAt: string | null;
+}
+
+export interface PostPollOptionDto {
+  id: string;
+  label: string;
+  votes: number;
+  pct: number;
+}
+
+export interface PostPollDto {
+  options: PostPollOptionDto[];
+  totalVotes: number;
+  myOptionId: string | null;
+  endsAt: string | null;
+  isExpired: boolean;
+}
+
+export interface PostReactionSummary {
+  total: number;
+  counts: Record<PostReactionType, number>;
+  topTypes: PostReactionType[];
+}
+
+export function normalizePostReactionType(raw?: string | null): PostReactionType {
+  const upper = (raw || 'LIKE').trim().toUpperCase();
+  if ((POST_REACTION_TYPES as readonly string[]).includes(upper)) {
+    return upper as PostReactionType;
+  }
+  return 'LIKE';
+}
+
+export function buildPostReactionSummary(
+  rows: Array<{ type?: string | null }>,
+): PostReactionSummary {
+  const counts: Record<PostReactionType, number> = {
+    LIKE: 0,
+    INSIGHTFUL: 0,
+    BULLISH: 0,
+    SKEPTICAL: 0,
+    FIRE: 0,
+  };
+  for (const r of rows) {
+    const t = normalizePostReactionType(r.type);
+    counts[t] += 1;
+  }
+  const total = rows.length;
+  const topTypes = (POST_REACTION_TYPES as readonly PostReactionType[])
+    .filter((t) => counts[t] > 0)
+    .sort((a, b) => counts[b] - counts[a])
+    .slice(0, 3);
+  return { total, counts, topTypes };
+}
+
+export function buildPollDto(
+  stored: StoredPollMeta | null | undefined,
+  votes: Array<{ userId: string; optionId: string }>,
+  userId?: string | null,
+  nowMs: number = Date.now(),
+): PostPollDto | null {
+  if (!stored || !Array.isArray(stored.options) || stored.options.length < 2) return null;
+  const counts = new Map<string, number>();
+  let myOptionId: string | null = null;
+  for (const v of votes) {
+    counts.set(v.optionId, (counts.get(v.optionId) ?? 0) + 1);
+    if (userId && v.userId === userId) myOptionId = v.optionId;
+  }
+  const totalVotes = votes.length;
+  const endsMs = stored.endsAt ? Date.parse(stored.endsAt) : NaN;
+  const isExpired = Number.isFinite(endsMs) && endsMs <= nowMs;
+  return {
+    options: stored.options.map((opt) => {
+      const c = counts.get(opt.id) ?? 0;
+      const pct = totalVotes > 0 ? Math.round((c / totalVotes) * 100) : 0;
+      return { id: opt.id, label: opt.label, votes: c, pct };
+    }),
+    totalVotes,
+    myOptionId,
+    endsAt: stored.endsAt ?? null,
+    isExpired,
+  };
+}
+
+function sanitizeImagesMetadata(raw: unknown): PostImageAttachment[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PostImageAttachment[] = [];
+  for (const item of raw.slice(0, 4)) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const key = typeof rec.key === 'string' ? rec.key.trim() : '';
+    if (!isValidCommunityMediaKey(key)) continue;
+    out.push({
+      key,
+      url: `/api/v1/community/media/${key}`,
+      width: typeof rec.width === 'number' && Number.isFinite(rec.width) ? Math.round(rec.width) : null,
+      height: typeof rec.height === 'number' && Number.isFinite(rec.height) ? Math.round(rec.height) : null,
+      alt: typeof rec.alt === 'string' ? rec.alt.trim().slice(0, 200) : null,
+    });
+  }
+  return out;
+}
 
 export interface StreamCommentPreview {
   id: string;
@@ -90,6 +205,14 @@ export interface StreamPostEntry {
   counterCount: number;
   likesCount: number;
   likedByMe: boolean;
+  myReaction: PostReactionType | null;
+  reactionSummary: PostReactionSummary;
+  bookmarkedByMe: boolean;
+  canEdit: boolean;
+  canDelete: boolean;
+  editedAt: string | null;
+  images: PostImageAttachment[];
+  poll: PostPollDto | null;
   commentsCount: number;
   topComments: StreamCommentPreview[];
   reactions: ReturnType<typeof computeNewsReactionBreakdown> | null;
@@ -234,13 +357,52 @@ export async function getCommunityStream(params: {
     followingSymbols = Array.from(set);
   }
 
+  // For "saved" tab, load user's bookmarked post IDs ordered by newest saved
+  let savedPostIds: string[] = [];
+  if (tab === 'saved') {
+    if (!params.userId || typeof (prisma as any).communityBookmark?.findMany !== 'function') {
+      return {
+        tab,
+        items: [],
+        nextOffset: 0,
+        hasMore: false,
+        followingEmpty: false,
+        savedEmpty: true,
+        isAdmin,
+      };
+    }
+    const bms = await prisma.communityBookmark
+      .findMany({
+        where: { userId: params.userId },
+        orderBy: { createdAt: 'desc' },
+        take: 60,
+        select: { postId: true },
+      })
+      .catch(() => []);
+    savedPostIds = bms.map((b) => b.postId);
+    if (savedPostIds.length === 0) {
+      return {
+        tab,
+        items: [],
+        nextOffset: 0,
+        hasMore: false,
+        followingEmpty: false,
+        savedEmpty: true,
+        isAdmin,
+      };
+    }
+  }
+
   const allowedStatuses = isAdmin ? ['PUBLISHED', 'DRAFT', 'HELD'] : ['PUBLISHED'];
   const postWhere: Record<string, unknown> = {
     postKind: { in: ['AI_BRIEF', 'AI_DIGEST', 'USER_THESIS'] },
     status: { in: allowedStatuses },
   };
 
-  if (tab === 'needs_view') {
+  if (tab === 'saved') {
+    postWhere.id = { in: savedPostIds };
+    postWhere.status = 'PUBLISHED';
+  } else if (tab === 'needs_view') {
     postWhere.postKind = 'USER_THESIS';
     postWhere.status = 'PUBLISHED';
     postWhere.commentsCount = 0;
@@ -252,6 +414,7 @@ export async function getCommunityStream(params: {
         nextOffset: 0,
         hasMore: false,
         followingEmpty: true,
+        savedEmpty: false,
         isAdmin,
       };
     }
@@ -285,7 +448,7 @@ export async function getCommunityStream(params: {
         _count: { select: { comments: true, reactions: true } },
       },
     }),
-    tab === 'needs_view'
+    tab === 'needs_view' || tab === 'saved'
       ? Promise.resolve([])
       : prisma.communityStory.findMany({
           where: {
@@ -325,7 +488,7 @@ export async function getCommunityStream(params: {
     article_content: string | null;
   }> = [];
 
-  if (tab !== 'needs_view' && storiesToUse.length === 0 && posts.length < 4) {
+  if (tab !== 'needs_view' && tab !== 'saved' && storiesToUse.length === 0 && posts.length < 4) {
     const candidateDocs = await prisma.knowledge_documents.findMany({
       where: {
         doc_type: { in: ['news', 'analyst_report'] },
@@ -391,13 +554,19 @@ export async function getCommunityStream(params: {
   }
 
   const postIds = posts.map((p) => p.id);
+  const pollPostIds = posts
+    .filter((p) => Boolean(((p.metadata as Record<string, unknown> | null)?.poll as unknown) ?? null))
+    .map((p) => p.id);
+
   const [
     activeSubs,
     quotedDocs,
     quotedPosts,
     timelineDocs,
     counterRows,
-    myPostLikes,
+    postReactions,
+    myBookmarks,
+    pollVotesRows,
     newsVotes,
     newsThreads,
     valMap,
@@ -453,11 +622,27 @@ export async function getCommunityStream(params: {
           GROUP BY 1
         `.catch(() => [])
       : [],
-    params.userId && postIds.length > 0
+    postIds.length > 0
       ? prisma.reaction
+          .findMany({
+            where: { postId: { in: postIds } },
+            select: { postId: true, userId: true, type: true },
+          })
+          .catch(() => [])
+      : [],
+    params.userId && postIds.length > 0 && typeof (prisma as any).communityBookmark?.findMany === 'function'
+      ? prisma.communityBookmark
           .findMany({
             where: { userId: params.userId, postId: { in: postIds } },
             select: { postId: true },
+          })
+          .catch(() => [])
+      : [],
+    pollPostIds.length > 0 && typeof (prisma as any).communityPollVote?.findMany === 'function'
+      ? prisma.communityPollVote
+          .findMany({
+            where: { postId: { in: pollPostIds } },
+            select: { postId: true, userId: true, optionId: true },
           })
           .catch(() => [])
       : [],
@@ -485,7 +670,22 @@ export async function getCommunityStream(params: {
   const quotedPostMap = new Map(quotedPosts.map((p) => [p.id, p]));
   const timelineDocMap = new Map(timelineDocs.map((d) => [d.id, d]));
   const counterCountMap = new Map(counterRows.map((r) => [r.target_id, Number(r.cnt)]));
-  const likedPostSet = new Set(myPostLikes.map((r) => r.postId).filter((x): x is string => Boolean(x)));
+  const bookmarkedPostSet = new Set(myBookmarks.map((b) => b.postId));
+
+  const postReactionsByPost = new Map<string, Array<{ userId: string; type: string }>>();
+  for (const r of postReactions) {
+    if (!r.postId) continue;
+    const arr = postReactionsByPost.get(r.postId) ?? [];
+    arr.push({ userId: r.userId, type: r.type || 'LIKE' });
+    postReactionsByPost.set(r.postId, arr);
+  }
+
+  const pollVotesByPost = new Map<string, Array<{ userId: string; optionId: string }>>();
+  for (const pv of pollVotesRows) {
+    const arr = pollVotesByPost.get(pv.postId) ?? [];
+    arr.push({ userId: pv.userId, optionId: pv.optionId });
+    pollVotesByPost.set(pv.postId, arr);
+  }
   const newsCommentCountMap = new Map(
     newsThreads
       .filter((t) => t.knowledgeDocId != null)
@@ -584,6 +784,14 @@ export async function getCommunityStream(params: {
           ? 'AI_DIGEST'
           : 'USER_THESIS';
 
+    const rxRows = postReactionsByPost.get(p.id) ?? [];
+    const reactionSummary = buildPostReactionSummary(rxRows);
+    const myRxRow = params.userId ? rxRows.find((r) => r.userId === params.userId) : undefined;
+    const myReaction: PostReactionType | null = myRxRow ? normalizePostReactionType(myRxRow.type) : null;
+    const storedPoll = (meta.poll as StoredPollMeta | undefined) ?? null;
+    const poll = buildPollDto(storedPoll, pollVotesByPost.get(p.id) ?? [], params.userId, nowMs);
+    const images = sanitizeImagesMetadata(meta.images);
+
     return {
       kind,
       id: p.id,
@@ -629,8 +837,16 @@ export async function getCommunityStream(params: {
           }
         : null,
       counterCount,
-      likesCount: p._count.reactions,
-      likedByMe: likedPostSet.has(p.id),
+      likesCount: Math.max(reactionSummary.total, p._count.reactions),
+      likedByMe: Boolean(myReaction),
+      myReaction,
+      reactionSummary,
+      bookmarkedByMe: bookmarkedPostSet.has(p.id),
+      canEdit: Boolean(params.userId && params.userId === p.authorId && p.postKind === 'USER_THESIS'),
+      canDelete: Boolean(params.userId && (params.userId === p.authorId || isAdmin)),
+      editedAt: typeof meta.editedAt === 'string' ? meta.editedAt : null,
+      images,
+      poll,
       commentsCount: p._count.comments,
       topComments: orderedComments,
       reactions,
@@ -720,17 +936,22 @@ export async function getCommunityStream(params: {
     }),
   ];
 
-  // Sort posts: admin drafts/held bubble cleanly to top for admin; pinned session brief next; then hot or new
-  postEntries.sort((a, b) => {
-    const aDraft = a.status !== 'PUBLISHED' ? 1 : 0;
-    const bDraft = b.status !== 'PUBLISHED' ? 1 : 0;
-    if (aDraft !== bDraft) return bDraft - aDraft;
-    if (a.pinned !== b.pinned) return Number(b.pinned) - Number(a.pinned);
-    if (tab === 'new') {
-      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-    }
-    return b.hotScore - a.hotScore;
-  });
+  // Sort posts: saved keeps bookmark order; admin drafts/held bubble cleanly to top; pinned next; then hot or new
+  if (tab === 'saved') {
+    const orderMap = new Map(savedPostIds.map((id, i) => [id, i]));
+    postEntries.sort((a, b) => (orderMap.get(a.id) ?? 9999) - (orderMap.get(b.id) ?? 9999));
+  } else {
+    postEntries.sort((a, b) => {
+      const aDraft = a.status !== 'PUBLISHED' ? 1 : 0;
+      const bDraft = b.status !== 'PUBLISHED' ? 1 : 0;
+      if (aDraft !== bDraft) return bDraft - aDraft;
+      if (a.pinned !== b.pinned) return Number(b.pinned) - Number(a.pinned);
+      if (tab === 'new') {
+        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      }
+      return b.hotScore - a.hotScore;
+    });
+  }
 
   // Interleave stories with strict max-1-STORY-per-4-items budget whenever posts exist;
   // when 0 posts exist yet, surface up to 6 high-signal stories cleanly (zero admin CBTT!).
@@ -757,6 +978,7 @@ export async function getCommunityStream(params: {
     nextOffset: offset + pageSlice.length,
     hasMore: offset + pageSlice.length < merged.length,
     followingEmpty: false,
+    savedEmpty: false,
     isAdmin,
   };
 
@@ -869,14 +1091,33 @@ export async function createMemberPost(params: {
   quotedDocId?: number | null;
   quotedPostId?: string | null;
   allowAiReply?: boolean;
+  images?: PostImageAttachment[];
+  poll?: { options: string[]; durationDays?: number } | null;
 }) {
   const cleanContent = params.content.trim();
-  if (!cleanContent) {
-    throw new CommunityError(400, 'EMPTY_CONTENT', 'Nội dung luận điểm không được để trống.');
+  const safeImages = sanitizeImagesMetadata(params.images);
+  if (!cleanContent && safeImages.length === 0) {
+    throw new CommunityError(400, 'EMPTY_CONTENT', 'Nội dung bài viết không được để trống.');
+  }
+
+  // Validate optional interactive poll (2..4 clean options, 1..7 days)
+  let storedPoll: StoredPollMeta | null = null;
+  if (params.poll && Array.isArray(params.poll.options)) {
+    const cleanOpts = Array.from(
+      new Set(params.poll.options.map((o) => String(o || '').trim().slice(0, 80)).filter(Boolean)),
+    ).slice(0, 4);
+    if (cleanOpts.length < 2) {
+      throw new CommunityError(400, 'INVALID_POLL', 'Bình chọn cần ít nhất 2 lựa chọn khác nhau.');
+    }
+    const days = Math.min(Math.max(Number(params.poll.durationDays ?? 3) || 3, 1), 7);
+    storedPoll = {
+      options: cleanOpts.map((label, idx) => ({ id: `opt_${idx + 1}`, label })),
+      endsAt: new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString(),
+    };
   }
 
   // 24h duplicate post guard via Redis
-  const dupHash = computePostDuplicateHash(params.userId, cleanContent);
+  const dupHash = computePostDuplicateHash(params.userId, cleanContent || safeImages.map((i) => i.key).join(','));
   const dupKey = `community:post:dup:${dupHash}`;
   if (redisService.isConnected()) {
     const acquired = await redisService
@@ -930,6 +1171,8 @@ export async function createMemberPost(params: {
         allowAiReply,
         dataSnapshot,
         moderationFlags: mod.flags,
+        images: safeImages,
+        poll: storedPoll,
       } as unknown as object,
     },
     include: {
@@ -954,6 +1197,371 @@ export async function createMemberPost(params: {
     heldForModeration: mod.status === 'HELD',
     moderationFlags: mod.flags,
   };
+}
+
+export async function updateMemberPost(params: {
+  userId: string;
+  postId: string;
+  content: string;
+  stanceTag?: PostStanceTag | null;
+  images?: PostImageAttachment[];
+}) {
+  const existing = await prisma.post.findUnique({
+    where: { id: params.postId },
+    select: { id: true, authorId: true, postKind: true, metadata: true, stanceTag: true },
+  });
+  if (!existing) throw new CommunityError(404, 'POST_NOT_FOUND', 'Không tìm thấy bài viết.');
+  if (existing.authorId !== params.userId) {
+    throw new CommunityError(403, 'FORBIDDEN', 'Bạn chỉ có thể chỉnh sửa bài viết của chính mình.');
+  }
+  if (existing.postKind !== 'USER_THESIS') {
+    throw new CommunityError(403, 'FORBIDDEN', 'Không thể chỉnh sửa bài viết hệ thống.');
+  }
+
+  const cleanContent = params.content.trim();
+  const prevMeta = (existing.metadata as Record<string, unknown> | null) ?? {};
+  const nextImages = params.images !== undefined ? sanitizeImagesMetadata(params.images) : sanitizeImagesMetadata(prevMeta.images);
+  if (!cleanContent && nextImages.length === 0) {
+    throw new CommunityError(400, 'EMPTY_CONTENT', 'Nội dung bài viết không được để trống.');
+  }
+
+  const mentioned = Array.from(cleanContent.matchAll(/\$([A-Z0-9.-]{1,16})\b/gi), (m) => m[1].toUpperCase());
+  const taggedSymbols = Array.from(new Set(mentioned)).slice(0, 10);
+  const mod = moderateMemberPost(cleanContent);
+  const editedAt = new Date().toISOString();
+
+  const updated = await prisma.post.update({
+    where: { id: existing.id },
+    data: {
+      content: cleanContent,
+      taggedSymbols,
+      stanceTag: params.stanceTag !== undefined ? params.stanceTag : existing.stanceTag,
+      status: mod.status,
+      metadata: {
+        ...prevMeta,
+        images: nextImages,
+        moderationFlags: mod.flags,
+        editedAt,
+      } as unknown as object,
+    },
+    select: { id: true, content: true, taggedSymbols: true, stanceTag: true, status: true },
+  });
+
+  if (redisService.isConnected()) {
+    await redisService.getClient().del('community:stream:anon:hot:v1').catch(() => {});
+  }
+
+  return { ...updated, images: nextImages, editedAt };
+}
+
+export async function deleteMemberPost(params: { userId: string; postId: string }) {
+  const existing = await prisma.post.findUnique({
+    where: { id: params.postId },
+    select: { id: true, authorId: true },
+  });
+  if (!existing) throw new CommunityError(404, 'POST_NOT_FOUND', 'Không tìm thấy bài viết.');
+
+  const isAdmin = existing.authorId === params.userId ? false : await isUserAdminRole(params.userId);
+  if (existing.authorId !== params.userId && !isAdmin) {
+    throw new CommunityError(403, 'FORBIDDEN', 'Bạn không có quyền xóa bài viết này.');
+  }
+
+  await prisma.$transaction(async (tx: any) => {
+    await tx.comment.deleteMany({ where: { postId: existing.id } });
+    await tx.reaction.deleteMany({ where: { postId: existing.id } });
+    if (tx.communityBookmark?.deleteMany) {
+      await tx.communityBookmark.deleteMany({ where: { postId: existing.id } });
+    }
+    if (tx.communityPollVote?.deleteMany) {
+      await tx.communityPollVote.deleteMany({ where: { postId: existing.id } });
+    }
+    await tx.post.delete({ where: { id: existing.id } });
+  });
+
+  if (redisService.isConnected()) {
+    await redisService.getClient().del('community:stream:anon:hot:v1').catch(() => {});
+  }
+
+  return { deleted: true, postId: existing.id };
+}
+
+export async function togglePostReaction(params: {
+  userId: string;
+  postId: string;
+  type?: string | null;
+}) {
+  const post = await prisma.post.findUnique({ where: { id: params.postId }, select: { id: true } });
+  if (!post) throw new CommunityError(404, 'POST_NOT_FOUND', 'Không tìm thấy bài viết.');
+
+  const nextType = normalizePostReactionType(params.type);
+  const existing = await prisma.reaction.findUnique({
+    where: { userId_postId: { userId: params.userId, postId: params.postId } },
+  });
+
+  let action: 'added' | 'removed' | 'switched';
+  let myReaction: PostReactionType | null = nextType;
+
+  await prisma.$transaction(async (tx: any) => {
+    if (!existing) {
+      await tx.reaction.create({
+        data: { userId: params.userId, postId: params.postId, type: nextType },
+      });
+      await tx.post.update({ where: { id: params.postId }, data: { likesCount: { increment: 1 } } });
+      action = 'added';
+    } else if (normalizePostReactionType(existing.type) === nextType) {
+      await tx.reaction.delete({ where: { id: existing.id } });
+      await tx.post.update({ where: { id: params.postId }, data: { likesCount: { decrement: 1 } } });
+      action = 'removed';
+      myReaction = null;
+    } else {
+      await tx.reaction.update({ where: { id: existing.id }, data: { type: nextType } });
+      action = 'switched';
+    }
+  });
+
+  const allRx = await prisma.reaction.findMany({
+    where: { postId: params.postId },
+    select: { type: true },
+  });
+
+  return {
+    success: true,
+    postId: params.postId,
+    action: action!,
+    myReaction,
+    reactionSummary: buildPostReactionSummary(allRx),
+  };
+}
+
+export async function togglePostBookmark(params: { userId: string; postId: string }) {
+  const post = await prisma.post.findUnique({ where: { id: params.postId }, select: { id: true } });
+  if (!post) throw new CommunityError(404, 'POST_NOT_FOUND', 'Không tìm thấy bài viết.');
+
+  const existing = await prisma.communityBookmark.findUnique({
+    where: { userId_postId: { userId: params.userId, postId: params.postId } },
+  });
+  if (existing) {
+    await prisma.communityBookmark.delete({ where: { id: existing.id } });
+    return { postId: params.postId, bookmarked: false };
+  }
+  await prisma.communityBookmark.create({
+    data: { userId: params.userId, postId: params.postId },
+  });
+  return { postId: params.postId, bookmarked: true };
+}
+
+export async function voteOnPostPoll(params: {
+  userId: string;
+  postId: string;
+  optionId: string;
+}): Promise<PostPollDto> {
+  const post = await prisma.post.findUnique({
+    where: { id: params.postId },
+    select: { id: true, metadata: true },
+  });
+  if (!post) throw new CommunityError(404, 'POST_NOT_FOUND', 'Không tìm thấy bài viết.');
+
+  const meta = (post.metadata as Record<string, unknown> | null) ?? {};
+  const storedPoll = (meta.poll as StoredPollMeta | undefined) ?? null;
+  if (!storedPoll || !Array.isArray(storedPoll.options) || storedPoll.options.length < 2) {
+    throw new CommunityError(400, 'NO_POLL', 'Bài viết này không có bình chọn.');
+  }
+  if (storedPoll.endsAt && Date.parse(storedPoll.endsAt) <= Date.now()) {
+    throw new CommunityError(400, 'POLL_EXPIRED', 'Bình chọn này đã kết thúc.');
+  }
+  if (!storedPoll.options.some((o) => o.id === params.optionId)) {
+    throw new CommunityError(400, 'INVALID_POLL_OPTION', 'Lựa chọn bình chọn không hợp lệ.');
+  }
+
+  await prisma.communityPollVote.upsert({
+    where: { postId_userId: { postId: params.postId, userId: params.userId } },
+    update: { optionId: params.optionId },
+    create: { postId: params.postId, userId: params.userId, optionId: params.optionId },
+  });
+
+  const allVotes = await prisma.communityPollVote.findMany({
+    where: { postId: params.postId },
+    select: { userId: true, optionId: true },
+  });
+
+  const dto = buildPollDto(storedPoll, allVotes, params.userId);
+  if (!dto) throw new CommunityError(500, 'POLL_ERROR', 'Không thể cập nhật kết quả bình chọn.');
+  return dto;
+}
+
+export interface ThreadedCommentDto {
+  id: string;
+  postId: string;
+  parentCommentId: string | null;
+  authorId: string;
+  content: string;
+  createdAt: string;
+  likesCount: number;
+  likedByMe: boolean;
+  authorIsAi: boolean;
+  verdicts: EvaluatedClaimVerdict[] | null;
+  author: {
+    id: string;
+    displayName: string | null;
+    planCode: string | null;
+  };
+  replies: ThreadedCommentDto[];
+}
+
+export async function getThreadedPostComments(params: {
+  postId: string;
+  userId?: string | null;
+  sort?: 'top' | 'new';
+}) {
+  const post = await prisma.post.findUnique({
+    where: { id: params.postId },
+    select: {
+      id: true,
+      metadata: true,
+      comments: {
+        include: {
+          author: { select: { id: true, displayName: true, email: true, role: true } },
+          _count: { select: { reactions: true } },
+        },
+        orderBy: { createdAt: 'asc' },
+        take: 200,
+      },
+    },
+  });
+  if (!post) throw new CommunityError(404, 'POST_NOT_FOUND', 'Không tìm thấy bài viết.');
+
+  const meta = (post.metadata as Record<string, unknown> | null) ?? {};
+  const aiReplyMeta = (meta.aiReply as Record<string, unknown> | null) ?? null;
+  const aiReplyCommentId = typeof aiReplyMeta?.commentId === 'string' ? aiReplyMeta.commentId : null;
+  const aiReplyHidden = Boolean(aiReplyMeta?.hiddenByAuthor);
+  const aiReplyVerdicts = Array.isArray(aiReplyMeta?.verdicts)
+    ? (aiReplyMeta.verdicts as EvaluatedClaimVerdict[])
+    : null;
+  const botEmailLower = config.communityDesk.botEmail.toLowerCase();
+
+  const visible = post.comments.filter(
+    (c) => !(aiReplyHidden && aiReplyCommentId && c.id === aiReplyCommentId),
+  );
+
+  const commentIds = visible.map((c) => c.id);
+  const authorIds = Array.from(new Set(visible.map((c) => c.authorId)));
+
+  const [activeSubs, myCommentReactions] = await Promise.all([
+    authorIds.length > 0 && typeof (prisma as any).userSubscription?.findMany === 'function'
+      ? prisma.userSubscription
+          .findMany({
+            where: {
+              userId: { in: authorIds },
+              status: 'ACTIVE',
+              currentPeriodEnd: { gt: new Date() },
+            },
+            select: { userId: true, planCode: true },
+          })
+          .catch(() => [])
+      : [],
+    params.userId && commentIds.length > 0
+      ? prisma.reaction
+          .findMany({
+            where: { userId: params.userId, commentId: { in: commentIds } },
+            select: { commentId: true },
+          })
+          .catch(() => [])
+      : [],
+  ]);
+
+  const planMap = new Map(activeSubs.map((s) => [s.userId, s.planCode]));
+  const likedCommentSet = new Set(myCommentReactions.map((r) => r.commentId).filter((x): x is string => Boolean(x)));
+
+  const nodeMap = new Map<string, ThreadedCommentDto>();
+  for (const c of visible) {
+    const authorIsAi =
+      c.id === aiReplyCommentId ||
+      c.author.email.toLowerCase() === botEmailLower ||
+      c.author.role.toUpperCase() === 'BOT';
+    nodeMap.set(c.id, {
+      id: c.id,
+      postId: c.postId,
+      parentCommentId: c.parentCommentId ?? null,
+      authorId: c.authorId,
+      content: c.content,
+      createdAt: c.createdAt.toISOString(),
+      likesCount: c._count.reactions,
+      likedByMe: likedCommentSet.has(c.id),
+      authorIsAi,
+      verdicts: c.id === aiReplyCommentId ? aiReplyVerdicts : null,
+      author: {
+        id: c.author.id,
+        displayName: authorIsAi ? config.communityDesk.botDisplayName : c.author.displayName,
+        planCode: authorIsAi ? null : planMap.get(c.authorId) ?? 'FREE',
+      },
+      replies: [],
+    });
+  }
+
+  // Build 2-level tree (any reply to a reply rolls cleanly under its root parent so depth stays <= 2 like IG/FB)
+  const roots: ThreadedCommentDto[] = [];
+  for (const node of nodeMap.values()) {
+    if (node.parentCommentId && nodeMap.has(node.parentCommentId)) {
+      let rootParent = nodeMap.get(node.parentCommentId)!;
+      if (rootParent.parentCommentId && nodeMap.has(rootParent.parentCommentId)) {
+        rootParent = nodeMap.get(rootParent.parentCommentId)!;
+      }
+      rootParent.replies.push(node);
+    } else {
+      roots.push(node);
+    }
+  }
+
+  // Sort roots: human comments ALWAYS ahead of AI reply; within human, sort by 'top' or 'new'
+  const sortMode = params.sort === 'new' ? 'new' : 'top';
+  roots.sort((a, b) => {
+    if (a.authorIsAi !== b.authorIsAi) return Number(a.authorIsAi) - Number(b.authorIsAi);
+    if (sortMode === 'new') {
+      return Date.parse(b.createdAt) - Date.parse(a.createdAt);
+    }
+    const scoreA = a.likesCount * 2 + a.replies.length * 3;
+    const scoreB = b.likesCount * 2 + b.replies.length * 3;
+    if (scoreA !== scoreB) return scoreB - scoreA;
+    return Date.parse(a.createdAt) - Date.parse(b.createdAt);
+  });
+
+  return {
+    postId: post.id,
+    commentsCount: visible.length,
+    comments: roots,
+  };
+}
+
+export async function searchCommunitySymbols(q: string, limit = 8) {
+  const clean = (q || '').trim().toUpperCase();
+  const take = Math.min(Math.max(limit, 1), 15);
+  const rows = await prisma.stock.findMany({
+    where: clean
+      ? {
+          OR: [
+            { symbol: { startsWith: clean, mode: 'insensitive' } },
+            { name: { contains: clean, mode: 'insensitive' } },
+          ],
+        }
+      : undefined,
+    orderBy: [{ marketCap: 'desc' }, { symbol: 'asc' }],
+    take: take * 2,
+    select: { symbol: true, name: true, exchange: true, refPrice: true },
+  });
+
+  rows.sort((a, b) => {
+    if (!clean) return 0;
+    const aExact = a.symbol.toUpperCase() === clean ? 0 : a.symbol.toUpperCase().startsWith(clean) ? 1 : 2;
+    const bExact = b.symbol.toUpperCase() === clean ? 0 : b.symbol.toUpperCase().startsWith(clean) ? 1 : 2;
+    return aExact - bExact;
+  });
+
+  return rows.slice(0, take).map((r) => ({
+    symbol: r.symbol,
+    name: r.name,
+    exchange: r.exchange,
+    refPrice: r.refPrice != null ? Number(r.refPrice) : null,
+  }));
 }
 
 export async function reviewCommunityPost(params: {

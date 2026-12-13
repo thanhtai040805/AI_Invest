@@ -8,6 +8,12 @@ import {
   parseDigestContent,
   shouldRevealVoteDistribution,
 } from "../src/app/(workspace)/community/_components/streamUtils.ts"
+import {
+  formatSocialTimeVi,
+  getInitials,
+  tokenizeRichText,
+  validateClientMediaFile,
+} from "../src/app/(workspace)/community/_components/mediaClientUtils.ts"
 
 test("shouldRevealVoteDistribution enforces blind-until-voted invariant", () => {
   assert.equal(shouldRevealVoteDistribution(null), false)
@@ -84,4 +90,36 @@ test("formatWireClockVi shows HH:mm for same ICT day and DD/MM for older dates",
   const now = Date.parse("2026-12-10T05:00:00Z") // 12:00 ICT on 10/12
   assert.equal(formatWireClockVi("2026-12-10T02:15:00Z", now), "09:15")
   assert.equal(formatWireClockVi("2026-12-08T08:00:00Z", now), "08/12")
+})
+
+test("validateClientMediaFile accepts JPEG/PNG/WebP and strictly rejects video & unsupported types", () => {
+  assert.equal(validateClientMediaFile({ type: "image/png", name: "chart.png", size: 120_000 }).ok, true)
+  assert.equal(validateClientMediaFile({ type: "image/webp", name: "tcb.webp", size: 95_000 }).ok, true)
+  assert.equal(validateClientMediaFile({ type: "image/jpeg", name: "photo.jpg", size: 500_000 }).ok, true)
+
+  const mp4 = validateClientMediaFile({ type: "video/mp4", name: "clip.mp4", size: 500_000 })
+  assert.equal(mp4.ok, false)
+  if (!mp4.ok) assert.equal(mp4.code, "VIDEO_NOT_SUPPORTED")
+
+  const mov = validateClientMediaFile({ type: "", name: "screen.MOV", size: 200_000 })
+  assert.equal(mov.ok, false)
+  if (!mov.ok) assert.equal(mov.code, "VIDEO_NOT_SUPPORTED")
+
+  const svg = validateClientMediaFile({ type: "image/svg+xml", name: "xss.svg", size: 1200 })
+  assert.equal(svg.ok, false)
+  if (!svg.ok) assert.equal(svg.code, "UNSUPPORTED_MEDIA_TYPE")
+})
+
+test("formatSocialTimeVi, getInitials, and tokenizeRichText work deterministically", () => {
+  const now = Date.parse("2026-12-13T10:00:00Z")
+  assert.equal(formatSocialTimeVi("2026-12-13T09:59:30Z", now), "Vừa xong")
+  assert.equal(formatSocialTimeVi("2026-12-13T09:52:00Z", now), "8p")
+  assert.equal(formatSocialTimeVi("2026-12-13T07:00:00Z", now), "3g")
+  assert.equal(formatSocialTimeVi("2026-12-12T08:00:00Z", now), "Hôm qua")
+
+  assert.equal(getInitials("Nguyễn Minh Billing"), "NB")
+  assert.equal(getInitials("Hải"), "HẢ")
+
+  const segs = tokenizeRichText("Theo dõi $pnj và $TCB quý tới")
+  assert.equal(segs.filter((s) => s.kind === "ticker").map((s) => s.symbol).join(","), "PNJ,TCB")
 })

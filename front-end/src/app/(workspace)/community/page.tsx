@@ -1,10 +1,8 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useState } from "react"
-import { PenSquare, RefreshCw, Search, X } from "lucide-react"
-import { Page } from "@/components/Shell"
+import { BarChart3, Bookmark, ImagePlus, Newspaper, RefreshCw, Search, X } from "lucide-react"
 import { Link } from "@/lib/router"
-import { Button } from "@/components/ui"
 import { useAuth } from "@/lib/auth"
 import {
   communityApi,
@@ -13,10 +11,10 @@ import {
   type AnalyzeNewsApiResponse,
   type CommunityStreamEntry,
   type CommunityStreamResponse,
-  type FundamentalAnalystRank,
   type LiveNewsWireResponse,
-  type NewsReactionBreakdown,
-  type NewsReactionVoteType,
+  type PostImageAttachment,
+  type PostStanceTag,
+  type StreamPostEntry,
   type StreamQuotedArticle,
   type StreamQuotedPost,
   type StreamTabType,
@@ -25,9 +23,20 @@ import {
 } from "@/lib/api"
 import { useResource } from "@/lib/api/use-resource"
 import { ArticleReaderDialog, type ReaderTabKey } from "./_components/ArticleReaderDialog"
-import { CommunityStream } from "./_components/CommunityStream"
-import { InlineComposer, type InlineComposerQuoteTarget } from "./_components/InlineComposer"
-import { NewsWireRail, type FocusTickerItem } from "./_components/NewsWireRail"
+import { CommentsSheetModal } from "./_components/CommentsSheetModal"
+import {
+  CreatePostModal,
+  type ComposerInitialMode,
+  type ComposerQuoteTarget,
+} from "./_components/CreatePostModal"
+import { ImageLightbox } from "./_components/ImageLightbox"
+import { MarketHighlightsStrip } from "./_components/MarketHighlightsStrip"
+import { NewsTabList } from "./_components/NewsTabList"
+import { SocialPostCard } from "./_components/SocialPostCard"
+import { SocialStoryCard } from "./_components/SocialStoryCard"
+import { UserAvatar } from "./_components/UserAvatar"
+
+type CommunityViewTab = "hot" | "new" | "following" | "news" | "saved"
 
 interface SnapshotStockRow {
   symbol?: string
@@ -35,64 +44,86 @@ interface SnapshotStockRow {
   changePercent?: number | null
 }
 
-const STREAM_TABS: Array<{ id: StreamTabType; label: string }> = [
-  { id: "hot", label: "Nổi bật" },
+const VIEW_TABS: Array<{ id: CommunityViewTab; label: string }> = [
+  { id: "hot", label: "Dành cho bạn" },
   { id: "new", label: "Mới nhất" },
   { id: "following", label: "Đang theo dõi" },
-  { id: "needs_view", label: "Cần góc nhìn" },
+  { id: "news", label: "Tin thị trường" },
+  { id: "saved", label: "Đã lưu" },
 ]
 
 export default function CommunityPage() {
   const { user, name } = useAuth()
   const isAuthenticated = Boolean(user)
+  const displayName = name || user?.displayName || "Nhà đầu tư"
 
-  const [streamTab, setStreamTab] = useState<StreamTabType>("hot")
+  const [activeTab, setActiveTab] = useState<CommunityViewTab>("hot")
   const [wireFilter, setWireFilter] = useState<WireFilterType>("material")
-  const [mobilePane, setMobilePane] = useState<"stream" | "wire">("stream")
   const [symbolFilter, setSymbolFilter] = useState("")
+  const [searchOpen, setSearchOpen] = useState(false)
   const [searchInput, setSearchInput] = useState("")
   const [searchQuery, setSearchQuery] = useState("")
   const [statusMessage, setStatusMessage] = useState("")
 
-  // Inline composer state
-  const [composerExpanded, setComposerExpanded] = useState(false)
-  const [quoteTarget, setQuoteTarget] = useState<InlineComposerQuoteTarget | null>(null)
+  // FB / IG Composer modal state
+  const [composerOpen, setComposerOpen] = useState(false)
+  const [composerMode, setComposerMode] = useState<ComposerInitialMode>("text")
+  const [quoteTarget, setQuoteTarget] = useState<ComposerQuoteTarget | null>(null)
+  const [editingPost, setEditingPost] = useState<StreamPostEntry | null>(null)
 
-  // Reader Desk dialog state
+  // Comments sheet modal + Image Lightbox + Article Reader modal
+  const [commentsPost, setCommentsPost] = useState<StreamPostEntry | null>(null)
+  const [lightboxState, setLightboxState] = useState<{
+    images: PostImageAttachment[]
+    index: number | null
+  }>({ images: [], index: null })
   const [readerState, setReaderState] = useState<{ docId: number | null; tab: ReaderTabKey }>({
     docId: null,
     tab: "article",
   })
   const [aiOverrides, setAiOverrides] = useState<Record<number, AnalyzeNewsApiResponse>>({})
-  const [reactionOverrides, setReactionOverrides] = useState<
-    Record<number, { myVote: NewsReactionVoteType; reactions: NewsReactionBreakdown }>
+
+  // Optimistic local overrides so edit/delete/comment/bookmark feel instant
+  const [removedPostIds, setRemovedPostIds] = useState<Set<string>>(() => new Set())
+  const [approvedPostIds, setApprovedPostIds] = useState<Set<string>>(() => new Set())
+  const [commentCountOverrides, setCommentCountOverrides] = useState<Record<string, number>>({})
+  const [editedPostOverrides, setEditedPostOverrides] = useState<
+    Record<
+      string,
+      { content: string; stanceTag: PostStanceTag | null; images: PostImageAttachment[]; editedAt: string }
+    >
   >({})
 
-  // Debounce search query smoothly
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setSearchQuery(searchInput.trim())
-    }, 320)
+    }, 300)
     return () => window.clearTimeout(timer)
   }, [searchInput])
 
-  const streamKey = `${streamTab}:${symbolFilter}:${searchQuery}`
+  // Auto-dismiss transient status toast
+  useEffect(() => {
+    if (!statusMessage) return
+    const timer = window.setTimeout(() => setStatusMessage(""), 4200)
+    return () => window.clearTimeout(timer)
+  }, [statusMessage])
+
+  const streamTabParam: StreamTabType = activeTab === "news" ? "hot" : activeTab
+  const streamKey = `${streamTabParam}:${symbolFilter}:${searchQuery}`
   const wireKey = `${wireFilter}:${symbolFilter}:${searchQuery}`
 
-  // Load main stream
   const streamResource = useResource<CommunityStreamResponse>(
     () =>
       communityApi.stream({
-        tab: streamTab,
+        tab: streamTabParam,
         symbol: symbolFilter || undefined,
         q: searchQuery || undefined,
         offset: 0,
         limit: 15,
       }),
-    [streamTab, symbolFilter, searchQuery, user?.id],
+    [streamTabParam, symbolFilter, searchQuery, user?.id],
   )
 
-  // Load parallel Live News Wire
   const wireResource = useResource<LiveNewsWireResponse>(
     () =>
       communityApi.wire({
@@ -105,21 +136,18 @@ export default function CommunityPage() {
     [wireFilter, symbolFilter, searchQuery],
   )
 
-  // Load auxiliary rail context (market focus tickers, leaderboard, watchlists)
   const auxResource = useResource<{
     snapshot: { stocks?: SnapshotStockRow[] } | null
-    leaderboard: { analysts: FundamentalAnalystRank[] } | null
     watchlists: UserWatchlistDto[]
   }>(async () => {
-    const [snapshot, leaderboard, watchlists] = await Promise.all([
+    const [snapshot, watchlists] = await Promise.all([
       marketApi.snapshot().catch(() => null),
-      communityApi.leaderboard(6).catch(() => null),
       isAuthenticated ? communityApi.watchlists().catch(() => []) : Promise.resolve([]),
     ])
-    return { snapshot, leaderboard, watchlists }
+    return { snapshot, watchlists }
   }, [isAuthenticated])
 
-  // Stream pagination keyed by active filter
+  // Pagination state
   const [extraStream, setExtraStream] = useState<{
     key: string
     items: CommunityStreamEntry[]
@@ -128,7 +156,6 @@ export default function CommunityPage() {
   }>({ key: "", items: [], nextOffset: null, hasMore: null })
   const [loadingMoreStream, setLoadingMoreStream] = useState(false)
 
-  // Wire pagination keyed by active filter
   const [extraWire, setExtraWire] = useState<{
     key: string
     items: LiveNewsWireResponse["items"]
@@ -137,9 +164,17 @@ export default function CommunityPage() {
   }>({ key: "", items: [], nextOffset: null, hasMore: null })
   const [loadingMoreWire, setLoadingMoreWire] = useState(false)
 
-  // Track posts hidden/rejected locally after admin moderation so list updates cleanly
-  const [removedPostIds, setRemovedPostIds] = useState<Set<string>>(() => new Set())
-  const [approvedPostIds, setApprovedPostIds] = useState<Set<string>>(() => new Set())
+  const changeBySymbol = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const row of auxResource.data?.snapshot?.stocks ?? []) {
+      const sym = String(row.symbol || "").toUpperCase()
+      const pct = row.change_pct ?? row.changePercent
+      if (sym && typeof pct === "number" && Number.isFinite(pct)) {
+        map.set(sym, pct)
+      }
+    }
+    return map
+  }, [auxResource.data?.snapshot])
 
   const watchlists = useMemo(() => auxResource.data?.watchlists ?? [], [auxResource.data?.watchlists])
   const watchedSymbols = useMemo(() => {
@@ -161,21 +196,21 @@ export default function CommunityPage() {
       try {
         const primary = watchlists[0]
         if (!primary) {
-          await communityApi.createWatchlist("Danh mục theo dõi", [upper])
+          await communityApi.createWatchlist("Theo dõi chính", [upper])
           setStatusMessage(`Đã thêm $${upper} vào danh mục theo dõi.`)
         } else {
-          const exists = primary.symbols.some((s) => s.toUpperCase() === upper)
-          const next = exists
-            ? primary.symbols.filter((s) => s.toUpperCase() !== upper)
+          const exists = primary.symbols.map((x) => x.toUpperCase()).includes(upper)
+          const nextSymbols = exists
+            ? primary.symbols.filter((x) => x.toUpperCase() !== upper)
             : [...primary.symbols, upper]
-          await communityApi.updateWatchlist(primary.id, next)
+          await communityApi.updateWatchlist(primary.id, nextSymbols)
           setStatusMessage(
             exists
               ? `Đã gỡ $${upper} khỏi danh mục theo dõi.`
               : `Đã thêm $${upper} vào danh mục theo dõi.`,
           )
         }
-        void auxResource.reload()
+        auxResource.reload()
       } catch (err) {
         setStatusMessage(extractApiErrorMessage(err, "Không thể cập nhật danh mục theo dõi."))
       }
@@ -183,523 +218,578 @@ export default function CommunityPage() {
     [isAuthenticated, watchlists, auxResource],
   )
 
-  const handleSelectSymbol = useCallback((sym: string) => {
-    const clean = sym.trim().toUpperCase()
-    setSymbolFilter((prev) => (prev === clean ? "" : clean))
-    setMobilePane("stream")
-  }, [])
+  const openComposer = (mode: ComposerInitialMode = "text", quote?: ComposerQuoteTarget | null) => {
+    if (!isAuthenticated) {
+      setStatusMessage("Đăng nhập để chia sẻ góc nhìn, ảnh biểu đồ hoặc tạo bình chọn.")
+      return
+    }
+    setEditingPost(null)
+    setComposerMode(mode)
+    setQuoteTarget(quote ?? null)
+    setComposerOpen(true)
+  }
 
-  const handleOpenReader = useCallback((docId: number, tab: ReaderTabKey = "article") => {
-    setReaderState({ docId, tab })
-  }, [])
+  const handleQuoteArticle = (article: StreamQuotedArticle) => {
+    setReaderState({ docId: null, tab: "article" })
+    openComposer("text", { type: "article", article })
+  }
 
-  const handleQuoteArticle = useCallback((article: StreamQuotedArticle) => {
-    setQuoteTarget({ article, suggestedKind: "THESIS" })
-    setComposerExpanded(true)
-    setMobilePane("stream")
-    window.scrollTo({ top: 0, behavior: "smooth" })
-  }, [])
+  const handleQuotePost = (post: StreamQuotedPost) => {
+    openComposer("text", { type: "post", post })
+  }
 
-  const handleQuotePost = useCallback((post: StreamQuotedPost) => {
-    setQuoteTarget({ post, suggestedKind: "COUNTER" })
-    setComposerExpanded(true)
-    setMobilePane("stream")
-    window.scrollTo({ top: 0, behavior: "smooth" })
-  }, [])
+  const handleEditPost = (post: StreamPostEntry) => {
+    setQuoteTarget(null)
+    setComposerMode("text")
+    setEditingPost(post)
+    setComposerOpen(true)
+  }
 
-  const handleReactionUpdated = useCallback(
-    (docId: number, myVote: NewsReactionVoteType, reactions: NewsReactionBreakdown) => {
-      setReactionOverrides((prev) => ({ ...prev, [docId]: { myVote, reactions } }))
-    },
-    [],
-  )
-
-  const handleAiReady = useCallback((docId: number, res: AnalyzeNewsApiResponse) => {
-    setAiOverrides((prev) => ({ ...prev, [docId]: res }))
-  }, [])
-
-  const handleReviewPost = useCallback(async (postId: string, action: "APPROVE" | "REJECT") => {
+  const handleReviewPost = async (postId: string, action: "APPROVE" | "REJECT") => {
     try {
       await communityApi.reviewPost(postId, action)
       if (action === "REJECT") {
         setRemovedPostIds((prev) => new Set(prev).add(postId))
-        setStatusMessage("Đã loại bỏ bài viết khỏi hàng đợi.")
+        setStatusMessage("Đã loại bỏ bài viết khỏi luồng hiển thị.")
       } else {
         setApprovedPostIds((prev) => new Set(prev).add(postId))
         setStatusMessage("Đã duyệt đăng bài viết lên Cộng đồng.")
       }
     } catch (err) {
-      setStatusMessage(extractApiErrorMessage(err, "Không thể duyệt bài viết."))
+      setStatusMessage(extractApiErrorMessage(err, "Không thể xử lý duyệt bài."))
     }
-  }, [])
-
-  const streamItems: CommunityStreamEntry[] = useMemo(() => {
-    const base = streamResource.data?.items ?? []
-    const extras = extraStream.key === streamKey ? extraStream.items : []
-    const seen = new Set<string>()
-    const merged: CommunityStreamEntry[] = []
-
-    for (const item of [...base, ...extras]) {
-      const k = `${item.kind}:${item.id}`
-      if (seen.has(k)) continue
-      seen.add(k)
-
-      if (item.kind !== "STORY") {
-        if (removedPostIds.has(item.id)) continue
-        const nextStatus = approvedPostIds.has(item.id) ? "PUBLISHED" : item.status
-        const docId = item.quotedArticle?.docId
-        const rxOverride = docId != null ? reactionOverrides[docId] : undefined
-        merged.push({
-          ...item,
-          status: nextStatus,
-          ...(rxOverride ? { myVote: rxOverride.myVote, reactions: rxOverride.reactions } : {}),
-        })
-      } else {
-        const rxOverride = item.primaryDocId != null ? reactionOverrides[item.primaryDocId] : undefined
-        merged.push({
-          ...item,
-          ...(rxOverride ? { myVote: rxOverride.myVote, reactions: rxOverride.reactions } : {}),
-        })
-      }
-    }
-    return merged
-  }, [streamResource.data?.items, extraStream, streamKey, removedPostIds, approvedPostIds, reactionOverrides])
-
-  const streamHasMore =
-    extraStream.key === streamKey && extraStream.hasMore !== null
-      ? extraStream.hasMore
-      : Boolean(streamResource.data?.hasMore)
-  const streamNextOffset =
-    extraStream.key === streamKey && extraStream.nextOffset !== null
-      ? extraStream.nextOffset
-      : (streamResource.data?.nextOffset ?? 0)
+  }
 
   const handleLoadMoreStream = async () => {
-    if (loadingMoreStream || !streamHasMore) return
+    const nextOffset =
+      extraStream.key === streamKey && extraStream.nextOffset != null
+        ? extraStream.nextOffset
+        : streamResource.data?.nextOffset ?? 0
+    if (loadingMoreStream) return
     setLoadingMoreStream(true)
     try {
-      const page = await communityApi.stream({
-        tab: streamTab,
+      const res = await communityApi.stream({
+        tab: streamTabParam,
         symbol: symbolFilter || undefined,
         q: searchQuery || undefined,
-        offset: streamNextOffset,
+        offset: nextOffset,
         limit: 15,
       })
       setExtraStream((prev) => ({
         key: streamKey,
-        items: prev.key === streamKey ? [...prev.items, ...page.items] : page.items,
-        nextOffset: page.nextOffset,
-        hasMore: page.hasMore,
+        items: prev.key === streamKey ? [...prev.items, ...res.items] : res.items,
+        nextOffset: res.nextOffset,
+        hasMore: res.hasMore,
       }))
     } catch (err) {
-      setStatusMessage(extractApiErrorMessage(err, "Không thể tải thêm thảo luận."))
+      setStatusMessage(extractApiErrorMessage(err, "Không thể tải thêm bài viết."))
     } finally {
       setLoadingMoreStream(false)
     }
   }
 
-  const mergedWire: LiveNewsWireResponse | null = useMemo(() => {
-    if (!wireResource.data) return null
-    const extras = extraWire.key === wireKey ? extraWire.items : []
-    const seen = new Set<number>()
-    const items = [...wireResource.data.items, ...extras].filter((w) => {
-      if (seen.has(w.docId)) return false
-      seen.add(w.docId)
-      return true
-    })
-    return {
-      ...wireResource.data,
-      items,
-      nextOffset:
-        extraWire.key === wireKey && extraWire.nextOffset !== null
-          ? extraWire.nextOffset
-          : wireResource.data.nextOffset,
-      hasMore:
-        extraWire.key === wireKey && extraWire.hasMore !== null
-          ? extraWire.hasMore
-          : wireResource.data.hasMore,
-    }
-  }, [wireResource.data, extraWire, wireKey])
-
   const handleLoadMoreWire = async () => {
-    if (loadingMoreWire || !mergedWire?.hasMore) return
+    const nextOffset =
+      extraWire.key === wireKey && extraWire.nextOffset != null
+        ? extraWire.nextOffset
+        : wireResource.data?.nextOffset ?? 0
+    if (loadingMoreWire) return
     setLoadingMoreWire(true)
     try {
-      const page = await communityApi.wire({
+      const res = await communityApi.wire({
         filter: wireFilter,
         symbol: symbolFilter || undefined,
         q: searchQuery || undefined,
-        offset: mergedWire.nextOffset,
+        offset: nextOffset,
         limit: 20,
       })
       setExtraWire((prev) => ({
         key: wireKey,
-        items: prev.key === wireKey ? [...prev.items, ...page.items] : page.items,
-        nextOffset: page.nextOffset,
-        hasMore: page.hasMore,
+        items: prev.key === wireKey ? [...prev.items, ...res.items] : res.items,
+        nextOffset: res.nextOffset,
+        hasMore: res.hasMore,
       }))
     } catch (err) {
-      setStatusMessage(extractApiErrorMessage(err, "Không thể tải thêm tin nhanh."))
+      setStatusMessage(extractApiErrorMessage(err, "Không thể tải thêm tin thị trường."))
     } finally {
       setLoadingMoreWire(false)
     }
   }
 
-  // Derive Focus Tickers ("Tâm điểm cổ phiếu") from active stream & wire tickers enriched with market snapshot
-  const focusTickers: FocusTickerItem[] = useMemo(() => {
-    const pctBySym = new Map<string, number | null>()
-    for (const s of auxResource.data?.snapshot?.stocks ?? []) {
-      const sym = (s.symbol || "").toUpperCase()
-      if (!sym) continue
-      const pct = typeof s.change_pct === "number" ? s.change_pct : typeof s.changePercent === "number" ? s.changePercent : null
-      pctBySym.set(sym, pct)
-    }
-
-    const counts = new Map<string, number>()
-    const bump = (sym?: string) => {
-      if (!sym) return
-      const u = sym.trim().toUpperCase()
-      if (!u || u === "GENERAL" || u === "MACRO" || u === "VNINDEX" || u === "HNX" || u === "UPCOM") return
-      counts.set(u, (counts.get(u) ?? 0) + 1)
-    }
-    for (const item of streamItems) {
-      if (item.kind === "STORY") item.symbols.forEach(bump)
-      else item.taggedSymbols.forEach(bump)
-    }
-    for (const w of mergedWire?.items ?? []) bump(w.symbol)
-
-    const ranked = Array.from(counts.entries())
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 8)
-      .map(([symbol]) => ({ symbol, changePct: pctBySym.get(symbol) ?? null }))
-
-    if (ranked.length >= 4) return ranked
-
-    // Fallback to liquid HOSE snapshot symbols if feed has few tagged tickers
-    for (const [symbol, changePct] of pctBySym.entries()) {
-      if (ranked.length >= 8) break
-      if (!ranked.some((r) => r.symbol === symbol)) {
-        ranked.push({ symbol, changePct })
+  const combinedStreamItems = useMemo(() => {
+    const base = streamResource.data?.items ?? []
+    const extra = extraStream.key === streamKey ? extraStream.items : []
+    const seen = new Set<string>()
+    const merged: CommunityStreamEntry[] = []
+    for (const item of [...base, ...extra]) {
+      if (seen.has(item.id) || removedPostIds.has(item.id)) continue
+      seen.add(item.id)
+      if (item.kind !== "STORY") {
+        const edited = editedPostOverrides[item.id]
+        const countOverride = commentCountOverrides[item.id]
+        const status = approvedPostIds.has(item.id) ? "PUBLISHED" : item.status
+        merged.push({
+          ...item,
+          status,
+          ...(edited
+            ? {
+                content: edited.content,
+                stanceTag: edited.stanceTag,
+                images: edited.images,
+                editedAt: edited.editedAt,
+              }
+            : {}),
+          ...(countOverride !== undefined ? { commentsCount: countOverride } : {}),
+        })
+      } else {
+        merged.push(item)
       }
     }
-    return ranked
-  }, [auxResource.data?.snapshot?.stocks, streamItems, mergedWire?.items])
+    return merged
+  }, [
+    streamResource.data?.items,
+    extraStream,
+    streamKey,
+    removedPostIds,
+    approvedPostIds,
+    editedPostOverrides,
+    commentCountOverrides,
+  ])
 
-  const handleRefreshAll = () => {
-    setExtraStream({ key: "", items: [], nextOffset: null, hasMore: null })
-    setExtraWire({ key: "", items: [], nextOffset: null, hasMore: null })
-    void streamResource.reload()
-    void wireResource.reload()
-    void auxResource.reload()
+  const combinedWireItems = useMemo(() => {
+    const base = wireResource.data?.items ?? []
+    const extra = extraWire.key === wireKey ? extraWire.items : []
+    const seen = new Set<number>()
+    const out: LiveNewsWireResponse["items"] = []
+    for (const item of [...base, ...extra]) {
+      if (seen.has(item.docId)) continue
+      seen.add(item.docId)
+      out.push(item)
+    }
+    return out
+  }, [wireResource.data?.items, extraWire, wireKey])
+
+  const streamHasMore =
+    extraStream.key === streamKey && extraStream.hasMore !== null
+      ? extraStream.hasMore
+      : streamResource.data?.hasMore ?? false
+
+  const wireHasMore =
+    extraWire.key === wireKey && extraWire.hasMore !== null
+      ? extraWire.hasMore
+      : wireResource.data?.hasMore ?? false
+
+  const handleSelectSymbol = (sym: string) => {
+    const upper = sym.trim().toUpperCase()
+    setSymbolFilter((cur) => (cur === upper ? "" : upper))
+    window.scrollTo({ top: 0, behavior: "smooth" })
   }
 
-  const isAdmin = Boolean(streamResource.data?.isAdmin)
-  const followingEmpty = Boolean(streamResource.data?.followingEmpty)
-  const wireBadgeCount = mergedWire?.items.length ?? 0
-
   return (
-    <Page
-      title="Cộng đồng đầu tư"
-      sub="Góc nhìn nhà đầu tư trên dữ liệu thật"
-      actions={
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={handleRefreshAll}
-            aria-label="Làm mới bảng tin và thảo luận"
-            title="Làm mới"
-            className="inline-flex items-center justify-center w-8.5 h-8.5 rounded-[7px] border border-line bg-surface text-secondary hover:border-line-strong hover:text-ink transition-colors cursor-pointer"
-          >
-            <RefreshCw className="w-3.5 h-3.5" aria-hidden />
-          </button>
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={() => {
-              setComposerExpanded(true)
-              setMobilePane("stream")
-              window.scrollTo({ top: 0, behavior: "smooth" })
-            }}
-          >
-            <PenSquare className="w-3.5 h-3.5" aria-hidden />
-            <span>Viết bài</span>
-          </Button>
-        </div>
-      }
-    >
-      {/* Transient status notice */}
-      {statusMessage && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="mb-4 flex items-center justify-between gap-3 border-l-2 border-mineral bg-surface px-3.5 py-2 text-[12.5px] text-ink"
-        >
-          <span>{statusMessage}</span>
-          <button
-            type="button"
-            onClick={() => setStatusMessage("")}
-            aria-label="Đóng thông báo"
-            className="text-muted hover:text-ink cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
-      {/* Mobile (<1024px) sticky switcher between Cộng đồng and Tin nhanh */}
-      <div
-        role="tablist"
-        aria-label="Chuyển đổi góc nhìn di động"
-        className="lg:hidden sticky top-0 z-20 -mx-4 px-4 mb-4 flex items-center gap-6 border-b border-line bg-paper/95 backdrop-blur-sm"
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mobilePane === "stream"}
-          onClick={() => setMobilePane("stream")}
-          className={`relative py-2.5 text-[13px] transition-colors cursor-pointer ${
-            mobilePane === "stream"
-              ? "text-ink font-semibold after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-mineral"
-              : "text-secondary hover:text-ink"
-          }`}
-        >
-          Cộng đồng
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mobilePane === "wire"}
-          onClick={() => setMobilePane("wire")}
-          className={`relative py-2.5 inline-flex items-center gap-1.5 text-[13px] transition-colors cursor-pointer ${
-            mobilePane === "wire"
-              ? "text-ink font-semibold after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-mineral"
-              : "text-secondary hover:text-ink"
-          }`}
-        >
-          <span>Tin nhanh</span>
-          {wireBadgeCount > 0 && (
-            <span className="font-mono tnum text-[11px] text-muted">{wireBadgeCount}</span>
-          )}
-        </button>
-      </div>
-
-      {/* Layout A: Social Discussion Stream (left) + Sticky Live News Wire Rail (340px right) */}
-      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px] gap-8 items-start">
-        {/* LEFT COLUMN: Social Discussion Stream */}
-        <section
-          aria-label="Dòng thảo luận cộng đồng"
-          className={`min-w-0 ${mobilePane === "wire" ? "hidden lg:block" : "block"}`}
-        >
-          {/* 1-line expandable Inline Composer */}
-          <InlineComposer
-            isAuthenticated={isAuthenticated}
-            userDisplayName={name}
-            expanded={composerExpanded}
-            quoteTarget={quoteTarget}
-            onExpandedChange={setComposerExpanded}
-            onClearQuote={() => setQuoteTarget(null)}
-            onPosted={({ heldForModeration }) => {
-              setStatusMessage(
-                heldForModeration
-                  ? "Bài viết của bạn đang chờ bộ lọc kiểm duyệt cộng đồng xác nhận."
-                  : "Đã đăng bài viết lên Cộng đồng đầu tư.",
-              )
-              setStreamTab("new")
-              setExtraStream({ key: "", items: [], nextOffset: null, hasMore: null })
-              void streamResource.reload()
-            }}
-            onNotify={setStatusMessage}
-          />
-
-          {/* Stream Tabs + Compact Search + Active $SYMBOL chip */}
-          <div className="pt-4 pb-2 border-b border-line flex flex-wrap items-center justify-between gap-3">
-            <div
-              role="tablist"
-              aria-label="Bộ lọc dòng thảo luận"
-              className="flex items-center gap-5 overflow-x-auto no-scrollbar"
-            >
-              {STREAM_TABS.map((t) => {
-                const active = streamTab === t.id
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => setStreamTab(t.id)}
-                    className={`relative pb-2.5 text-[13px] whitespace-nowrap transition-colors cursor-pointer ${
-                      active
-                        ? "text-ink font-semibold after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-mineral"
-                        : "text-secondary hover:text-ink"
-                    }`}
-                  >
-                    {t.label}
-                  </button>
-                )
-              })}
-            </div>
-
-            <div className="flex items-center gap-2 w-full sm:w-auto sm:ml-auto pb-1.5">
-              {symbolFilter && (
-                <span className="inline-flex items-center gap-1 rounded-[6px] border border-mineral/50 bg-mineral/10 px-2 py-1 font-mono text-[11.5px] font-semibold text-mineral shrink-0">
-                  ${symbolFilter}
-                  <button
-                    type="button"
-                    onClick={() => setSymbolFilter("")}
-                    aria-label={`Bỏ lọc mã $${symbolFilter}`}
-                    className="hover:text-ink cursor-pointer"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                </span>
-              )}
-
-              <div className="relative flex-1 sm:flex-none sm:w-52">
-                <Search
-                  className="w-3.5 h-3.5 text-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
-                  aria-hidden
-                />
-                <input
-                  type="search"
-                  value={searchInput}
-                  onChange={(e) => setSearchInput(e.target.value)}
-                  placeholder="Tìm mã hoặc chủ đề…"
-                  aria-label="Tìm kiếm thảo luận hoặc mã cổ phiếu"
-                  className="w-full h-8 rounded-[7px] border border-line bg-surface pl-8 pr-3 text-[12.5px] text-ink placeholder:text-muted outline-none focus:border-mineral"
-                />
-              </div>
-            </div>
+    <div className="relative px-4 pt-5 pb-16">
+      {/* Centered Single-Column IG / Threads / FB Reading Lane (NO right sidebar) */}
+      <div className="mx-auto w-full max-w-[640px] space-y-5">
+        {/* Compact Social Header */}
+        <header className="flex items-center justify-between gap-3 pt-1">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <h1 className="text-[22px] font-semibold tracking-tight text-ink">Cộng đồng</h1>
+            {symbolFilter && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-mineral/40 bg-mineral/10 px-2.5 py-0.5 font-mono text-[12px] font-semibold text-mineral">
+                <span>${symbolFilter}</span>
+                <button
+                  type="button"
+                  onClick={() => setSymbolFilter("")}
+                  aria-label="Bỏ lọc mã cổ phiếu"
+                  className="hover:text-ink cursor-pointer"
+                >
+                  <X className="h-3 w-3" aria-hidden />
+                </button>
+              </span>
+            )}
           </div>
 
-          {/* Stream Body */}
-          {streamResource.loading && streamItems.length === 0 ? (
-            <div className="py-10 space-y-6">
-              {Array.from({ length: 3 }).map((_, idx) => (
-                <div key={idx} className="space-y-2.5 pb-6 border-b border-line">
-                  <div className="h-3.5 w-36 rounded bg-soft animate-pulse" />
-                  <div className="h-5 w-3/4 rounded bg-soft animate-pulse" />
-                  <div className="h-4 w-full rounded bg-soft/70 animate-pulse" />
-                </div>
-              ))}
-            </div>
-          ) : streamResource.error ? (
-            <div className="py-10 space-y-3">
-              <p role="alert" className="text-[13.5px] text-loss">
-                {extractApiErrorMessage(streamResource.error, "Không thể tải dòng thảo luận cộng đồng.")}
-              </p>
+          <div className="flex items-center gap-1.5">
+            {searchOpen ? (
+              <div className="relative flex items-center">
+                <Search className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-muted" />
+                <input
+                  type="search"
+                  autoFocus
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.target.value)}
+                  placeholder="Tìm mã $TCB, nội dung…"
+                  aria-label="Tìm kiếm trong Cộng đồng"
+                  className="h-9 w-[200px] sm:w-[240px] rounded-full border border-line bg-surface pl-8 pr-8 text-[13px] text-ink placeholder:text-muted focus:border-mineral focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchInput("")
+                    setSearchQuery("")
+                    setSearchOpen(false)
+                  }}
+                  aria-label="Đóng tìm kiếm"
+                  className="absolute right-2.5 text-muted hover:text-ink cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden />
+                </button>
+              </div>
+            ) : (
               <button
                 type="button"
-                onClick={handleRefreshAll}
-                className="h-8 rounded-[7px] border border-line px-3.5 text-[12.5px] text-secondary hover:text-ink cursor-pointer"
+                onClick={() => setSearchOpen(true)}
+                aria-label="Tìm kiếm"
+                title="Tìm kiếm"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-line bg-surface text-secondary hover:border-line-strong hover:text-ink cursor-pointer"
               >
-                Thử tải lại
+                <Search className="h-4 w-4" aria-hidden />
               </button>
-            </div>
-          ) : followingEmpty ? (
-            <div className="py-12 max-w-[48ch] space-y-2.5">
-              <h2 className="text-[15px] font-semibold text-ink">Chưa có mã nào trong danh mục theo dõi</h2>
-              <p className="text-[13.5px] leading-relaxed text-secondary text-pretty">
-                {isAuthenticated
-                  ? "Thêm các cổ phiếu bạn quan tâm vào Watchlist hoặc Danh mục đầu tư để lọc riêng các phân tích và thảo luận liên quan."
-                  : "Đăng nhập để theo dõi danh sách cổ phiếu yêu thích và nhận thảo luận chuyên biệt theo danh mục."}
-              </p>
-              <div className="pt-1 flex items-center gap-4 text-[13px]">
-                {isAuthenticated ? (
-                  <Link to="/discovery" className="font-semibold text-mineral hover:underline">
-                    Mở Bộ lọc HOSE →
-                  </Link>
-                ) : (
-                  <Link to="/login?next=/community" className="font-semibold text-mineral hover:underline">
-                    Đăng nhập →
-                  </Link>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setStreamTab("hot")}
-                  className="text-secondary hover:text-ink cursor-pointer"
-                >
-                  Xem tab Nổi bật
-                </button>
-              </div>
-            </div>
-          ) : streamItems.length === 0 ? (
-            <div className="py-12 max-w-[48ch] space-y-2.5">
-              <h2 className="text-[15px] font-semibold text-ink">
-                {streamTab === "needs_view"
-                  ? "Tất cả câu hỏi gần đây đều đã có phản hồi"
-                  : "Chưa tìm thấy bài thảo luận phù hợp"}
-              </h2>
-              <p className="text-[13.5px] leading-relaxed text-secondary text-pretty">
-                {symbolFilter || searchQuery
-                  ? "Thử bỏ bộ lọc mã hoặc mở rộng từ khóa để xem thêm góc nhìn từ cộng đồng."
-                  : "Hãy trích dẫn một bản tin ở cột Tin nhanh bên cạnh hoặc viết luận điểm đầu tiên."}
-              </p>
-              <div className="pt-1 flex items-center gap-4 text-[13px]">
-                {(symbolFilter || searchQuery) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSymbolFilter("")
-                      setSearchInput("")
-                      setSearchQuery("")
-                    }}
-                    className="font-semibold text-mineral hover:underline cursor-pointer"
-                  >
-                    Xóa bộ lọc
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setComposerExpanded(true)}
-                  className="text-secondary hover:text-ink cursor-pointer"
-                >
-                  Mở khung viết bài →
-                </button>
-              </div>
-            </div>
-          ) : (
-            <CommunityStream
-              items={streamItems}
-              isAuthenticated={isAuthenticated}
-              isAdmin={isAdmin}
-              hasMore={streamHasMore}
-              loadingMore={loadingMoreStream}
-              onLoadMore={() => void handleLoadMoreStream()}
-              onSelectSymbol={handleSelectSymbol}
-              onOpenReader={handleOpenReader}
-              onQuoteArticle={handleQuoteArticle}
-              onQuotePost={handleQuotePost}
-              onReactionUpdated={handleReactionUpdated}
-              onReviewPost={handleReviewPost}
-              onNotify={setStatusMessage}
-            />
-          )}
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                streamResource.reload()
+                wireResource.reload()
+              }}
+              aria-label="Làm mới bảng tin"
+              title="Làm mới bảng tin"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-line bg-surface text-secondary hover:border-line-strong hover:text-ink cursor-pointer"
+            >
+              <RefreshCw
+                className={`h-4 w-4 ${streamResource.loading ? "animate-spin" : ""}`}
+                aria-hidden
+              />
+            </button>
+          </div>
+        </header>
+
+        {/* Compact Status Toast */}
+        {statusMessage && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex items-center justify-between gap-3 rounded-xl border border-mineral/30 bg-surface px-4 py-2.5 text-[13px] text-ink shadow-sm"
+          >
+            <span>{statusMessage}</span>
+            <button
+              type="button"
+              onClick={() => setStatusMessage("")}
+              aria-label="Đóng thông báo"
+              className="text-muted hover:text-ink cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden />
+            </button>
+          </div>
+        )}
+
+        {/* IG Stories-Style Horizontal Market Highlights Strip */}
+        {activeTab !== "news" && (
+          <MarketHighlightsStrip
+            items={combinedWireItems}
+            changeBySymbol={changeBySymbol}
+            onOpenArticle={(docId) => setReaderState({ docId, tab: "article" })}
+            onViewAllNews={() => setActiveTab("news")}
+          />
+        )}
+
+        {/* Facebook-Style Composer Trigger Card */}
+        <section
+          aria-label="Tạo bài viết mới"
+          className="rounded-2xl border border-line bg-surface p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
+        >
+          <div className="flex items-center gap-3">
+            <UserAvatar name={displayName} seed={user?.id ?? displayName} size="md" />
+            <button
+              type="button"
+              onClick={() => openComposer("text")}
+              className="flex-1 rounded-full border border-line bg-soft/45 px-4 py-2.5 text-left text-[14px] text-secondary transition-colors hover:bg-soft hover:text-ink cursor-pointer"
+            >
+              {isAuthenticated
+                ? "Bạn đang nghĩ gì về thị trường hôm nay?"
+                : "Đăng nhập để chia sẻ góc nhìn và biểu đồ cùng cộng đồng…"}
+            </button>
+          </div>
+
+          <div className="mt-3 grid grid-cols-3 gap-1.5 border-t border-line/70 pt-2.5">
+            <button
+              type="button"
+              onClick={() => openComposer("photo")}
+              className="inline-flex items-center justify-center gap-1.5 sm:gap-2 rounded-xl py-2 text-[12.5px] font-medium text-secondary whitespace-nowrap transition-colors hover:bg-soft hover:text-ink active:scale-[0.98] cursor-pointer"
+            >
+              <ImagePlus className="h-4 w-4 text-gain shrink-0" aria-hidden />
+              <span className="sm:hidden">Ảnh</span>
+              <span className="hidden sm:inline">Ảnh / Biểu đồ</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openComposer("poll")}
+              className="inline-flex items-center justify-center gap-2 rounded-xl py-2 text-[12.5px] font-medium text-secondary transition-colors hover:bg-soft hover:text-ink active:scale-[0.98] cursor-pointer"
+            >
+              <BarChart3 className="h-4 w-4 text-mineral" aria-hidden />
+              <span>Bình chọn</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openComposer("quote")}
+              className="inline-flex items-center justify-center gap-2 rounded-xl py-2 text-[12.5px] font-medium text-secondary transition-colors hover:bg-soft hover:text-ink active:scale-[0.98] cursor-pointer"
+            >
+              <Newspaper className="h-4 w-4 text-gold" aria-hidden />
+              <span>Trích tin</span>
+            </button>
+          </div>
         </section>
 
-        {/* RIGHT STICKY RAIL: Live News Wire + Focus Tickers + Conditional Leaderboard */}
-        <div
-          className={`lg:sticky lg:top-6 min-w-0 lg:border-l lg:border-line lg:pl-7 ${
-            mobilePane === "stream" ? "hidden lg:block" : "block"
-          }`}
+        {/* Clean Underlined 5-Tab Navigation Bar */}
+        <nav
+          aria-label="Lọc luồng Cộng đồng"
+          className="flex items-center gap-1 overflow-x-auto border-b border-line [scrollbar-width:none]"
         >
-          <NewsWireRail
-            wire={mergedWire}
-            wireLoading={wireResource.loading}
-            wireFilter={wireFilter}
-            activeSymbol={symbolFilter}
-            focusTickers={focusTickers}
-            analysts={auxResource.data?.leaderboard?.analysts ?? []}
+          {VIEW_TABS.map((t) => {
+            const active = activeTab === t.id
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setActiveTab(t.id)}
+                aria-current={active ? "page" : undefined}
+                className={`relative shrink-0 px-3.5 py-2.5 text-[13.5px] transition-colors cursor-pointer ${
+                  active
+                    ? "font-semibold text-ink"
+                    : "font-medium text-secondary hover:text-ink"
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  {t.id === "saved" && <Bookmark className="h-3.5 w-3.5" aria-hidden />}
+                  <span>{t.label}</span>
+                </span>
+                {active && (
+                  <span
+                    aria-hidden
+                    className="absolute inset-x-3 bottom-0 h-[2px] rounded-full bg-mineral"
+                  />
+                )}
+              </button>
+            )
+          })}
+        </nav>
+
+        {/* Main Active View */}
+        {activeTab === "news" ? (
+          <NewsTabList
+            filter={wireFilter}
+            items={combinedWireItems}
+            adminFilings={wireResource.data?.adminFilings ?? []}
+            adminFilingsCount={wireResource.data?.adminFilingsCount ?? 0}
+            loading={wireResource.loading}
+            hasMore={wireHasMore}
+            loadingMore={loadingMoreWire}
             onChangeFilter={setWireFilter}
             onSelectSymbol={handleSelectSymbol}
-            onOpenReader={(docId) => handleOpenReader(docId, "article")}
+            onOpenReader={(docId, tab) => setReaderState({ docId, tab })}
             onQuoteArticle={handleQuoteArticle}
-            onLoadMoreWire={() => void handleLoadMoreWire()}
-            loadingMoreWire={loadingMoreWire}
+            onLoadMore={() => void handleLoadMoreWire()}
           />
-        </div>
+        ) : (
+          <section aria-label="Bảng tin Cộng đồng" className="space-y-5">
+            {streamResource.loading && combinedStreamItems.length === 0 ? (
+              <div className="space-y-5">
+                {[0, 1, 2].map((i) => (
+                  <div
+                    key={i}
+                    className="rounded-2xl border border-line bg-surface p-5 space-y-3"
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="h-9 w-9 rounded-full bg-soft animate-pulse" />
+                      <div className="space-y-1.5">
+                        <div className="h-3.5 w-36 rounded bg-soft animate-pulse" />
+                        <div className="h-3 w-20 rounded bg-soft/70 animate-pulse" />
+                      </div>
+                    </div>
+                    <div className="h-4 w-5/6 rounded bg-soft animate-pulse" />
+                    <div className="h-4 w-2/3 rounded bg-soft/70 animate-pulse" />
+                  </div>
+                ))}
+              </div>
+            ) : activeTab === "saved" && !isAuthenticated ? (
+              <div className="rounded-2xl border border-line bg-surface p-8 text-center space-y-2.5">
+                <Bookmark className="mx-auto h-7 w-7 text-muted" aria-hidden />
+                <h2 className="text-[15.5px] font-semibold text-ink">
+                  Đăng nhập để xem bài viết đã lưu
+                </h2>
+                <p className="text-[13px] text-secondary">
+                  Lưu lại các phân tích sâu và luận điểm đáng chú ý để đọc lại bất cứ lúc nào.
+                </p>
+                <div className="pt-1">
+                  <Link
+                    to="/login"
+                    className="inline-flex h-9 items-center rounded-full bg-mineral px-5 text-[13px] font-semibold text-white hover:opacity-95"
+                  >
+                    Đăng nhập ngay
+                  </Link>
+                </div>
+              </div>
+            ) : activeTab === "saved" &&
+              (streamResource.data?.savedEmpty || combinedStreamItems.length === 0) ? (
+              <div className="rounded-2xl border border-line bg-surface p-8 text-center space-y-2">
+                <Bookmark className="mx-auto h-7 w-7 text-muted" aria-hidden />
+                <h2 className="text-[15.5px] font-semibold text-ink">Chưa có bài viết nào được lưu</h2>
+                <p className="text-[13px] text-secondary">
+                  Bấm biểu tượng dấu trang ở góc phải mỗi bài viết để lưu lại cho sau này.
+                </p>
+              </div>
+            ) : activeTab === "following" && streamResource.data?.followingEmpty ? (
+              <div className="rounded-2xl border border-line bg-surface p-8 text-center space-y-2">
+                <h2 className="text-[15.5px] font-semibold text-ink">
+                  Danh mục theo dõi của bạn chưa có mã nào
+                </h2>
+                <p className="text-[13px] text-secondary">
+                  Thêm cổ phiếu quan tâm trong trang Khám phá hoặc khi đọc tin để luồng Đang theo dõi ưu tiên hiển thị.
+                </p>
+              </div>
+            ) : combinedStreamItems.length === 0 ? (
+              <div className="rounded-2xl border border-line bg-surface p-8 text-center space-y-2">
+                <h2 className="text-[15.5px] font-semibold text-ink">Chưa có bài viết phù hợp</h2>
+                <p className="text-[13px] text-secondary">
+                  Thử bỏ bộ lọc hoặc mở đầu cuộc thảo luận đầu tiên về mã cổ phiếu bạn đang quan tâm.
+                </p>
+              </div>
+            ) : (
+              <>
+                {combinedStreamItems.map((entry, idx) => (
+                  <div
+                    key={entry.id}
+                    style={
+                      idx >= 4
+                        ? {
+                            contentVisibility: "auto",
+                            containIntrinsicSize: "auto none auto 320px",
+                          }
+                        : undefined
+                    }
+                  >
+                    {entry.kind === "STORY" ? (
+                      <SocialStoryCard
+                        entry={entry}
+                        onSelectSymbol={handleSelectSymbol}
+                        onOpenReader={(docId, tab) => setReaderState({ docId, tab })}
+                        onQuoteArticle={handleQuoteArticle}
+                      />
+                    ) : (
+                      <SocialPostCard
+                        entry={entry}
+                        isAuthenticated={isAuthenticated}
+                        isAdmin={Boolean(streamResource.data?.isAdmin)}
+                        onSelectSymbol={handleSelectSymbol}
+                        onOpenReader={(docId, tab) => setReaderState({ docId, tab })}
+                        onOpenComments={(post) => setCommentsPost(post)}
+                        onOpenLightbox={(imgs, index) => setLightboxState({ images: imgs, index })}
+                        onQuotePost={handleQuotePost}
+                        onEditPost={handleEditPost}
+                        onDeleted={(postId) => {
+                          setRemovedPostIds((prev) => new Set(prev).add(postId))
+                        }}
+                        onBookmarkChanged={(postId, bookmarked) => {
+                          if (activeTab === "saved" && !bookmarked) {
+                            setRemovedPostIds((prev) => new Set(prev).add(postId))
+                          }
+                        }}
+                        onReviewPost={handleReviewPost}
+                        onNotify={setStatusMessage}
+                      />
+                    )}
+                  </div>
+                ))}
+
+                {streamHasMore && (
+                  <div className="pt-1 text-center">
+                    <button
+                      type="button"
+                      disabled={loadingMoreStream}
+                      onClick={() => void handleLoadMoreStream()}
+                      className="inline-flex h-9 items-center justify-center rounded-full border border-line bg-surface px-5 text-[13px] font-medium text-ink-2 hover:border-line-strong hover:text-ink disabled:opacity-50 cursor-pointer"
+                    >
+                      {loadingMoreStream ? "Đang tải thêm…" : "Xem thêm bài viết"}
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+          </section>
+        )}
       </div>
 
-      {/* Native <dialog> 3-Tab Reader Desk */}
+      {/* FB / IG Create & Edit Post Modal (mounted freshly per open for clean state) */}
+      {composerOpen && (
+        <CreatePostModal
+          open={composerOpen}
+          initialMode={composerMode}
+          authorName={displayName}
+          authorId={user?.id}
+          initialQuote={quoteTarget}
+          editingPost={editingPost}
+          onClose={() => {
+            setComposerOpen(false)
+            setEditingPost(null)
+            setQuoteTarget(null)
+          }}
+          onSubmitted={(res) => {
+            if (res.mode === "edit" && res.updatedContent !== undefined && res.editedAt) {
+              setEditedPostOverrides((prev) => ({
+                ...prev,
+                [res.postId]: {
+                  content: res.updatedContent!,
+                  stanceTag: res.updatedStance ?? null,
+                  images: res.updatedImages ?? [],
+                  editedAt: res.editedAt!,
+                },
+              }))
+              setStatusMessage("Đã lưu chỉnh sửa bài viết.")
+            } else {
+              setStatusMessage(
+                res.held
+                  ? "Bài viết đang chờ quản trị viên kiểm duyệt trước khi hiển thị công khai."
+                  : "Đã đăng bài viết lên Cộng đồng.",
+              )
+              if (activeTab === "news" || activeTab === "saved") {
+                setActiveTab("new")
+              }
+              streamResource.reload()
+            }
+          }}
+        />
+      )}
+
+      {/* IG / FB Focus Threaded Comments Modal */}
+      {commentsPost && (
+        <CommentsSheetModal
+          key={commentsPost.id}
+          post={commentsPost}
+          isAuthenticated={isAuthenticated}
+          currentUserName={displayName}
+          currentUserId={user?.id}
+          onClose={() => setCommentsPost(null)}
+          onSelectSymbol={handleSelectSymbol}
+          onCountChanged={(postId, nextCount) => {
+            setCommentCountOverrides((prev) => ({ ...prev, [postId]: nextCount }))
+          }}
+          onHideAiReply={async (postId) => {
+            await communityApi.hideAiReply(postId)
+            setStatusMessage("Đã ẩn phản hồi đối chiếu AI trên bài viết của bạn.")
+          }}
+          onNotify={setStatusMessage}
+        />
+      )}
+
+      {/* Photo Lightbox */}
+      <ImageLightbox
+        images={lightboxState.images}
+        index={lightboxState.index}
+        onChangeIndex={(next) => setLightboxState((prev) => ({ ...prev, index: next }))}
+        onClose={() => setLightboxState({ images: [], index: null })}
+      />
+
+      {/* Article Reader + BCTC + Deep AI Memo + Blind Vote Dialog */}
       <ArticleReaderDialog
         docId={readerState.docId}
         initialTab={readerState.tab}
@@ -709,10 +799,9 @@ export default function CommunityPage() {
         onClose={() => setReaderState({ docId: null, tab: "article" })}
         onToggleWatchlist={(sym) => void handleToggleWatchlist(sym)}
         onQuoteToComposer={handleQuoteArticle}
-        onAiReady={handleAiReady}
-        onReactionUpdated={handleReactionUpdated}
+        onAiReady={(docId, res) => setAiOverrides((prev) => ({ ...prev, [docId]: res }))}
         onNotify={setStatusMessage}
       />
-    </Page>
+    </div>
   )
 }

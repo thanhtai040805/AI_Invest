@@ -15,18 +15,40 @@ import {
 } from './communityEngagement.service';
 import {
   createMemberPost,
+  deleteMemberPost,
   getCommunityStream,
   getLiveNewsWire,
+  getThreadedPostComments,
   hideAiReplyOnPost,
+  POST_REACTION_TYPES,
   reviewCommunityPost,
+  searchCommunitySymbols,
+  togglePostBookmark,
+  togglePostReaction,
+  updateMemberPost,
+  voteOnPostPoll,
   type MemberPostKindType,
   type StreamTabType,
   type WireFilterType,
 } from './communityStream.service';
-import { computeComposerNumericHints, type EvaluatedClaimVerdict } from './memberModeration';
+import { readCommunityImage, saveCommunityImage } from './communityMedia.service';
+import { computeComposerNumericHints } from './memberModeration';
+
+const PostImageInputSchema = z.object({
+  key: z.string().trim().min(8).max(140),
+  url: z.string().trim().min(8).max(240),
+  width: z.coerce.number().int().min(1).max(10000).nullable().optional(),
+  height: z.coerce.number().int().min(1).max(10000).nullable().optional(),
+  alt: z.string().trim().max(200).nullable().optional(),
+});
+
+const PostPollInputSchema = z.object({
+  options: z.array(z.string().trim().min(1).max(80)).min(2).max(4),
+  durationDays: z.coerce.number().int().min(1).max(7).optional().default(3),
+});
 
 const CreatePostSchema = z.object({
-  content: z.string().trim().min(1).max(5000),
+  content: z.string().trim().max(5000).default(''),
   taggedSymbols: z
     .array(z.string().trim().regex(/^[A-Za-z0-9.-]{1,16}$/))
     .max(10)
@@ -37,6 +59,28 @@ const CreatePostSchema = z.object({
   quotedDocId: z.coerce.number().int().positive().optional().nullable(),
   quotedPostId: z.string().uuid().optional().nullable(),
   allowAiReply: z.boolean().optional(),
+  images: z.array(PostImageInputSchema).max(4).optional(),
+  poll: PostPollInputSchema.optional().nullable(),
+});
+
+const UpdatePostSchema = z.object({
+  content: z.string().trim().max(5000),
+  stanceTag: z.enum(['ACCUMULATE', 'WATCH', 'OVERVALUED']).optional().nullable(),
+  images: z.array(PostImageInputSchema).max(4).optional(),
+});
+
+const UploadMediaSchema = z.object({
+  dataUrl: z.string().min(32).max(6_500_000),
+  width: z.coerce.number().int().min(1).max(10000).nullable().optional(),
+  height: z.coerce.number().int().min(1).max(10000).nullable().optional(),
+});
+
+const ReactPostSchema = z.object({
+  type: z.enum(POST_REACTION_TYPES).optional().default('LIKE'),
+});
+
+const VotePollSchema = z.object({
+  optionId: z.string().trim().min(1).max(32),
 });
 
 const AddCommentSchema = z.object({
@@ -56,7 +100,7 @@ const NewsItemSchema = z.object({
 });
 
 const StreamQuerySchema = z.object({
-  tab: z.enum(['hot', 'new', 'following', 'needs_view']).optional().default('hot'),
+  tab: z.enum(['hot', 'new', 'following', 'needs_view', 'saved']).optional().default('hot'),
   symbol: z.string().trim().regex(/^[A-Za-z0-9.-]{1,16}$/).optional(),
   q: z.string().trim().max(80).optional(),
   offset: z.coerce.number().int().min(0).max(2000).optional().default(0),
@@ -171,6 +215,50 @@ export const communityController = {
       const parsed = ComposerHintsQuerySchema.parse(req.query);
       const data = await computeComposerNumericHints(parsed.text, parsed.symbol ?? null);
       res.json(data);
+    } catch (error) {
+      handleCommunityError(error, res, next);
+    }
+  },
+
+  async searchSymbols(req: Request, res: Response, next: NextFunction) {
+    try {
+      const q = String(req.query.q ?? '').trim().slice(0, 32);
+      const limit = Number(req.query.limit ?? 8) || 8;
+      const symbols = await searchCommunitySymbols(q, limit);
+      res.json({ symbols });
+    } catch (error) {
+      handleCommunityError(error, res, next);
+    }
+  },
+
+  async uploadMedia(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const parsed = UploadMediaSchema.parse(req.body);
+      const saved = await saveCommunityImage({
+        dataUrl: parsed.dataUrl,
+        width: parsed.width ?? null,
+        height: parsed.height ?? null,
+      });
+      res.status(201).json(saved);
+    } catch (error) {
+      handleCommunityError(error, res, next);
+    }
+  },
+
+  async serveMedia(req: Request, res: Response, next: NextFunction) {
+    try {
+      const ym = String(req.params.ym || '');
+      const filename = String(req.params.filename || '');
+      const key = `${ym}/${filename}`;
+      const hit = await readCommunityImage(key);
+      if (!hit) {
+        return res.status(404).json({ error: 'Media not found' });
+      }
+      res.setHeader('Content-Type', hit.contentType);
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      res.send(hit.buffer);
     } catch (error) {
       handleCommunityError(error, res, next);
     }
@@ -432,83 +520,16 @@ export const communityController = {
     }
   },
 
-  async getPostComments(req: Request, res: Response, next: NextFunction) {
+  async getPostComments(req: AuthRequest, res: Response, next: NextFunction) {
     try {
       const postId = String(req.params.id);
-      const post = await prisma.post.findUnique({
-        where: { id: postId },
-        select: {
-          id: true,
-          commentsCount: true,
-          metadata: true,
-          comments: {
-            include: {
-              author: { select: { id: true, displayName: true, email: true, role: true } },
-              _count: { select: { reactions: true } },
-            },
-            orderBy: { createdAt: 'asc' },
-            take: 100,
-          },
-        },
+      const sort = String(req.query.sort ?? 'top') === 'new' ? 'new' : 'top';
+      const data = await getThreadedPostComments({
+        postId,
+        userId: req.userId ?? null,
+        sort,
       });
-      if (!post) return res.status(404).json({ error: 'Post not found' });
-
-      const meta = (post.metadata as Record<string, unknown> | null) ?? {};
-      const aiReplyMeta = (meta.aiReply as Record<string, unknown> | null) ?? null;
-      const aiReplyCommentId = typeof aiReplyMeta?.commentId === 'string' ? aiReplyMeta.commentId : null;
-      const aiReplyHidden = Boolean(aiReplyMeta?.hiddenByAuthor);
-      const aiReplyVerdicts = Array.isArray(aiReplyMeta?.verdicts)
-        ? (aiReplyMeta.verdicts as EvaluatedClaimVerdict[])
-        : null;
-      const botEmailLower = config.communityDesk.botEmail.toLowerCase();
-
-      const visibleComments = post.comments.filter(
-        (c) => !(aiReplyHidden && aiReplyCommentId && c.id === aiReplyCommentId),
-      );
-      const commentAuthorIds = Array.from(new Set(visibleComments.map((c) => c.authorId)));
-      const activeSubs =
-        commentAuthorIds.length > 0 && typeof (prisma as any).userSubscription?.findMany === 'function'
-          ? await prisma.userSubscription
-              .findMany({
-                where: {
-                  userId: { in: commentAuthorIds },
-                  status: 'ACTIVE',
-                  currentPeriodEnd: { gt: new Date() },
-                },
-                select: { userId: true, planCode: true },
-              })
-              .catch(() => [])
-          : [];
-      const planMap = new Map(activeSubs.map((s) => [s.userId, s.planCode]));
-      const enrichedComments = visibleComments
-        .map((c) => {
-          const authorIsAi =
-            c.id === aiReplyCommentId ||
-            c.author.email.toLowerCase() === botEmailLower ||
-            c.author.role.toUpperCase() === 'BOT';
-          return {
-            id: c.id,
-            postId: c.postId,
-            authorId: c.authorId,
-            content: c.content,
-            parentCommentId: c.parentCommentId,
-            createdAt: c.createdAt,
-            _count: c._count,
-            authorIsAi,
-            verdicts: c.id === aiReplyCommentId ? aiReplyVerdicts : null,
-            author: {
-              id: c.author.id,
-              displayName: authorIsAi
-                ? config.communityDesk.botDisplayName
-                : c.author.displayName,
-              planCode: authorIsAi ? null : planMap.get(c.authorId) ?? 'FREE',
-            },
-          };
-        })
-        // Human comments always appear above the AI data-check reply
-        .sort((a, b) => Number(a.authorIsAi) - Number(b.authorIsAi));
-
-      res.json({ postId: post.id, commentsCount: enrichedComments.length, comments: enrichedComments });
+      res.json(data);
     } catch (error) {
       handleCommunityError(error, res, next);
     }
@@ -527,8 +548,70 @@ export const communityController = {
         quotedDocId: data.quotedDocId ?? null,
         quotedPostId: data.quotedPostId ?? null,
         allowAiReply: data.allowAiReply,
+        images: data.images?.map((img) => ({
+          key: img.key,
+          url: img.url,
+          width: img.width ?? null,
+          height: img.height ?? null,
+          alt: img.alt ?? null,
+        })),
+        poll: data.poll ?? null,
       });
       res.status(201).json(post);
+    } catch (error) {
+      handleCommunityError(error, res, next);
+    }
+  },
+
+  async updatePost(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const postId = String(req.params.id || '').trim();
+      const data = UpdatePostSchema.parse(req.body);
+      const updated = await updateMemberPost({
+        userId: req.userId!,
+        postId,
+        content: data.content,
+        stanceTag: data.stanceTag,
+        images: data.images?.map((img) => ({
+          key: img.key,
+          url: img.url,
+          width: img.width ?? null,
+          height: img.height ?? null,
+          alt: img.alt ?? null,
+        })),
+      });
+      res.json({ success: true, post: updated });
+    } catch (error) {
+      handleCommunityError(error, res, next);
+    }
+  },
+
+  async deletePost(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const postId = String(req.params.id || '').trim();
+      const result = await deleteMemberPost({ userId: req.userId!, postId });
+      res.json({ success: true, ...result });
+    } catch (error) {
+      handleCommunityError(error, res, next);
+    }
+  },
+
+  async toggleBookmark(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const postId = String(req.params.id || '').trim();
+      const result = await togglePostBookmark({ userId: req.userId!, postId });
+      res.json({ success: true, ...result });
+    } catch (error) {
+      handleCommunityError(error, res, next);
+    }
+  },
+
+  async votePoll(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const postId = String(req.params.id || '').trim();
+      const { optionId } = VotePollSchema.parse(req.body);
+      const poll = await voteOnPostPoll({ userId: req.userId!, postId, optionId });
+      res.json({ success: true, postId, poll });
     } catch (error) {
       handleCommunityError(error, res, next);
     }
@@ -543,13 +626,26 @@ export const communityController = {
       const post = await prisma.post.findUnique({ where: { id: postId } });
       if (!post) return res.status(404).json({ error: 'Post not found' });
 
+      let resolvedParentId: string | null = null;
+      if (data.parentCommentId) {
+        const parent = await prisma.comment.findUnique({
+          where: { id: data.parentCommentId },
+          select: { id: true, postId: true, parentCommentId: true },
+        });
+        if (!parent || parent.postId !== postId) {
+          return res.status(404).json({ error: 'Parent comment not found' });
+        }
+        // Keep clean IG/FB 2-level nesting: replying to a reply attaches under its root comment
+        resolvedParentId = parent.parentCommentId ?? parent.id;
+      }
+
       const comment = await prisma.$transaction(async (tx: any) => {
         const newComment = await tx.comment.create({
           data: {
             postId,
             authorId: userId,
             content: data.content,
-            parentCommentId: data.parentCommentId,
+            parentCommentId: resolvedParentId,
           },
           include: { author: { select: { id: true, displayName: true } } },
         });
@@ -562,7 +658,29 @@ export const communityController = {
         return newComment;
       });
 
-      res.status(201).json(comment);
+      const activeSub =
+        typeof (prisma as any).userSubscription?.findFirst === 'function'
+          ? await prisma.userSubscription
+              .findFirst({
+                where: { userId, status: 'ACTIVE', currentPeriodEnd: { gt: new Date() } },
+                orderBy: { currentPeriodEnd: 'desc' },
+                select: { planCode: true },
+              })
+              .catch(() => null)
+          : null;
+
+      res.status(201).json({
+        ...comment,
+        authorIsAi: false,
+        verdicts: null,
+        likesCount: 0,
+        likedByMe: false,
+        replies: [],
+        author: {
+          ...comment.author,
+          planCode: activeSub?.planCode ?? 'FREE',
+        },
+      });
     } catch (error) {
       handleCommunityError(error, res, next);
     }
@@ -571,28 +689,10 @@ export const communityController = {
   async toggleReaction(req: AuthRequest, res: Response, next: NextFunction) {
     try {
       const userId = req.userId!;
-      const { id: postId } = req.params;
-
-      const post = await prisma.post.findUnique({ where: { id: postId } });
-      if (!post) return res.status(404).json({ error: 'Post not found' });
-
-      const existingReaction = await prisma.reaction.findUnique({
-        where: { userId_postId: { userId, postId } },
-      });
-
-      await prisma.$transaction(async (tx: any) => {
-        if (existingReaction) {
-          await tx.reaction.delete({ where: { id: existingReaction.id } });
-          await tx.post.update({ where: { id: postId }, data: { likesCount: { decrement: 1 } } });
-        } else {
-          await tx.reaction.create({
-            data: { userId, postId },
-          });
-          await tx.post.update({ where: { id: postId }, data: { likesCount: { increment: 1 } } });
-        }
-      });
-
-      res.json({ success: true, action: existingReaction ? 'removed' : 'added' });
+      const postId = String(req.params.id || '').trim();
+      const { type } = ReactPostSchema.parse(req.body ?? {});
+      const result = await togglePostReaction({ userId, postId, type });
+      res.json(result);
     } catch (error) {
       handleCommunityError(error, res, next);
     }
@@ -618,7 +718,8 @@ export const communityController = {
         });
       }
 
-      res.json({ success: true, action: existingReaction ? 'removed' : 'added' });
+      const likesCount = await prisma.reaction.count({ where: { commentId } });
+      res.json({ success: true, action: existingReaction ? 'removed' : 'added', likesCount });
     } catch (error) {
       handleCommunityError(error, res, next);
     }
