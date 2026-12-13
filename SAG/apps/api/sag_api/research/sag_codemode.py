@@ -31,6 +31,7 @@ from sag_api.research.calculator import (
     FinancialCalculator,
     FormatStyle,
     UnsafeFormulaError,
+    ZeroDenominatorError,
 )
 
 _CHITCHAT_RE = re.compile(
@@ -67,18 +68,20 @@ PROOF_SKILLS_REGISTRY: dict[str, ProofSkillSpec] = {
     ),
     "portfolio_role_and_jv_sizing": ProofSkillSpec(
         skill_id="portfolio_role_and_jv_sizing",
-        title_vi="Đo quy mô quy thuộc & chặn biên đóng góp công ty con / liên doanh",
+        title_vi="Đo quy mô quy thuộc & ranh giới pháp nhân công ty con / liên doanh",
         compact_hint=(
-            "Quy đổi quy mô theo % sở hữu (JV/liên kết) và chặn biên `bound_range` khi khuyết biên ròng riêng lẻ."
+            "Phân biệt liên doanh (<50% sở hữu, phương pháp vốn chủ) với công ty con hợp nhất 100%; không tự đặt biên lợi nhuận khi khuyết số."
         ),
         keywords=("lien doanh", "lien ket", "so huu", "ty trong", "dong gop", "loi nhuan", "jv", "stake", "erablue"),
         detailed_guide=(
             "Skill `portfolio_role_and_jv_sizing`: Tránh đánh đồng 100% doanh thu liên doanh "
             "với lợi nhuận thuộc cổ đông mẹ.\n"
-            "- Quy đổi doanh thu quy thuộc: `jv_rev_usd * fx_usd_vnd * parent_stake`.\n"
-            "- Khi doanh nghiệp chưa công bố biên ròng riêng của mảng mới/JV, dùng cặp bước chặn dưới / chặn trên "
-            "(hoặc `bound_range(val, low, high)`) theo biên chuẩn ngành (VD `0.025` đến `0.045`) "
-            "rồi chia cho `fy_latest_npat_vnd` để định vị rõ vai trò hiện tại vs. hạt giống dài hạn."
+            "- Liên doanh (<50% sở hữu) hạch toán theo phương pháp vốn chủ sở hữu: chỉ ghi nhận tỷ lệ % lợi nhuận/lỗ "
+            "vào dòng Lãi/lỗ liên doanh liên kết, KHÔNG hợp nhất doanh thu.\n"
+            "- Quy đổi quy mô quy thuộc khi đủ đầu vào nguồn: `jv_rev_usd * fx_usd_vnd * parent_stake`.\n"
+            "- QUY TẮC D1: TUYỆT ĐỐI KHÔNG tự chọn biên lợi nhuận giả định (như 2,5%–4,5%) khi doanh nghiệp "
+            "không công bố biên ròng riêng; chỉ dùng biên do nguồn SAG hoặc người dùng cung cấp tường minh, "
+            "hoặc tính ngưỡng lợi nhuận/biên cần đạt từ các đầu vào có nguồn và nêu rõ biến còn thiếu."
         ),
     ),
     "consolidation_scope_bridge": ProofSkillSpec(
@@ -252,8 +255,87 @@ class CodeModeExecutionResult:
     errors: list[str] = field(default_factory=list)
 
 
+_STANDARD_MATH_CONSTANTS: frozenset[float] = frozenset({0.0, 1.0, 0.01, 100.0, 10000.0})
+_RATIO_FUNCTION_NAMES: frozenset[str] = frozenset(
+    {"safe_div", "strict_div", "yoy", "pct_change", "cagr", "margin", "roe", "roa", "casa_ratio", "npl_ratio"}
+)
+
+
+def _is_already_scaled_times_100(formula: str) -> bool:
+    try:
+        tree = ast.parse(formula.strip(), mode="eval")
+    except SyntaxError:
+        return False
+    body = tree.body
+    if isinstance(body, ast.BinOp) and isinstance(body.op, ast.Mult):
+        for side in (body.left, body.right):
+            if isinstance(side, ast.Constant) and side.value in (100, 100.0):
+                return True
+    return False
+
+
+def _has_division_or_ratio_call(formula: str) -> bool:
+    try:
+        tree = ast.parse(formula.strip(), mode="eval")
+    except SyntaxError:
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Div):
+            return True
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in _RATIO_FUNCTION_NAMES:
+            return True
+    return False
+
+
+def _matches_grounded_pool(val: float, grounded_pool: Sequence[float]) -> bool:
+    if val in _STANDARD_MATH_CONSTANTS:
+        return True
+    for g in grounded_pool:
+        if g == 0:
+            continue
+        for scale in (1.0, 0.01, 100.0, 1e-9, 1e9):
+            scaled = g * scale
+            if abs(val - scaled) / max(abs(scaled), 1e-12) <= 0.003:
+                return True
+    return False
+
+
+def _check_zero_two_arg_safe_div(
+    formula: str,
+    calc: FinancialCalculator,
+    cur_vars: Mapping[str, float],
+) -> bool:
+    """Detect 2-arg `safe_div(num, denom)` where `denom == 0` (when no explicit default was given)."""
+    try:
+        tree = ast.parse(formula.strip(), mode="eval")
+    except SyntaxError:
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "safe_div":
+            if len(node.args) == 2:
+                denom_src = ast.unparse(node.args[1])
+                try:
+                    ref_names = _extract_referenced_names(denom_src)
+                    denom_inputs = {nm: cur_vars[nm] for nm in ref_names if nm in cur_vars}
+                    if len(denom_inputs) != len(ref_names):
+                        continue
+                    tr = calc.evaluate(
+                        formula=denom_src,
+                        inputs=denom_inputs,
+                        description="zero_denom_probe",
+                        calc_id="PROBE",
+                        format_style="number",
+                        allow_mixed_currencies=True,
+                    )
+                    if abs(tr.result) < 1e-12:
+                        return True
+                except CalculatorError:
+                    continue
+    return False
+
+
 class StoryProofCodeMode:
-    """Progressive Skill Discovery + Multi-Step AST Proof Sandbox for a target ticker."""
+    """Progressive Skill Discovery + GroundedCodeMode v2 Multi-Step AST Proof Sandbox."""
 
     def __init__(
         self,
@@ -261,6 +343,8 @@ class StoryProofCodeMode:
         ticker: str,
         variables: Mapping[str, float] | None = None,
         calc_id_offset: int = 0,
+        enforce_grounded_constants: bool = True,
+        reject_zero_denominator: bool = True,
     ) -> None:
         self.ticker = str(ticker or "*").strip().upper() or "*"
         self.variables: dict[str, float] = {
@@ -270,6 +354,8 @@ class StoryProofCodeMode:
         }
         self._calc = FinancialCalculator()
         self._offset = max(0, int(calc_id_offset))
+        self._enforce_grounded_constants = bool(enforce_grounded_constants)
+        self._reject_zero_denominator = bool(reject_zero_denominator)
 
     def search_skills(self, intent: str, *, top_k: int = 4) -> list[dict[str, str]]:
         folded = _fold_ascii(intent)
@@ -358,11 +444,12 @@ class StoryProofCodeMode:
         self,
         steps: Sequence[Mapping[str, Any]],
     ) -> CodeModeExecutionResult:
-        """Execute sequential variable-binding steps inside AST-whitelisted `FinancialCalculator`."""
+        """Execute up to 12 sequential steps inside GroundedCodeMode v2 AST-whitelisted sandbox."""
         res = CodeModeExecutionResult(ticker=self.ticker, values=dict(self.variables))
         valid_styles: set[str] = {"percent", "signed_percent", "bps", "number", "ratio"}
+        grounded_pool: list[float] = list(res.values.values())
 
-        for idx, raw_step in enumerate(steps[:8], start=1):
+        for idx, raw_step in enumerate(steps[:12], start=1):
             if not isinstance(raw_step, Mapping):
                 continue
             var_name = str(raw_step.get("var") or f"step_{idx}").strip()
@@ -376,35 +463,76 @@ class StoryProofCodeMode:
             if not formula:
                 continue
 
-            # Security gate: AST inspection raises `UnsafeFormulaError` immediately on any unsafe construct!
+            # 1. Security gate: AST inspection raises `UnsafeFormulaError` immediately on any unsafe construct!
             ref_names = _extract_referenced_names(formula)
             step_inputs: dict[str, float] = {}
             missing = [nm for nm in ref_names if nm not in res.values]
             if missing:
-                # If no dunders/syntax tricks were used, check if calculator itself flags unknown identifier
-                if any(nm not in res.values for nm in missing):
-                    res.errors.append(f"Biến chưa có trong sandbox cho '{var_name}': {', '.join(missing)}")
-                    continue
+                res.errors.append(f"Biến chưa có trong sandbox cho '{var_name}': {', '.join(missing)}")
+                continue
             for nm in ref_names:
                 step_inputs[nm] = res.values[nm]
+
+            # 2. Grounded-constant AST gate: block ungrounded fabricated assumptions (e.g., 0.025, 4929/3)
+            if self._enforce_grounded_constants:
+                consts = _extract_formula_constants(formula)
+                ungrounded = [c for c in consts if not _matches_grounded_pool(float(c), grounded_pool)]
+                if ungrounded:
+                    res.errors.append(
+                        f"REJECTED_UNGROUNDED_CONSTANT ({var_name}): hằng số {ungrounded} không tồn tại trong nguồn."
+                    )
+                    continue
+
+            # 3. Zero-denominator explicit refusal on 2-arg safe_div (avoid misleading 0.00% on flat totals)
+            if self._reject_zero_denominator and _check_zero_two_arg_safe_div(formula, self._calc, res.values):
+                res.errors.append(
+                    f"ERROR_ZERO_DENOMINATOR ({var_name}): mẫu số bằng 0, không xác định tỷ lệ đóng góp/tăng trưởng "
+                    "(hãy tính chênh lệch tuyệt đối và dịch chuyển tỷ trọng)."
+                )
+                continue
+
+            # 4. Double-percent `* 100` guard (e.g., `safe_div(a, b) * 100` with format_style='percent')
+            effective_formula = formula
+            if fmt_style in ("percent", "signed_percent") and _is_already_scaled_times_100(formula):
+                effective_formula = f"({formula}) / 100"
+
+            # 5. Absolute-difference percent unit guard (calibrated E4b: |x| > 1.0 with NO division -> coerce to number)
+            effective_fmt: FormatStyle = fmt_style
+            unit_coerced = False
+            if fmt_style in ("percent", "signed_percent") and not _has_division_or_ratio_call(effective_formula):
+                try:
+                    probe_tr = self._calc.evaluate(
+                        formula=effective_formula,
+                        inputs=step_inputs,
+                        description="unit_guard_probe",
+                        calc_id="PROBE",
+                        format_style="number",
+                        allow_mixed_currencies=True,
+                    )
+                    if abs(probe_tr.result) > 1.0:
+                        effective_fmt = "number"
+                        unit_coerced = True
+                except CalculatorError:
+                    pass
 
             cid = f"CALC-{self._offset + len(res.calc_traces) + 1}"
             try:
                 trace = self._calc.evaluate(
-                    formula=formula,
+                    formula=effective_formula,
                     inputs=step_inputs,
                     description=desc,
                     calc_id=cid,
-                    format_style=fmt_style,
+                    format_style=effective_fmt,
                     allow_mixed_currencies=True,
                 )
             except UnsafeFormulaError:
                 raise
-            except CalculatorError as exc:
+            except (ZeroDenominatorError, CalculatorError) as exc:
                 res.errors.append(f"{var_name}: {exc}")
                 continue
 
             res.values[var_name] = trace.result
+            grounded_pool.append(float(trace.result))
             td = trace.to_dict()
             enriched_inputs: dict[str, dict[str, Any]] = {}
             for inp_k, inp_v in (td.get("inputs") or {}).items():
@@ -419,8 +547,12 @@ class StoryProofCodeMode:
                 }
             td["inputs"] = enriched_inputs
             td["ticker"] = self.ticker
-            td["format_style"] = fmt_style
+            td["format_style"] = effective_fmt
+            td["unit_coerced"] = unit_coerced
             td["source"] = "CODEMODE_PROOF_SANDBOX"
             res.calc_traces.append(td)
 
+        # Propagate computed intermediate variables back to instance for cross-round chaining
+        self.variables.update(res.values)
+        self._offset += len(res.calc_traces)
         return res

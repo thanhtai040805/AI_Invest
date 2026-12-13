@@ -1732,3 +1732,101 @@ test('Wave 2 hardening: strict date validation, Prisma.Decimal snapshot, Gate G3
   errorHandler(streamErr, {}, streamErrRes, () => {});
   assert.equal(streamErrRes.code, 400);
 });
+
+
+test('ARCH_U+ Phase 3: 409 SESSION_TURN_IN_PROGRESS lock, selected_excerpt forwarding, turn_id/seq, and safe abort', async () => {
+  resetMocks();
+  let releaseUpstream;
+  const upstreamGate = new Promise((resolve) => {
+    releaseUpstream = resolve;
+  });
+  let capturedBody = null;
+
+  const svc = new SagResearchChatService({
+    prismaClient: mockPrisma,
+    sagApiUrl: 'http://sag-api:8000',
+    sagBffServiceToken: 'secret-token',
+    fetchImpl: async (_url, init) => {
+      capturedBody = JSON.parse(init.body);
+      const enc = new TextEncoder();
+      const stream = new ReadableStream({
+        async start(controller) {
+          controller.enqueue(enc.encode('event: stage\ndata: {"stage":"analysis","status":"running"}\n\n'));
+          await upstreamGate;
+          controller.enqueue(
+            enc.encode(
+              'event: done\ndata: {"answer":"Giải thích đúng đoạn bôi đen [C4].","metadata":{"primary_ticker":"HPG","story_workspace":{"schema_version":"eu_v1"}}}\n\n',
+            ),
+          );
+          controller.close();
+        },
+      });
+      return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    },
+  });
+
+  const sess = await svc.createSession('user-lock-1', { ticker: 'HPG', title: 'Lock test' });
+  const res1 = createMockSseResponse();
+  const p1 = svc.streamResearchChat(
+    'user-lock-1',
+    {
+      sessionId: sess.id,
+      ticker: 'HPG',
+      query: 'Vì sao lại thế?',
+      selectedExcerpt: {
+        text: 'tiền kinh doanh giảm trong quý 3',
+        sourceMessageId: 'msg-1',
+        citationIds: ['C4'],
+        calcIds: ['CALC-2'],
+      },
+    },
+    res1,
+  );
+
+  // Wait briefly until stream 1 acquires session lock & opens upstream
+  await new Promise((r) => setTimeout(r, 40));
+
+  // Concurrent second request on the SAME sessionId MUST fail-closed with 409 SESSION_TURN_IN_PROGRESS
+  const res2 = createMockSseResponse();
+  await assert.rejects(
+    () => svc.streamResearchChat('user-lock-1', { sessionId: sess.id, ticker: 'HPG', query: 'Chèn giữa lượt' }, res2),
+    (err) => err instanceof SagGatewayError && err.statusCode === 409 && err.code === 'SESSION_TURN_IN_PROGRESS',
+  );
+
+  // Finish stream 1 cleanly and verify selected_excerpt + turn_id/seq + lock release
+  releaseUpstream();
+  await p1;
+  assert.ok(capturedBody?.selected_excerpt);
+  assert.equal(capturedBody.selected_excerpt.text, 'tiền kinh doanh giảm trong quý 3');
+  assert.deepEqual(capturedBody.selected_excerpt.citation_ids, ['C4']);
+  assert.deepEqual(capturedBody.selected_excerpt.calc_ids, ['CALC-2']);
+
+  const rawSse = res1.chunks.join('');
+  assert.match(rawSse, /"turn_id":/);
+  assert.match(rawSse, /"seq":1/);
+  assert.match(rawSse, /"seq":2/);
+
+  // After stream 1 ends, lock is released -> an aborted stream 3 MUST NOT persist any assistant answer!
+  const beforeMsgCount = mockState.messages.length;
+  const abortSvc = new SagResearchChatService({
+    prismaClient: mockPrisma,
+    sagApiUrl: 'http://sag-api:8000',
+    sagBffServiceToken: 'secret-token',
+    fetchImpl: async (_url, init) =>
+      new Promise((_resolve, reject) => {
+        init.signal.addEventListener('abort', () => {
+          const e = new Error('aborted');
+          e.name = 'AbortError';
+          reject(e);
+        });
+      }),
+  });
+  const res3 = createMockSseResponse();
+  const p3 = abortSvc.streamResearchChat('user-lock-1', { sessionId: sess.id, ticker: 'HPG', query: 'Hủy giữa chừng' }, res3);
+  await new Promise((r) => setTimeout(r, 30));
+  res3.emit('close');
+  await p3;
+  // Only the user message was created; ZERO partial assistant message persisted on abort!
+  const newAssistantMsgs = mockState.messages.slice(beforeMsgCount).filter((m) => m.role === 'assistant');
+  assert.equal(newAssistantMsgs.length, 0);
+});

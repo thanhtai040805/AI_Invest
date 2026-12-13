@@ -317,6 +317,14 @@ class CrossEncoderRerankerClient:
         return None
 
 
+def _section_hipporag_hops(sec: Any) -> int:
+    raw = sec.get("hipporag_hops", 0) if isinstance(sec, Mapping) else getattr(sec, "hipporag_hops", 0)
+    try:
+        return max(0, int(raw or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 async def rerank_and_grade_sections(
     query: str,
     sections: Sequence[Any],
@@ -325,6 +333,8 @@ async def rerank_and_grade_sections(
     target_tickers: Sequence[str] = (),
     protect_table_cards: bool = True,
     min_table_cards: int = 1,
+    protect_ppr_bridges: bool = True,
+    min_ppr_bridges: int = 2,
     min_rerank_score: float | None = None,
     reranker: CrossEncoderRerankerClient | None = None,
 ) -> RerankOutcome:
@@ -346,29 +356,45 @@ async def rerank_and_grade_sections(
     threshold = float(min_rerank_score if min_rerank_score is not None else settings.rerank_min_score)
     max_rerank_pool = 24
     norm_targets = [str(t).strip().upper() for t in target_tickers if str(t).strip()]
-    if len(norm_targets) >= 2 and len(items) > max_rerank_pool:
-        # Interleave across target tickers before capping to 24 so multi-ticker comparisons stay balanced
-        by_tk: dict[str, list[Any]] = {tk: [] for tk in norm_targets}
-        others: list[Any] = []
-        for sec in items:
-            stk = _section_ticker(sec)
-            if stk in by_tk:
-                by_tk[stk].append(sec)
-            else:
-                others.append(sec)
-        balanced: list[Any] = []
-        per_tk_budget = max(4, max_rerank_pool // len(norm_targets))
-        for tk in norm_targets:
-            balanced.extend(by_tk[tk][:per_tk_budget])
-        if len(balanced) < max_rerank_pool:
-            seen_ids = {id(s) for s in balanced}
-            for sec in [*items, *others]:
-                if id(sec) not in seen_ids:
-                    balanced.append(sec)
-                    seen_ids.add(id(sec))
-                    if len(balanced) >= max_rerank_pool:
-                        break
-        bounded_pool = balanced[:max_rerank_pool]
+    # Always keep PPR graph-propagated bridges (`hipporag_hops >= 1`) inside the rerank pool
+    # instead of slicing them off when `retrieve_disclosures` appends them after `recall_k` direct hits!
+    ppr_bridges = [s for s in items if _section_hipporag_hops(s) >= 1]
+    direct_items = [s for s in items if _section_hipporag_hops(s) == 0]
+    bridge_reserve = min(len(ppr_bridges), 4) if protect_ppr_bridges else 0
+    direct_cap = max(1, max_rerank_pool - bridge_reserve)
+
+    if len(items) > max_rerank_pool:
+        if len(norm_targets) >= 2:
+            # Interleave across target tickers before capping so multi-ticker comparisons stay balanced
+            by_tk: dict[str, list[Any]] = {tk: [] for tk in norm_targets}
+            others: list[Any] = []
+            for sec in direct_items:
+                stk = _section_ticker(sec)
+                if stk in by_tk:
+                    by_tk[stk].append(sec)
+                else:
+                    others.append(sec)
+            balanced: list[Any] = []
+            per_tk_budget = max(3, direct_cap // len(norm_targets))
+            for tk in norm_targets:
+                balanced.extend(by_tk[tk][:per_tk_budget])
+            if len(balanced) < direct_cap:
+                seen_ids = {id(s) for s in balanced}
+                for sec in [*direct_items, *others]:
+                    if id(sec) not in seen_ids:
+                        balanced.append(sec)
+                        seen_ids.add(id(sec))
+                        if len(balanced) >= direct_cap:
+                            break
+            bounded_direct = balanced[:direct_cap]
+        else:
+            bounded_direct = direct_items[:direct_cap]
+        seen_pool = {id(s) for s in bounded_direct}
+        bounded_pool = list(bounded_direct)
+        for br in ppr_bridges[:bridge_reserve]:
+            if id(br) not in seen_pool:
+                bounded_pool.append(br)
+                seen_pool.add(id(br))
     else:
         bounded_pool = items[:max_rerank_pool]
 
@@ -428,6 +454,23 @@ async def rerank_and_grade_sections(
                         selected_positions.add(orig_idx)
                         counts_by_tk[tk] += 1
                         break
+
+    # 2b) Protect 1..2 top PPR graph-propagated causal bridges (`hipporag_hops >= 1`) so cross-document
+    #     explanations (e.g., AGM executive Q&A / ownership changes explaining an accounting symptom)
+    #     survive surface-lexical Cross-Encoder reranking.
+    if protect_ppr_bridges and min_ppr_bridges > 0 and eff_top_k >= 3:
+        ppr_quota = min(min_ppr_bridges, max(1, eff_top_k // 3))
+        ppr_added = sum(1 for sec in selected if _section_hipporag_hops(sec) >= 1)
+        ppr_floor = threshold * 0.25
+        for score, orig_idx, sec in scored_pairs:
+            if ppr_added >= ppr_quota or len(selected) >= eff_top_k:
+                break
+            if orig_idx in selected_positions:
+                continue
+            if _section_hipporag_hops(sec) >= 1 and (not reranker_used or score >= ppr_floor):
+                selected.append(sec)
+                selected_positions.add(orig_idx)
+                ppr_added += 1
 
     # 3) Fill remaining slots by highest score
     for _score, orig_idx, sec in scored_pairs:

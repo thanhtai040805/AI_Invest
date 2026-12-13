@@ -48,6 +48,23 @@ const createResearchSessionSchema = z
     parentSessionId: val.parentSessionId ?? val.parent_session_id,
   }));
 
+const selectedExcerptSchema = z
+  .object({
+    text: z.string().trim().min(1).max(2000),
+    sourceMessageId: z.string().trim().max(128).optional(),
+    source_message_id: z.string().trim().max(128).optional(),
+    citationIds: z.array(z.string().trim().max(32)).max(16).optional(),
+    citation_ids: z.array(z.string().trim().max(32)).max(16).optional(),
+    calcIds: z.array(z.string().trim().max(32)).max(16).optional(),
+    calc_ids: z.array(z.string().trim().max(32)).max(16).optional(),
+  })
+  .transform((val) => ({
+    text: val.text,
+    sourceMessageId: val.sourceMessageId ?? val.source_message_id,
+    citationIds: val.citationIds ?? val.citation_ids,
+    calcIds: val.calcIds ?? val.calc_ids,
+  }));
+
 const streamResearchChatSchema = z
   .object({
     sessionId: z.string().uuid().optional(),
@@ -65,6 +82,8 @@ const streamResearchChatSchema = z
     enable_kg: z.boolean().optional(),
     memoryMode: memoryModeSchema.optional(),
     memory_mode: memoryModeSchema.optional(),
+    selectedExcerpt: selectedExcerptSchema.optional(),
+    selected_excerpt: selectedExcerptSchema.optional(),
   })
   .transform((val) => ({
     sessionId: val.sessionId ?? val.session_id,
@@ -76,6 +95,7 @@ const streamResearchChatSchema = z
     asOfDate: val.asOfDate ?? val.as_of_date,
     enableKg: val.enableKg ?? val.enable_kg,
     memoryMode: val.memoryMode ?? val.memory_mode,
+    selectedExcerpt: val.selectedExcerpt ?? val.selected_excerpt,
   }));
 
 const listUserMemoriesQuerySchema = z

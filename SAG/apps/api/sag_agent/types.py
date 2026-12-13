@@ -106,6 +106,7 @@ class AgentMessage:
     tool_calls: tuple[ToolCall, ...] = ()
     tool_call_id: str | None = None
     name: str | None = None
+    reasoning_content: str | None = None
     metadata: Mapping[str, Any] = field(default_factory=dict)
 
     @classmethod
@@ -146,11 +147,16 @@ class AgentMessage:
             tool_calls=tuple(calls),
             tool_call_id=value.get("tool_call_id"),
             name=value.get("name"),
+            reasoning_content=(
+                str(value["reasoning_content"]) if value.get("reasoning_content") else None
+            ),
             metadata=dict(value.get("metadata") or {}),
         )
 
     def to_model_dict(self) -> dict[str, Any]:
         value: dict[str, Any] = {"role": self.role, "content": self.content}
+        if self.reasoning_content:
+            value["reasoning_content"] = self.reasoning_content
         if self.tool_calls:
             value["tool_calls"] = [call.to_model_dict() for call in self.tool_calls]
         if self.tool_call_id:

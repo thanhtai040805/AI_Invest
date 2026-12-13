@@ -422,4 +422,185 @@ test('Broker timeline helpers hide dev routing/empty Stage 7, suppress greeting/
   assert.equal(scrubbed.includes('nợ vay ngắn hạn'), true);
 });
 
+test('filterBrokerActivityItems normalizes legacy blank/raw tool_call rows and hides internal verification/repair banners', async () => {
+  const helpers = await import('../src/lib/api/researchChatHelpers.ts');
+  const legacyBrokenLog = [
+    {
+      id: 'tool-1',
+      type: 'tool_call',
+      title: 'search_corporate_filings (FOUND)',
+      text: 'HPG · BCTC_AUDITED doanh thu mảng thép',
+      status: 'done',
+    },
+    {
+      id: 'tool-2',
+      type: 'tool_call',
+      title: 'load_analysis_method (LOADED)',
+      text: 'mix_shift_margin',
+      status: 'done',
+    },
+    {
+      id: 'tool-blank',
+      type: 'tool_call',
+      status: 'done',
+    },
+    {
+      id: 'verification-stage7-repair',
+      type: 'thought',
+      kind: 'verification_repair',
+      title: 'Rà soát & chuẩn hóa độ chính xác số liệu',
+      text: 'Đã đối chiếu và hiệu chỉnh câu chữ khớp hoàn toàn với số liệu báo cáo gốc.',
+    },
+    {
+      id: 'verification-stage7',
+      type: 'verification',
+      title: 'Đối chiếu chéo số liệu & nguồn trích dẫn',
+      text: 'Đã kiểm chứng: 8 phép tính định lượng · 6 trích dẫn báo cáo gốc · 5 bảng BCTC · 3 số liệu cần lưu ý',
+      verified_citations: 6,
+      unsupported_numeric_claims: 3,
+    },
+  ];
+
+  const filtered = helpers.filterBrokerActivityItems(legacyBrokenLog);
+  assert.equal(filtered.length, 2);
+  assert.equal(filtered[0].tool, 'search_corporate_filings');
+  assert.equal(filtered[0].label, 'Đọc thuyết minh và báo cáo công bố');
+  assert.equal((filtered[0].args_preview || '').includes('BCTC_AUDITED'), false);
+  assert.equal((filtered[0].args_preview || '').includes('BCTC kiểm toán'), true);
+  assert.equal(filtered[1].tool, 'load_analysis_method');
+  assert.equal(filtered[1].label, 'Kiểm tra tác động cơ cấu lên biên lợi nhuận');
+  assert.equal(filtered.some((i) => i.id === 'tool-blank'), false);
+  assert.equal(filtered.some((i) => i.kind === 'verification_repair'), false);
+  assert.equal(filtered.some((i) => i.type === 'verification'), false);
+});
+
+test('cleanVisibleReasoningText scrubs internal prompt/tool tokens and deduplicateActivityLog finalizes layered thinking cleanly', async () => {
+  const helpers = await import('../src/lib/api/researchChatHelpers.ts');
+  const dirtyThink =
+    'Theo Story-First, đọc CORE_FINANCIAL_SNAPSHOT rồi gọi search_corporate_filings trên BCTN_CORE thay vì khuôn mẫu báo cáo 7 mục.';
+  const clean = helpers.cleanVisibleReasoningText(dirtyThink);
+  assert.equal(clean.includes('Story-First'), false);
+  assert.equal(clean.includes('CORE_FINANCIAL_SNAPSHOT'), false);
+  assert.equal(clean.includes('search_corporate_filings'), false);
+  assert.equal(clean.includes('BCTN_CORE'), false);
+  assert.equal(clean.includes('khuôn mẫu báo cáo 7 mục'), false);
+  assert.equal(clean.includes('Báo cáo thường niên'), true);
+
+  const coalesced = helpers.deduplicateActivityLog([
+    {
+      id: 'thinking-round-1',
+      type: 'thought',
+      kind: 'reasoning',
+      title: 'Định hướng phân tích MWG',
+      text: 'Cần kiểm tra ',
+      append: true,
+      status: 'running',
+      timestamp_ms: 100,
+    },
+    {
+      id: 'thinking-round-1',
+      type: 'thought',
+      kind: 'reasoning',
+      title: 'Định hướng phân tích MWG',
+      text: 'biên gộp Bách Hóa Xanh.',
+      append: true,
+      status: 'running',
+      timestamp_ms: 220,
+    },
+    {
+      id: 'thinking-round-1',
+      type: 'thought',
+      kind: 'reasoning',
+      title: 'Định hướng phân tích MWG',
+      text: 'Cần kiểm tra biên gộp Bách Hóa Xanh.',
+      append: false,
+      status: 'done',
+      timestamp_ms: 350,
+    },
+  ]);
+  assert.equal(coalesced.length, 1);
+  assert.equal(coalesced[0].status, 'done');
+  assert.equal(coalesced[0].text, 'Cần kiểm tra biên gộp Bách Hóa Xanh.');
+});
+
+test('extractFollowUpSuggestions extracts trailing clickable next-step questions and leaves regular prose untouched', async () => {
+  const helpers = await import('../src/lib/api/researchChatHelpers.ts');
+  const md = [
+    '## Mạch chính MWG',
+    '',
+    'DMX phát hành riêng lẻ 166,4 triệu cổ phiếu [C32].',
+    '',
+    '---',
+    '',
+    '### Hướng đào sâu tiếp theo',
+    '- **Định giá DMX IPO:** Mức pha loãng 13% và kế hoạch chia cổ tức bằng cổ phiếu DMX tác động ra sao tới cổ đông MWG? [C4]',
+    '- So sánh định giá P/E và biên lợi nhuận của MWG với FRT và DGW?',
+    '- Bóc tách khoản hàng tồn kho tăng 45,4% YoY xem có áp lực lên dòng tiền Q4/2026 không?',
+  ].join('\n');
+
+  const { body, suggestions } = helpers.extractFollowUpSuggestions(md);
+  assert.equal(body.includes('Hướng đào sâu tiếp theo'), false);
+  assert.equal(body.includes('DMX phát hành riêng lẻ'), true);
+  assert.equal(suggestions.length, 3);
+  assert.equal(suggestions[0].includes('[C4]'), false);
+  assert.equal(suggestions[0].includes('**'), false);
+  assert.match(suggestions[1], /So sánh định giá P\/E/);
+
+  const plain = 'Doanh thu Q3/2026 của MWG đạt 52.614 tỷ đồng [CALC-1].';
+  assert.deepEqual(helpers.extractFollowUpSuggestions(plain), { body: plain, suggestions: [] });
+});
+
+test('Inspector calc helpers pivot fact_sheet inputs into chronological billion-VND matrix and clean internal labels', async () => {
+  const helpers = await import('../src/lib/api/researchChatHelpers.ts');
+
+  const rawInputs = helpers.normalizeCalculatorInputs({
+    'cfo@Q3/2026': { value: -531282181152, unit: 'VND' },
+    'revenue_net@Q3/2026': { value: 52613578800211, unit: 'VND' },
+    'revenue_net@Q3/2025': { value: 39852507152646, unit: 'VND' },
+    'st_investments@Q3/2026': { value: 53314856677219, unit: 'VND' },
+    'lt_borrowings@Q3/2026': { value: 0, unit: 'VND' },
+  });
+
+  const pivoted = helpers.pivotFactSheetInputs(rawInputs, 'fact_sheet');
+  assert.ok(pivoted);
+  assert.deepEqual(pivoted.periods, ['Q3/2025', 'Q3/2026']);
+  assert.equal(pivoted.unitLabel, 'Đơn vị: tỷ đồng');
+  assert.equal(pivoted.rows[0].metricKey, 'revenue_net');
+  assert.equal(pivoted.rows[0].label, 'Doanh thu thuần');
+  assert.match(pivoted.rows[0].cells['Q3/2026'].display, /52\.613,6|52,613\.6/);
+  assert.ok(pivoted.rows[0].cells['Q3/2026'].fullTitle?.includes('VND'));
+  assert.equal(
+    pivoted.rows.find((r) => r.metricKey === 'lt_borrowings')?.cells['Q3/2026'].display,
+    '0',
+  );
+
+  assert.equal(
+    helpers.cleanCalcDescription('Bảng số liệu chuẩn hóa MWG (Core PG, PIT 2026-12-13)'),
+    'Bảng số liệu chuẩn hóa MWG (BCTC chuẩn hóa · PIT 2026-12-13)',
+  );
+  assert.equal(helpers.getCalcSourceBanner('fact_sheet').isInternalCode, true);
+  assert.equal(helpers.getCalcSourceBanner('CORE_DB:macro_indicators+market_regimes').isInternalCode, true);
+  assert.equal(helpers.getCalcSourceBanner('a / b').isInternalCode, false);
+
+  assert.equal(helpers.formatCalcInputLabel('cur:npat@Q3/2026'), 'LN sau thuế · Q3/2026 (kỳ này)');
+  assert.equal(
+    helpers.formatCalcInputLabel('vninbr_interbank_rate_change_1m_pct_bps'),
+    'VNIBOR 1T (biến động 1T, bps)',
+  );
+  assert.equal(
+    helpers.formatCalcInputValue(89, { unit: 'bps', name: 'vninbr_interbank_rate_change_1m_pct_bps' }).display,
+    '89 bps',
+  );
+  assert.equal(
+    helpers.formatCalcInputValue(1302678, { unit: 'raw', name: 'insider_net_shares_6m' }).display.endsWith(' cp'),
+    true,
+  );
+  assert.equal(
+    helpers.splitCalcSummaryItems('VNIBOR 1T: 6.41% | Tỷ giá USD/VND: 25,705 VND/USD | CPI: 3.45%').length,
+    3,
+  );
+});
+
+
+
 

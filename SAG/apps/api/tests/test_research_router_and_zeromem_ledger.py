@@ -243,3 +243,72 @@ def test_six_file_docker_and_env_config_parity() -> None:
     assert bare.sag_qdrant_shared_collection == "aiinvest_search_units"
     for field_name in ("core_database_url", "decision_model", "rerank_provider", "rerank_model"):
         assert field_name in Settings.model_fields
+
+
+
+@pytest.mark.asyncio
+async def test_aroute_research_query_deepinfra_drex_max_v2_wiring(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify DeepInfra `nace-ai/drex-max-v2` decision provider auto-detects, posts to `/v1/decisions`, and reuses `llm_api_key`."""
+    from sag_api.core.config import Settings
+
+    auto_di = Settings(
+        _env_file=None,
+        decision_model="nace-ai/drex-max-v2",
+        llm_api_key="di-test-key",
+    )
+    assert auto_di.decision_provider == "deepinfra"
+    assert auto_di.effective_decision_api_key == "di-test-key"
+    assert auto_di.effective_decision_url == "https://api.deepinfra.com/v1/decisions"
+
+    migrated = Settings(
+        _env_file=None,
+        decision_model="nace-ai/drex-max-finance",
+        llm_api_key="di-test-key",
+    )
+    assert migrated.decision_model == "nace-ai/drex-max-v2"
+    assert migrated.decision_provider == "deepinfra"
+
+    monkeypatch.setattr(settings, "decision_provider", "deepinfra")
+    monkeypatch.setattr(settings, "decision_model", "nace-ai/drex-max-v2")
+    monkeypatch.setattr(settings, "decision_api_key", "di-test-key")
+    monkeypatch.setattr(settings, "decision_base_url", None)
+
+    captured: dict[str, Any] = {}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["auth"] = request.headers.get("authorization")
+        captured["body"] = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(
+            200,
+            json={
+                "model": "nace-ai/drex-max-v2",
+                "answers": {
+                    "domain_class": {"choice": "general_finance_education", "confidence": 0.98},
+                    "task_action": {"choice": "direct_reply", "confidence": 1.0},
+                    "evidence_source_hint": {"choice": "none", "confidence": 1.0},
+                    "reasoning_budget_tier": {"choice": "zero_tool", "confidence": 1.0},
+                    "temporal_scope": {"choice": "atemporal", "confidence": 1.0},
+                    "ambiguity_and_guard": {"choice": "clear", "confidence": 0.99},
+                    "output_style": {"choice": "conversational_short", "confidence": 0.88},
+                    "memory_recall_need": {"choice": "none", "confidence": 0.99},
+                },
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
+        res = await aroute_research_query(
+            "Phương pháp vốn chủ sở hữu khác hợp nhất thế nào?",
+            chat_mode="GENERAL",
+            http_client=client,
+        )
+
+    assert captured["url"] == "https://api.deepinfra.com/v1/decisions"
+    assert captured["auth"] == "Bearer di-test-key"
+    assert captured["body"]["model"] == "nace-ai/drex-max-v2"
+    assert res["fallback_used"] is False
+    assert res["model"] == "nace-ai/drex-max-v2"
+    assert res["domain_class"] == "general_finance_education"
+    assert res["is_short_circuit"] is True

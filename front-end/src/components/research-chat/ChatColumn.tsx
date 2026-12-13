@@ -1,14 +1,16 @@
 "use client"
 
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react"
-import { AlertTriangle, ArrowUp, Square } from "lucide-react"
+import { AlertTriangle, ArrowUp, ArrowUpRight, MessageSquareQuote, Square, X } from "lucide-react"
 import { Pill } from "@/components/ui"
 import {
+  extractFollowUpSuggestions,
   normalizeDeclaredBlindspots,
   resolveActivityLogFromMetadata,
   type DiscrepancyAlert,
   type ResearchActivityItem,
   type ResearchChatMessage,
+  type SelectedExcerptPayload,
 } from "@/lib/api/researchChat"
 import type { AuditBadgeToken } from "./markdownParser"
 import { MarkdownCitationView } from "./MarkdownCitationView"
@@ -29,7 +31,10 @@ interface ChatColumnProps {
   streamStartedAt?: number | null
   stages: StageProgressItem[]
   streamError: string | null
-  onSendPrompt: (query: string) => void
+  selectedExcerpt?: SelectedExcerptPayload | null
+  onSelectExcerpt?: (excerpt: SelectedExcerptPayload) => void
+  onClearExcerpt?: () => void
+  onSendPrompt: (query: string, excerpt?: SelectedExcerptPayload | null) => void
   onStopStream: () => void
   onBadgeClick: (badge: AuditBadgeToken, messageId?: string) => void
   onSelectLinkedSession?: (sessionId: string) => void
@@ -46,9 +51,15 @@ const LEADING_STAGE7_BANNER_RE = /^>\s*⚠️\s*\*\*Cảnh báo kiểm chứng t
 const RAW_RISK_ENUM_RE =
   /\b(?:LOW|MEDIUM|HIGH)\s+(?:VENDOR_DATA_INCONSISTENCY|QUARTERLY_CF_UNRELIABLE|FY_QSUM_MISMATCH|AGGRESSIVE_LOAN_GROWTH|WEAK_CASH_CONVERSION|HIGH_RECEIVABLES_BLOAT|HIGH_INVENTORY_BLOAT|SHORT_TERM_LIQUIDITY_SQUEEZE)\b\s*[:–-]?\s*/g
 
+const RAW_FOLLOW_UPS_TAG_RE = /\n*(?:---\s*\n+)?<FOLLOW_UPS>[\s\S]*?(?:<\/FOLLOW_UPS>|$)/gi
+
 function cleanDisplayContent(raw: string): string {
   if (!raw) return ""
-  return raw.replace(LEADING_STAGE7_BANNER_RE, "").replace(RAW_RISK_ENUM_RE, "")
+  return raw
+    .replace(LEADING_STAGE7_BANNER_RE, "")
+    .replace(RAW_RISK_ENUM_RE, "")
+    .replace(RAW_FOLLOW_UPS_TAG_RE, "")
+    .trimEnd()
 }
 
 function VerificationNotice({
@@ -136,6 +147,9 @@ export function ChatColumn({
   streamStartedAt = null,
   stages,
   streamError,
+  selectedExcerpt = null,
+  onSelectExcerpt,
+  onClearExcerpt,
   onSendPrompt,
   onStopStream,
   onBadgeClick,
@@ -174,9 +188,9 @@ export function ChatColumn({
     el.style.height = `${Math.min(Math.max(el.scrollHeight, 28), 180)}px`
   }, [draft])
 
-  const submitDraft = () => {
-    const clean = draft.trim()
-    if (!clean || streaming) return
+  const submitQuery = (rawQuery: string, excerpt?: SelectedExcerptPayload | null) => {
+    const clean = rawQuery.trim()
+    if (!clean || streaming) return false
     if (tokenMeter && tokenMeter.usedPct >= 100) {
       // Zero-Prompt-Loss: keep the user's typed question intact and open Upgrade Modal!
       const targetPlan = tokenMeter.planCode.toUpperCase() === "PRO" ? "PREMIUM" : "PRO"
@@ -184,10 +198,23 @@ export function ChatColumn({
         targetPlan,
         `Bạn đã dùng hết 100% hạn mức Token tuần của gói ${tokenMeter.planDisplayName}.`,
       )
-      return
+      return false
     }
-    setDraft("")
-    onSendPrompt(clean)
+    onSendPrompt(clean, excerpt)
+    return true
+  }
+
+  const submitDraft = () => {
+    if (submitQuery(draft, selectedExcerpt)) {
+      setDraft("")
+    }
+  }
+
+  const lastAssistantMessageId = [...messages].reverse().find((m) => m.role !== "user")?.id ?? null
+
+  const handleSelectExcerpt = (excerpt: SelectedExcerptPayload) => {
+    onSelectExcerpt?.(excerpt)
+    textareaRef.current?.focus()
   }
 
   const handleSubmit = (e: FormEvent) => {
@@ -214,56 +241,88 @@ export function ChatColumn({
       : runningStageItem?.label ?? null
 
   const renderComposer = () => (
-    <form
-      onSubmit={handleSubmit}
-      className="flex items-end gap-3 min-h-[56px] rounded-[28px] border border-line/85 bg-soft/80 px-5 py-2.5 shadow-[0_2px_16px_rgba(24,32,29,0.05)] focus-within:bg-surface focus-within:border-line-strong focus-within:shadow-[0_6px_26px_rgba(24,32,29,0.09)] transition-all"
-    >
-      <textarea
-        ref={textareaRef}
-        value={draft}
-        onChange={(e) => setDraft(e.target.value)}
-        onKeyDown={handleKeyDown}
-        rows={1}
-        disabled={streaming}
-        placeholder="Hỏi bất kỳ cổ phiếu, báo cáo tài chính hay ngành nào…"
-        aria-label="Nhập câu hỏi phân tích doanh nghiệp"
-        className="flex-1 min-h-[28px] max-h-[180px] resize-none bg-transparent py-1 text-[15px] leading-[1.5] text-ink placeholder:text-muted focus:outline-none disabled:opacity-60"
-      />
-
-      {tokenMeter && onRequestUpgrade && (
-        <div className="pb-0.5">
-          <WeeklyTokenMeter
-            meter={tokenMeter}
-            freePlan={freePlan}
-            proPlan={proPlan}
-            premiumPlan={premiumPlan}
-            onRequestUpgrade={(targetPlan) => onRequestUpgrade(targetPlan)}
-          />
+    <div className="space-y-2">
+      {selectedExcerpt && (
+        <div
+          role="region"
+          aria-label="Đoạn trích đang hỏi sâu"
+          className="flex items-start gap-2.5 rounded-[14px] border border-mineral/30 bg-mineral/8 px-3.5 py-2 text-[12.5px] text-ink"
+        >
+          <MessageSquareQuote className="mt-0.5 h-3.5 w-3.5 text-mineral shrink-0" aria-hidden="true" />
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="text-[11px] font-semibold uppercase tracking-[0.04em] text-mineral">
+              Đang hỏi sâu đoạn bôi đen
+            </div>
+            <p className="line-clamp-2 text-secondary leading-snug">“{selectedExcerpt.text}”</p>
+          </div>
+          {onClearExcerpt && (
+            <button
+              type="button"
+              onClick={onClearExcerpt}
+              aria-label="Bỏ đoạn trích đã chọn"
+              title="Bỏ đoạn trích"
+              className="rounded-full p-1 text-muted hover:bg-soft hover:text-ink transition-colors cursor-pointer shrink-0"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          )}
         </div>
       )}
+      <form
+        onSubmit={handleSubmit}
+        className="flex items-end gap-3 min-h-[56px] rounded-[28px] border border-line/85 bg-soft/80 px-5 py-2.5 shadow-[0_2px_16px_rgba(24,32,29,0.05)] focus-within:bg-surface focus-within:border-line-strong focus-within:shadow-[0_6px_26px_rgba(24,32,29,0.09)] transition-all"
+      >
+        <textarea
+          ref={textareaRef}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={handleKeyDown}
+          rows={1}
+          disabled={streaming}
+          placeholder={
+            selectedExcerpt
+              ? "Hỏi về đoạn vừa bôi đen (VD: Vì sao lại thế? / Căn cứ ở đâu?)…"
+              : "Hỏi bất kỳ cổ phiếu, báo cáo tài chính hay ngành nào…"
+          }
+          aria-label="Nhập câu hỏi phân tích doanh nghiệp"
+          className="flex-1 min-h-[28px] max-h-[180px] resize-none bg-transparent py-1 text-[15px] leading-[1.5] text-ink placeholder:text-muted focus:outline-none disabled:opacity-60"
+        />
 
-      {streaming ? (
-        <button
-          type="button"
-          onClick={onStopStream}
-          aria-label="Dừng"
-          title="Dừng suy luận"
-          className="h-9 w-9 rounded-full bg-ink text-paper flex items-center justify-center hover:opacity-90 transition-opacity shrink-0 cursor-pointer"
-        >
-          <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-        </button>
-      ) : (
-        <button
-          type="submit"
-          disabled={!draft.trim()}
-          aria-label="Gửi"
-          title="Gửi câu hỏi"
-          className="h-9 w-9 rounded-full bg-ink text-paper flex items-center justify-center hover:opacity-90 disabled:bg-raised disabled:text-disabled transition-all shrink-0 cursor-pointer disabled:cursor-default"
-        >
-          <ArrowUp className="h-[18px] w-[18px] stroke-[2.25]" aria-hidden="true" />
-        </button>
-      )}
-    </form>
+        {tokenMeter && onRequestUpgrade && (
+          <div className="pb-0.5">
+            <WeeklyTokenMeter
+              meter={tokenMeter}
+              freePlan={freePlan}
+              proPlan={proPlan}
+              premiumPlan={premiumPlan}
+              onRequestUpgrade={(targetPlan) => onRequestUpgrade(targetPlan)}
+            />
+          </div>
+        )}
+
+        {streaming ? (
+          <button
+            type="button"
+            onClick={onStopStream}
+            aria-label="Dừng"
+            title="Dừng suy luận"
+            className="h-9 w-9 rounded-full bg-ink text-paper flex items-center justify-center hover:opacity-90 transition-opacity shrink-0 cursor-pointer"
+          >
+            <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+          </button>
+        ) : (
+          <button
+            type="submit"
+            disabled={!draft.trim()}
+            aria-label="Gửi"
+            title="Gửi câu hỏi"
+            className="h-9 w-9 rounded-full bg-ink text-paper flex items-center justify-center hover:opacity-90 disabled:bg-raised disabled:text-disabled transition-all shrink-0 cursor-pointer disabled:cursor-default"
+          >
+            <ArrowUp className="h-[18px] w-[18px] stroke-[2.25]" aria-hidden="true" />
+          </button>
+        )}
+      </form>
+    </div>
   )
 
   return (
@@ -314,6 +373,20 @@ export function ChatColumn({
                   : []
                 const blindspots = normalizeDeclaredBlindspots(meta.declared_blindspots)
                 const activityItems = resolveActivityLogFromMetadata(meta)
+
+                const { body: cleanBody, suggestions: legacyParsedSuggestions } =
+                  extractFollowUpSuggestions(cleanDisplayContent(msg.content))
+                const structuredSuggestions = Array.isArray(meta.follow_up_suggestions)
+                  ? meta.follow_up_suggestions
+                      .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+                      .map((s) => s.trim())
+                  : []
+                const followUpSuggestions =
+                  structuredSuggestions.length > 0 ? structuredSuggestions : legacyParsedSuggestions
+                const showFollowUps =
+                  !streaming &&
+                  msg.id === lastAssistantMessageId &&
+                  followUpSuggestions.length > 0
 
                 return (
                   <div key={msg.id} className="space-y-2">
@@ -392,13 +465,42 @@ export function ChatColumn({
                     />
 
                     <MarkdownCitationView
-                      content={cleanDisplayContent(msg.content)}
+                      content={cleanBody}
+                      messageId={msg.id}
                       linkedSessions={meta.linked_sessions}
                       onBadgeClick={(badge) => onBadgeClick(badge, msg.id)}
                       onSelectLinkedSession={onSelectLinkedSession}
+                      onAskAboutExcerpt={streaming ? undefined : handleSelectExcerpt}
                     />
 
                     <DiscrepancyAlertsBox alerts={alerts} />
+
+                    {showFollowUps && (
+                      <nav
+                        aria-label="Hướng đào sâu tiếp theo"
+                        className="pt-3 mt-2 border-t border-line/60 space-y-2"
+                      >
+                        <div className="text-[11.5px] font-medium tracking-[0.02em] text-muted">
+                          Hướng đào sâu tiếp theo
+                        </div>
+                        <div className="flex flex-col gap-1.5">
+                          {followUpSuggestions.map((promptText, sIdx) => (
+                            <button
+                              key={`${msg.id}-fu-${sIdx}`}
+                              type="button"
+                              onClick={() => submitQuery(promptText, null)}
+                              className="group flex items-center justify-between gap-3 w-full rounded-[12px] border border-line/75 bg-soft/55 px-3.5 py-2.5 text-left text-[13.5px] leading-snug text-secondary hover:border-mineral/45 hover:bg-raised hover:text-ink transition-all cursor-pointer"
+                            >
+                              <span className="min-w-0 flex-1">{promptText}</span>
+                              <ArrowUpRight
+                                className="h-3.5 w-3.5 text-muted group-hover:text-mineral shrink-0 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
+                                aria-hidden="true"
+                              />
+                            </button>
+                          ))}
+                        </div>
+                      </nav>
+                    )}
                   </div>
                 )
               })}

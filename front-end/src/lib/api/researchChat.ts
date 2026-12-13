@@ -94,6 +94,13 @@ export interface IngestedTickersResponse {
   catalog_source?: "CORE_DB_READONLY" | "SAG_LOCAL_FALLBACK"
 }
 
+export interface SelectedExcerptPayload {
+  text: string
+  sourceMessageId?: string
+  citationIds?: string[]
+  calcIds?: string[]
+}
+
 export interface StreamResearchChatPayload {
   sessionId?: string
   parentSessionId?: string
@@ -104,6 +111,7 @@ export interface StreamResearchChatPayload {
   asOfDate?: string
   enableKg?: boolean
   memoryMode?: MemoryMode
+  selectedExcerpt?: SelectedExcerptPayload
 }
 
 export interface ListUserMemoriesParams {

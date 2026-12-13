@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { Response } from 'express';
 import { config } from '../config';
@@ -106,6 +107,13 @@ export interface CreateSessionInput {
   parentSessionId?: string;
 }
 
+export interface SelectedExcerptInput {
+  text: string;
+  sourceMessageId?: string;
+  citationIds?: string[];
+  calcIds?: string[];
+}
+
 export interface StreamResearchChatInput {
   sessionId?: string;
   parentSessionId?: string;
@@ -116,6 +124,7 @@ export interface StreamResearchChatInput {
   asOfDate?: string;
   enableKg?: boolean;
   memoryMode?: ResearchMemoryMode;
+  selectedExcerpt?: SelectedExcerptInput;
 }
 
 export interface SubmitFeedbackInput {
@@ -198,6 +207,7 @@ export interface ResearchChatMetadata {
   recalled_memories?: unknown[];
   linked_sessions?: unknown[];
   portfolio_snapshot_used?: boolean;
+  follow_up_suggestions?: string[];
   pit_leak_count?: number;
   telemetry?: Record<string, unknown>;
   [key: string]: unknown;
@@ -568,6 +578,7 @@ export class SagResearchChatService {
   private readonly timeoutMs: number;
   private readonly billingLifecycle: ResearchChatBillingLifecycle | null;
   private readonly inFlightOutboxIds = new Set<string>();
+  private readonly activeSessionTurns = new Map<string, string>();
 
   constructor(deps: SagResearchChatServiceDeps = {}) {
     this.prisma = deps.prismaClient ?? prisma;
@@ -917,6 +928,7 @@ export class SagResearchChatService {
     }
 
     let sessionId = input.sessionId;
+    let acquiredSessionTurnId: string | null = null;
     let streamFailureReason: string | null = null;
     let doneSettled = false;
 
@@ -957,6 +969,28 @@ export class SagResearchChatService {
       sessionTitle = created.title ?? autoTitle;
       sessionParentId = created.parentSessionId ?? sessionParentId;
     }
+
+    // D2 Single-Active-Turn Per Session Lock: reject concurrent tab requests to the SAME session with 409!
+    if (this.activeSessionTurns.has(sessionId)) {
+      throw new SagGatewayError(
+        409,
+        'SESSION_TURN_IN_PROGRESS',
+        'Phiên nghiên cứu này đang xử lý một lượt khác. Vui lòng đợi hoàn tất hoặc nhấn Dừng trước khi gửi tiếp.',
+        { sessionId, activeTurnId: this.activeSessionTurns.get(sessionId) },
+      );
+    }
+    acquiredSessionTurnId = randomUUID();
+    this.activeSessionTurns.set(sessionId, acquiredSessionTurnId);
+    const turnId = acquiredSessionTurnId;
+    let eventSeq = 0;
+    const emitTurnSse = (event: string, data: unknown) => {
+      eventSeq += 1;
+      if (data && typeof data === 'object' && !Array.isArray(data)) {
+        writeSseEvent(res, event, { ...(data as Record<string, unknown>), turn_id: turnId, seq: eventSeq });
+        return;
+      }
+      writeSseEvent(res, event, data);
+    };
 
     const priorMessages = await this.prisma.chatMessage.findMany({
       where: { sessionId },
@@ -1031,6 +1065,16 @@ export class SagResearchChatService {
         user_portfolio_snapshot: userPortfolioSnapshot,
         history,
       };
+      if (input.selectedExcerpt?.text?.trim()) {
+        upstreamPayload.selected_excerpt = {
+          text: input.selectedExcerpt.text.trim(),
+          ...(input.selectedExcerpt.sourceMessageId
+            ? { source_message_id: input.selectedExcerpt.sourceMessageId }
+            : {}),
+          citation_ids: input.selectedExcerpt.citationIds ?? [],
+          calc_ids: input.selectedExcerpt.calcIds ?? [],
+        };
+      }
       if (ticker) {
         upstreamPayload.ticker = ticker;
       }
@@ -1151,7 +1195,7 @@ export class SagResearchChatService {
           }
 
           doneEmitted = true;
-          writeSseEvent(res, 'done', {
+          emitTurnSse('done', {
             messageId: savedAssistant.id,
             sessionId,
             answer: payload.answer,
@@ -1167,10 +1211,10 @@ export class SagResearchChatService {
 
         try {
           const parsedData = JSON.parse(parsed.data);
-          writeSseEvent(res, parsed.event, parsedData);
+          emitTurnSse(parsed.event, parsedData);
         } catch {
           errorEmitted = true;
-          writeSseEvent(res, 'error', {
+          emitTurnSse('error', {
             code: 'INVALID_SAG_EVENT',
             message: `Malformed JSON in SAG ${parsed.event} event`,
           });
@@ -1262,6 +1306,9 @@ export class SagResearchChatService {
       this.scheduleOpportunisticOutboxFlush(userId);
     }
     } finally {
+      if (sessionId && acquiredSessionTurnId && this.activeSessionTurns.get(sessionId) === acquiredSessionTurnId) {
+        this.activeSessionTurns.delete(sessionId);
+      }
       if (this.billingLifecycle && acquiredBillingSlotId) {
         this.billingLifecycle.releaseStreamSlot(userId, acquiredBillingSlotId);
       }

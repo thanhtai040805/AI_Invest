@@ -175,32 +175,44 @@ def _msg_attr(msg: Any, key: str, default: Any = None) -> Any:
 
 @dataclass(frozen=True, slots=True)
 class SessionStoryWorkspace:
-    """PIT-bounded cached StoryMap & verified sandbox variables for fast multi-turn continuity."""
+    """PIT-bounded cached StoryMap & EnterpriseUnderstanding (`eu_v1`) workspace for multi-turn continuity."""
 
     ticker: str
     as_of_date: date
     core_thesis: str
     story_summary_block: str
     verified_variables: Mapping[str, float] = field(default_factory=dict)
+    enterprise_understanding: Mapping[str, Any] | None = None
 
     def is_pit_compatible(self, request_as_of_date: date) -> bool:
         return self.as_of_date <= request_as_of_date
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "ticker": self.ticker,
             "as_of_date": self.as_of_date.isoformat(),
             "core_thesis": self.core_thesis,
             "story_summary_block": self.story_summary_block,
             "verified_variables": {str(k): float(v) for k, v in self.verified_variables.items()},
         }
+        if self.enterprise_understanding:
+            out.update(dict(self.enterprise_understanding))
+            out["ticker"] = self.ticker
+            out["as_of_date"] = self.as_of_date.isoformat()
+        return out
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> SessionStoryWorkspace | None:
         tk = str(raw.get("ticker") or "").strip().upper()
         dt = _coerce_iso_date(raw.get("as_of_date"))
+        is_eu_v1 = str(raw.get("schema_version") or "") == "eu_v1"
         thesis = str(raw.get("core_thesis") or "").strip()
         summary = str(raw.get("story_summary_block") or "").strip()
+        if is_eu_v1 and not (thesis or summary):
+            findings = raw.get("verified_findings") or []
+            if findings and isinstance(findings[0], Mapping):
+                thesis = str(findings[0].get("claim") or "").strip()
+            summary = str(raw.get("last_answer_excerpt") or thesis or "eu_v1").strip()
         if not tk or dt is None or not (thesis or summary):
             return None
         raw_vars = raw.get("verified_variables")
@@ -209,12 +221,14 @@ class SessionStoryWorkspace:
             for k, v in raw_vars.items():
                 if isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool):
                     vmap[k] = float(v)
+        eu_payload: dict[str, Any] | None = dict(raw) if is_eu_v1 else None
         return cls(
             ticker=tk,
             as_of_date=dt,
             core_thesis=thesis[:600],
             story_summary_block=summary[:2600],
             verified_variables=vmap,
+            enterprise_understanding=eu_payload,
         )
 
 

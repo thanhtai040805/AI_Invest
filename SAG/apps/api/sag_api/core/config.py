@@ -297,7 +297,7 @@ class Settings(BaseSettings):
     search_strategy: SearchStrategy = "multi_es_fast"
     search_top_k: int = Field(default=8, ge=1)  # Initial adaptive search breadth, not a final result cap.
     research_search_top_k: int = Field(default=10, ge=1, le=32)
-    research_brain_mode: Literal["brief_centric", "agent_loop"] = "brief_centric"
+    research_brain_mode: Literal["unified_adaptive", "brief_centric", "agent_loop"] = "unified_adaptive"
     # Optional scope budget rejects oversized scopes instead of silently truncating sources.
     search_source_candidate_limit: int = Field(default=0, ge=0)  # 0 = all authorized sources.
     search_source_concurrency: int = Field(default=4, ge=1, le=32)
@@ -351,8 +351,10 @@ class Settings(BaseSettings):
     history_keep_recent: int = 8  # 历史压缩时原文保留的最近消息数
     # 只装载最近有界窗口；更旧对话应进入滚动摘要，不做全表回放。
     history_load_limit: int = Field(default=200, ge=1, le=1000)
-    decision_provider: Literal["siliconflow", "disabled"] = "disabled"
+    decision_provider: Literal["deepinfra", "siliconflow", "disabled"] = "disabled"
     decision_model: str = Field(default="Kev-4b", min_length=1, max_length=200)
+    decision_base_url: str | None = None
+    decision_api_key: str | None = None
     decision_timeout_seconds: float = Field(default=4.5, ge=0.5, le=15.0)
     siliconflow_base_url: str = "https://api.siliconflow.com/v1"
     siliconflow_api_key: str | None = None
@@ -406,10 +408,35 @@ class Settings(BaseSettings):
             and bool(v.strip())
             for k, v in data.items()
         )
+        has_deepinfra_key = any(
+            isinstance(k, str)
+            and k.lower()
+            in (
+                "decision_api_key",
+                "sag_decision_api_key",
+                "llm_api_key",
+                "sag_llm_api_key",
+                "rerank_api_key",
+                "sag_rerank_api_key",
+            )
+            and isinstance(v, str)
+            and bool(v.strip())
+            for k, v in data.items()
+        )
+        raw_model = str(data.get("decision_model") or "").strip()
+        if raw_model == "nace-ai/drex-max-finance":
+            data["decision_model"] = "nace-ai/drex-max-v2"
+            raw_model = "nace-ai/drex-max-v2"
+        is_deepinfra_decision_model = raw_model.lower().startswith(("nace-ai/", "cloudflare/"))
         if normalized_provider in ("laya", "openrouter"):
             data["decision_provider"] = "siliconflow"
         elif normalized_provider is None or normalized_provider == "":
-            data["decision_provider"] = "siliconflow" if has_sf_key else "disabled"
+            if is_deepinfra_decision_model and has_deepinfra_key:
+                data["decision_provider"] = "deepinfra"
+            elif has_sf_key:
+                data["decision_provider"] = "siliconflow"
+            else:
+                data["decision_provider"] = "disabled"
         if normalized_provider in ("laya", "openrouter") or data.get("decision_model") == "typesafe/jev-1.14":
             data["decision_model"] = "Kev-4b"
 
@@ -731,6 +758,28 @@ class Settings(BaseSettings):
         )
         has_token = bool(self.r2_account_id and self.r2_token)
         return has_s3 or has_token
+
+    @property
+    def effective_decision_api_key(self) -> str | None:
+        if self.decision_api_key:
+            return self.decision_api_key
+        if self.decision_provider == "deepinfra":
+            return self.llm_api_key or self.rerank_api_key or self.embedding_api_key
+        if self.decision_provider == "siliconflow":
+            return self.siliconflow_api_key
+        return None
+
+    @property
+    def effective_decision_url(self) -> str:
+        if self.decision_provider == "deepinfra":
+            raw_base = (self.decision_base_url or "https://api.deepinfra.com/v1").strip().rstrip("/")
+            if raw_base.endswith("/decisions"):
+                return raw_base
+            if raw_base.endswith("/openai"):
+                return f"{raw_base}/decisions"
+            return f"{raw_base}/decisions"
+        raw_base = (self.decision_base_url or self.siliconflow_base_url).strip().rstrip("/")
+        return raw_base if raw_base.endswith("/systemone") else f"{raw_base}/systemone"
 
     @property
     def effective_rerank_api_key(self) -> str | None:

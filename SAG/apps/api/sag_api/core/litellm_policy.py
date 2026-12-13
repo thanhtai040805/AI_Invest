@@ -236,7 +236,10 @@ def apply_litellm_completion_policy(
             template_kwargs = dict(extra_body.get("chat_template_kwargs") or {})
             template_kwargs["enable_thinking"] = True
             extra_body["chat_template_kwargs"] = template_kwargs
-            extra_body.pop("thinking", None)
+            if "siliconflow" in base_url:
+                extra_body.pop("thinking", None)
+            else:
+                extra_body["thinking"] = {"type": "enabled"}
         elif "siliconflow" in base_url:
             extra_body["enable_thinking"] = False
             template_kwargs = dict(extra_body.get("chat_template_kwargs") or {})

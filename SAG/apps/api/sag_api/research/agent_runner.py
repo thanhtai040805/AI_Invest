@@ -461,6 +461,7 @@ class AgentTurnOutcome:
     playbook_mode: str | None = None
     prefetched_tools: list[str] = field(default_factory=list)
     exposed_tools: list[str] = field(default_factory=list)
+    follow_up_suggestions: list[str] = field(default_factory=list)
 
 
 def build_compact_catalog_header(
