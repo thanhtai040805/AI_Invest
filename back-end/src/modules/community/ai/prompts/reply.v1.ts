@@ -36,7 +36,7 @@ Viết JSON gồm:
 - data_check: 1–2 câu nêu kết quả đối chiếu số liệu theo CLAIM_VERDICTS. Với MISMATCH/STALE, nêu số hệ thống và kỳ, giọng trung tính ("Số liệu hệ thống ghi nhận..."). Không dùng từ "sai". Với NO_DATA, nói rõ hệ thống chưa có dữ liệu.
 - counterpoint: 1 góc nhìn bổ sung hoặc phản biện có dẫn [F#], chủ đề phải nằm trong phạm vi bài viết.
 - question: 1 câu hỏi mở dành cho tác giả (kết thúc bằng dấu "?").
-Quy tắc cứng: tổng cả 4 phần <= 95 từ; MỌI con số phải giữ nguyên và có thẻ [F#] hoặc [C#]; không khuyến nghị mua/bán/nắm giữ; không phán xét năng lực tác giả; không nhắc gói cước hay quảng cáo; không nhắc mã KHÔNG có trong bài.
+Quy tắc cứng: tổng cả 4 phần <= 95 từ; MỌI con số phải giữ nguyên chính xác giá trị và gắn đúng thẻ: dùng [C#] cho các chỉ số đã có trong CLAIM_VERDICTS (cả số trong bài lẫn số hệ thống), dùng [F#] cho chỉ số bổ sung trong FACTS PACKET; không khuyến nghị mua/bán/nắm giữ; không phán xét năng lực tác giả; không nhắc gói cước hay quảng cáo; không nhắc mã KHÔNG có trong bài.
 Chỉ trả JSON hợp lệ (không markdown): {"acknowledge":"","data_check":"","counterpoint":"","question":"","ids_used":[]}`,
   buildUser: (vars) => {
     const lines = [

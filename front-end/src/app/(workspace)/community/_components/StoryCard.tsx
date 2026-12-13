@@ -1,7 +1,7 @@
 "use client"
 
 import { useState } from "react"
-import { BookOpen, ChevronRight, FileSearch, Quote } from "lucide-react"
+import { BookOpen, ChevronRight, FileSearch, MessageSquare, Quote } from "lucide-react"
 import { PercentChange, fmt } from "@/components/ui"
 import {
   communityApi,
@@ -15,7 +15,7 @@ import { EVENT_CATEGORY_META } from "./AiAnalysisSection"
 import type { ReaderTabKey } from "./ArticleReaderDialog"
 import { BlindVoteStrip } from "./BlindVoteStrip"
 import { InlineCommentsDrawer } from "./InlineCommentsDrawer"
-import { formatDecimalVi, formatEditorialTimeVi, formatSourceLabel } from "./editorialUtils"
+import { formatDecimalVi, formatEditorialTimeVi, formatSourceLabel, scrubEditorialText } from "./editorialUtils"
 
 const STORY_TYPE_LABEL: Record<string, string> = {
   TICKER_TIMELINE: "Chuỗi sự kiện",
@@ -42,6 +42,9 @@ export function StoryCard({
   const [voting, setVoting] = useState(false)
   const [localVote, setLocalVote] = useState<NewsReactionVoteType | null>(entry.myVote)
   const [localReactions, setLocalReactions] = useState<NewsReactionBreakdown>(entry.reactions)
+  const [commentsOpen, setCommentsOpen] = useState(false)
+  const [commentsCount, setCommentsCount] = useState(entry.commentsCount)
+  const cleanedWhy = scrubEditorialText(entry.why, entry.headline)
 
   const primarySymbol = entry.symbols[0] ?? "GENERAL"
   const isMacro = primarySymbol === "GENERAL" || primarySymbol === "MACRO"
@@ -118,10 +121,10 @@ export function StoryCard({
         )}
       </h2>
 
-      {/* 1-line why */}
-      {entry.why && (
+      {/* 1-line why (scrubbed against CafeF duplicate sapo & mid-word slices) */}
+      {cleanedWhy && (
         <p className="mt-1.5 text-[14px] leading-[1.6] text-secondary text-pretty max-w-[66ch]">
-          {entry.why}
+          {cleanedWhy}
         </p>
       )}
 
@@ -217,11 +220,27 @@ export function StoryCard({
               <Quote className="w-3.5 h-3.5" aria-hidden />
               <span>Trích dẫn</span>
             </button>
+
+            <button
+              type="button"
+              aria-expanded={commentsOpen}
+              onClick={() => setCommentsOpen((v) => !v)}
+              className={`inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                commentsOpen ? "text-ink font-medium" : "hover:text-ink"
+              }`}
+            >
+              <MessageSquare className="w-3.5 h-3.5" aria-hidden />
+              {commentsCount > 0 && <span className="font-mono tnum">{commentsCount}</span>}
+              <span>Bàn luận</span>
+            </button>
           </div>
 
           <InlineCommentsDrawer
-            initialCount={entry.commentsCount}
+            initialCount={commentsCount}
+            externalOpen={commentsOpen}
+            hideTrigger
             isAuthenticated={isAuthenticated}
+            onCountChange={setCommentsCount}
             onLoadComments={async () => {
               const res = await communityApi.newsComments(entry.primaryDocId!)
               return res.comments

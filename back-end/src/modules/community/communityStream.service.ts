@@ -689,7 +689,11 @@ export async function getCommunityStream(params: {
       const isMacro = sym === 'GENERAL' || sym === 'MACRO';
       const docVotes = votesByDoc.get(d.id) ?? [];
       const pub = d.published_date ?? d.created_at ?? new Date();
-      const cleanLead = stripScrapedNewsNoise(d.ai_summary || d.article_content || '', d.title).slice(0, 190);
+      const rawClean = stripScrapedNewsNoise(d.ai_summary || d.article_content || '', d.title);
+      const cleanLead =
+        rawClean.length > 210
+          ? `${rawClean.slice(0, 210).replace(/\s+\S*$/, '').replace(/[,;:\-–]+$/, '').trim()}…`
+          : rawClean;
       return {
         kind: 'STORY' as const,
         id: `story:doc:${d.id}`,
@@ -823,9 +827,7 @@ export async function getLiveNewsWire(params: {
     const decision = classifyIngest(r.title);
     if (decision.tier === 'SKIP') continue;
     const effectiveTier: 'WIRE' | 'CANDIDATE' =
-      r.community_tier === 'WIRE' || r.community_tier === 'CANDIDATE'
-        ? r.community_tier
-        : decision.tier;
+      decision.tier === 'WIRE' || r.community_tier === 'WIRE' ? 'WIRE' : 'CANDIDATE';
 
     const item: WireItemDto = {
       docId: r.id,

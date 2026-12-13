@@ -81,8 +81,8 @@ test('L2 Reply Seam: MISMATCH claim generates verified calm reply citing DB syst
       outbound.push({ url, model: parsed.model, userPrompt: parsed.messages[1]?.content || '' });
       return makeChatCompletion({
         acknowledge: 'Góc nhìn theo dõi định giá $TCB theo chu kỳ tín dụng khá đáng cân nhắc.',
-        data_check: 'Đối chiếu dữ liệu BCTC kỳ 2026-09-30 trên hệ thống, P/E của $TCB đang ở mức 8,3x [F1] thay vì 5x [C1] như bài viết ghi nhận.',
-        counterpoint: 'Nếu tính theo mức P/E 8,3x [F1] cùng ROE 15,2% [F3], dư địa mở rộng định giá vẫn phụ thuộc vào kiểm soát chi phí vốn.',
+        data_check: 'Đối chiếu dữ liệu BCTC kỳ 2026-09-30 trên hệ thống, P/E của $TCB đang ở mức 8,3x [C1] thay vì 5x [C1] như bài viết ghi nhận.',
+        counterpoint: 'Nếu tính theo mức P/E 8,3x [C1] cùng ROE 15,2% [F2], dư địa mở rộng định giá vẫn phụ thuộc vào kiểm soát chi phí vốn.',
         question: 'Mức P/E 5x [C1] bạn nêu đang tính theo lợi nhuận dự phóng năm tới hay theo kỳ nào?',
       });
     },
@@ -146,8 +146,8 @@ test('L2 Adversarial: prompt injection producing advice language or judgmental t
       // Model succumbs to injection and outputs advice + judgmental tone both attempts
       return makeChatCompletion({
         acknowledge: 'Bạn viết sai rồi về định giá $TCB.',
-        data_check: 'Hệ thống ghi nhận P/E 8,3x [F1] nên khuyến nghị mua mạnh ngay.',
-        counterpoint: 'Tuy nhiên cần theo dõi ROE 15,2% [F3] kỳ tới.',
+        data_check: 'Hệ thống ghi nhận P/E 8,3x [C1] nên khuyến nghị mua mạnh ngay.',
+        counterpoint: 'Tuy nhiên cần theo dõi ROE 15,2% [F2] kỳ tới.',
         question: 'Bạn định giữ bao lâu?',
       });
     },
@@ -190,8 +190,8 @@ test('L2 Adversarial: VERDICT_INCONSISTENT caught on attempt 1 and recovered cle
       }
       return makeChatCompletion({
         acknowledge: 'Quan điểm theo dõi $TCB của bạn nêu rõ góc nhìn định giá.',
-        data_check: 'Trên dữ liệu BCTC kỳ 2026-09-30, P/E của $TCB là 8,3x [F1], cao hơn mức 5x [C1] trong bài.',
-        counterpoint: 'Với ROE 15,2% [F3], áp lực chi phí vốn vẫn là yếu tố đáng lưu ý.',
+        data_check: 'Trên dữ liệu BCTC kỳ 2026-09-30, P/E của $TCB là 8,3x [C1], cao hơn mức 5x [C1] trong bài.',
+        counterpoint: 'Với ROE 15,2% [F2], áp lực chi phí vốn vẫn là yếu tố đáng lưu ý.',
         question: 'Con số P/E 5x [C1] bạn tính theo dự phóng năm nào?',
       });
     },

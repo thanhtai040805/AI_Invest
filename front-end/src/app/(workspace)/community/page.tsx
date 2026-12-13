@@ -539,9 +539,9 @@ export default function CommunityPage() {
               })}
             </div>
 
-            <div className="flex items-center gap-2 ml-auto pb-1.5">
+            <div className="flex items-center gap-2 w-full sm:w-auto sm:ml-auto pb-1.5">
               {symbolFilter && (
-                <span className="inline-flex items-center gap-1 rounded-[6px] border border-mineral/50 bg-mineral/10 px-2 py-1 font-mono text-[11.5px] font-semibold text-mineral">
+                <span className="inline-flex items-center gap-1 rounded-[6px] border border-mineral/50 bg-mineral/10 px-2 py-1 font-mono text-[11.5px] font-semibold text-mineral shrink-0">
                   ${symbolFilter}
                   <button
                     type="button"
@@ -554,7 +554,7 @@ export default function CommunityPage() {
                 </span>
               )}
 
-              <div className="relative w-44 sm:w-52">
+              <div className="relative flex-1 sm:flex-none sm:w-52">
                 <Search
                   className="w-3.5 h-3.5 text-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
                   aria-hidden

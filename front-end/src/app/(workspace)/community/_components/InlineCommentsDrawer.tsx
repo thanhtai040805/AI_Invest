@@ -44,6 +44,8 @@ export function InlineCommentsDrawer({
   initialCount,
   isAuthenticated,
   defaultOpen = false,
+  externalOpen,
+  hideTrigger = false,
   canHideAiReply = false,
   onHideAiReply,
   onLoadComments,
@@ -54,6 +56,8 @@ export function InlineCommentsDrawer({
   initialCount: number
   isAuthenticated: boolean
   defaultOpen?: boolean
+  externalOpen?: boolean
+  hideTrigger?: boolean
   canHideAiReply?: boolean
   onHideAiReply?: () => Promise<void>
   onLoadComments: () => Promise<CommunityCommentDto[]>
@@ -61,7 +65,8 @@ export function InlineCommentsDrawer({
   onCountChange?: (nextCount: number) => void
   placeholder?: string
 }) {
-  const [open, setOpen] = useState(defaultOpen)
+  const [internalOpen, setInternalOpen] = useState(defaultOpen)
+  const open = externalOpen !== undefined ? externalOpen : internalOpen
   const [loaded, setLoaded] = useState(false)
   const [loading, setLoading] = useState(defaultOpen)
   const [comments, setComments] = useState<CommunityCommentDto[]>([])
@@ -72,7 +77,7 @@ export function InlineCommentsDrawer({
   const [error, setError] = useState("")
 
   useEffect(() => {
-    if (!defaultOpen) return
+    if (!open || loaded) return
     let cancelled = false
     onLoadComments()
       .then((list) => {
@@ -94,26 +99,12 @@ export function InlineCommentsDrawer({
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [defaultOpen])
+  }, [open, loaded])
 
-  const toggle = async () => {
+  const toggle = () => {
     const nextOpen = !open
-    setOpen(nextOpen)
-    if (nextOpen && !loaded) {
-      setLoading(true)
-      setError("")
-      try {
-        const list = await onLoadComments()
-        setComments(list)
-        setCount(list.length)
-        onCountChange?.(list.length)
-        setLoaded(true)
-      } catch (err) {
-        setError(extractApiErrorMessage(err, "Không thể tải bình luận."))
-      } finally {
-        setLoading(false)
-      }
-    }
+    if (nextOpen && !loaded) setLoading(true)
+    setInternalOpen(nextOpen)
   }
 
   const handleSubmit = async (e: FormEvent) => {
@@ -159,12 +150,14 @@ export function InlineCommentsDrawer({
     }
   }
 
+  if (hideTrigger && !open) return null
+
   return (
     <div className="w-full">
-      {!defaultOpen && (
+      {!defaultOpen && !hideTrigger && (
         <button
           type="button"
-          onClick={() => void toggle()}
+          onClick={toggle}
           aria-expanded={open}
           className="inline-flex items-center gap-1.5 text-[12.5px] text-secondary hover:text-ink transition-colors cursor-pointer"
         >

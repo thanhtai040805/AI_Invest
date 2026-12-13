@@ -67,7 +67,7 @@ const PROMOTE_MATERIAL_PATTERNS: RegExp[] = [
   /chào bán (cổ phiếu|ra công chúng|riêng lẻ)/i,
   /sáp nhập|hợp nhất|thâu tóm|mua lại cổ phần|\bm&a\b/i,
   /kết quả kinh doanh|lợi nhuận (sau thuế|trước thuế|ròng|quý|năm)|doanh thu/i,
-  /kế hoạch (kinh doanh|lợi nhuận|doanh thu)/i,
+  /kế hoạch ((?:sản xuất )?kinh doanh|lợi nhuận|doanh thu)/i,
   /mua lại cổ phiếu quỹ|bán cổ phiếu quỹ/i,
   /(từ nhiệm|miễn nhiệm|bổ nhiệm)\s+(tổng giám đốc|chủ tịch|tgđ|ceo)/i,
   /khởi tố|đình chỉ|hủy niêm yết cổ phiếu|cảnh báo|kiểm soát đặc biệt/i,
@@ -93,14 +93,14 @@ const WIRE_ADMIN_PATTERNS: Array<{ re: RegExp; reason: string }> = [
   { re: /đính chính|giải trình chênh lệch|giải trình biến động giá/i, reason: 'ROUTINE_EXPLANATION' },
   { re: /thay đổi địa chỉ|thay đổi con dấu|bổ nhiệm kế toán trưởng|người phụ trách quản trị/i, reason: 'ROUTINE_ADMIN_CHANGE' },
   { re: /hủy ngày đkcc|thay đổi ngày tổ chức đhđcđ|thông báo mời họp đhđcđ/i, reason: 'AGM_LOGISTICS_NOTICE' },
-  { re: /gửi\s+(?:dưới\s+|trên\s+)?[\d.,]+\s*(?:triệu|tỷ).*?kỳ hạn\s+\d+\s+tháng.*?(?:tiền lãi|lãi suất)/i, reason: 'RETAIL_DEPOSIT_CALCULATOR' },
+  { re: /gửi\s+(?:dưới\s+|trên\s+|tiết kiệm\s+)?[\d.,]+\s*(?:triệu|tỷ)\s*(?:đồng)?/i, reason: 'RETAIL_DEPOSIT_CALCULATOR' },
 ];
 
 /** Promotional / PR awards & CSR fluff — never promoted to community AI posts. */
 const WIRE_PR_PATTERNS: RegExp[] = [
-  /giải thưởng|hat-trick giải thưởng|vinh danh|top \d+\s+(thương hiệu|doanh nghiệp|nơi làm việc|ngân hàng)/i,
+  /giải thưởng|hat-trick giải thưởng|vinh danh|thắng giải|cuộc thi|top \d+\s+(thương hiệu|doanh nghiệp|nơi làm việc|ngân hàng)/i,
   /tài trợ|thiện nguyện|trách nhiệm xã hội|\bcsr\b|kỷ niệm \d+ năm thành lập/i,
-  /trải nghiệm độc bản|kiến tạo giá trị vượt thời gian/i,
+  /trải nghiệm độc bản|hành trình .* kiến tạo|kiến tạo giá trị vượt thời gian|bắc nhịp cầu/i,
 ];
 
 export function isSkipNoiseOrWarrant(title: string): boolean {

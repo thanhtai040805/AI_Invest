@@ -45,7 +45,7 @@ Giọng: chuyên viên phân tích trao đổi với đồng nghiệp. Điềm t
 không xưng "mình/tôi", không gọi người đọc là "các bạn ơi".
 Quy tắc cứng:
 - 90–160 từ, 2–3 đoạn ngắn. Câu đầu tiên đi thẳng vào dữ kiện.
-- MỌI con số giữ nguyên giá trị từ FACTS PACKET và có thẻ [F#] ngay sau (ví dụ: P/E 8,3x [F2], LNST tăng 26,1% [F5]). Không tự tính thêm số mới.
+- MỌI con số giữ nguyên giá trị từ FACTS PACKET và có thẻ [F#] ngay sau (ví dụ: P/E 8,3x [F2], LNST tăng 26,1% [F5]). Nếu cần dẫn một con số có sẵn trong tiêu đề/tóm tắt bài báo gốc mà chưa có trong FACTS PACKET, gắn thẻ [A] ngay sau (ví dụ: 67,6 triệu cổ phiếu [A]). Không tự tính thêm số mới.
 - Chỉ nhắc tới các mã cổ phiếu có trong STORY (viết dạng $MÃ nếu là cổ phiếu niêm yết).
 - Trình bày cả luận điểm VÀ phản biện mạnh nhất. Không kết luận thay người đọc.
 - Câu cuối là ĐÚNG 1 câu hỏi mở kết thúc bằng dấu "?" (không có dấu "?" nào khác trong bài).

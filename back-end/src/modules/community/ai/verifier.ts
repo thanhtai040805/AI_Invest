@@ -41,8 +41,10 @@ export interface VerifyAiTextOptions {
   claims?: Array<{ id: string; numericValue?: number | null; systemValue?: number | null; verdict?: string }>;
   /** Allowed ticker symbols (uppercase). */
   allowedSymbols: string[];
-  /** Allow [A] tag for numbers quoted verbatim from untrusted article (F6 deep memo). */
+  /** Allow [A] tag for numbers quoted verbatim from untrusted article (verified against articleSourceText if provided). */
   allowArticleTag?: boolean;
+  /** Optional text of source article headline/leads used to verify numbers tagged [A]. */
+  articleSourceText?: string;
   minWords?: number;
   maxWords?: number;
   requireSingleClosingQuestion?: boolean;
@@ -236,6 +238,16 @@ export function verifyAiText(rawText: string, options: VerifyAiTextOptions): Ver
     }
   }
 
+  const articleSourceNums: number[] = [];
+  if (options.allowArticleTag && options.articleSourceText) {
+    for (const m of options.articleSourceText.matchAll(/[+-]?\d+(?:[.,]\d+)*/g)) {
+      const p = parseFlexibleNumber(m[0]);
+      if (p !== null) {
+        articleSourceNums.push(p, Math.abs(p));
+      }
+    }
+  }
+
   // 1. Validate every [F#] / [C#] / [A] tag exists in packet
   const citedIds: string[] = [];
   for (const m of text.matchAll(/\[([FCA]\d*)\]/g)) {
@@ -289,7 +301,18 @@ export function verifyAiText(rawText: string, options: VerifyAiTextOptions): Ver
     }
 
     const tagId = tagMatch[1];
-    if (tagId === 'A') continue; // validated in step 1
+    if (tagId === 'A') {
+      if (
+        options.articleSourceText &&
+        !articleSourceNums.some((exp) => numbersMatchWithinTolerance(parsed, exp))
+      ) {
+        failures.push({
+          code: 'UNSUPPORTED_NUMBER',
+          detail: `Con số "${rawNum}" gắn thẻ [A] không xuất hiện trong văn bản nguồn bài báo.`,
+        });
+      }
+      continue;
+    }
 
     const expectedNums = factMap.get(tagId);
     if (!expectedNums) continue; // already reported HALLUCINATED_FACT_ID

@@ -155,11 +155,18 @@ export async function generateVerifiedAiPost(
     writerModel = writerRes.model;
     writerSlot = writerRes.providerSlot;
 
+    const articleSourceText = [
+      packet.headline,
+      ...packet.articleLeads.map((l) => `${l.title} ${l.lead}`),
+    ].join(' ');
+
     const ver = verifyAiText(writerRes.data.body, {
       facts: packet.facts,
       allowedSymbols: packet.symbols,
       minWords,
       maxWords,
+      allowArticleTag: true,
+      articleSourceText,
       requireSingleClosingQuestion: true,
     });
 

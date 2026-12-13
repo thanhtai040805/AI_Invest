@@ -30,6 +30,9 @@ function WireRow({
   onQuoteArticle: (article: StreamQuotedArticle) => void
 }) {
   const isMacro = item.symbol === "GENERAL" || item.symbol === "MACRO"
+  const displayTitle = !isMacro
+    ? item.title.replace(new RegExp(`^${item.symbol}\\s*:\\s*`, "i"), "").trim()
+    : item.title
 
   return (
     <li className="group flex items-center gap-2 py-2 border-b border-line/70 last:border-b-0 min-w-0">
@@ -61,7 +64,7 @@ function WireRow({
         title={item.title}
         className="flex-1 min-w-0 text-left text-[12.5px] leading-snug text-ink-2 hover:text-ink truncate transition-colors cursor-pointer"
       >
-        {item.title}
+        {displayTitle}
       </button>
 
       <button

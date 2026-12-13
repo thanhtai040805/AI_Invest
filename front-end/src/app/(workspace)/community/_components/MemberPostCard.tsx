@@ -1,7 +1,7 @@
 "use client"
 
 import { useState } from "react"
-import { BookOpen, EyeOff, Quote, ThumbsUp } from "lucide-react"
+import { BookOpen, EyeOff, MessageSquare, Quote, ThumbsUp } from "lucide-react"
 import { Link } from "@/lib/router"
 import { BrandTile } from "@/components/BrandMark"
 import { PlanIdentityBadge } from "@/components/billing/PlanIdentityBadge"
@@ -53,6 +53,8 @@ export function MemberPostCard({
   const [likesCount, setLikesCount] = useState(entry.likesCount)
   const [liking, setLiking] = useState(false)
   const [aiHidden, setAiHidden] = useState(entry.aiReplyHidden)
+  const [commentsOpen, setCommentsOpen] = useState(false)
+  const [commentsCount, setCommentsCount] = useState(entry.commentsCount)
 
   const stance = entry.stanceTag ? STANCE_META[entry.stanceTag] : null
   const typeLabel = entry.postType ? POST_TYPE_LABEL[entry.postType] : null
@@ -285,13 +287,29 @@ export function MemberPostCard({
             <Quote className="w-3.5 h-3.5" aria-hidden />
             <span>Phản biện{entry.counterCount > 0 ? ` (${entry.counterCount})` : ""}</span>
           </button>
+
+          <button
+            type="button"
+            aria-expanded={commentsOpen}
+            onClick={() => setCommentsOpen((v) => !v)}
+            className={`inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+              commentsOpen ? "text-ink font-medium" : "hover:text-ink"
+            }`}
+          >
+            <MessageSquare className="w-3.5 h-3.5" aria-hidden />
+            {commentsCount > 0 && <span className="font-mono tnum">{commentsCount}</span>}
+            <span>Bàn luận</span>
+          </button>
         </div>
 
         <InlineCommentsDrawer
-          initialCount={entry.commentsCount}
+          initialCount={commentsCount}
+          externalOpen={commentsOpen}
+          hideTrigger
           isAuthenticated={isAuthenticated}
           canHideAiReply={entry.canHideAiReply && !aiHidden}
           onHideAiReply={handleHideAiReply}
+          onCountChange={setCommentsCount}
           onLoadComments={async () => {
             const res = await communityApi.postComments(entry.id)
             return res.comments

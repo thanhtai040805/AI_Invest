@@ -110,11 +110,15 @@ export function computeReplyDelayMs(now: Date = new Date()): number {
   return baseDelayMs + Math.max(1, addMinutes) * 60 * 1000;
 }
 
-function buildCompactFactsFromMetrics(metricsMap: Map<string, TickerDbMetrics>): FactItem[] {
+function buildCompactFactsFromMetrics(
+  metricsMap: Map<string, TickerDbMetrics>,
+  excludeClaimed: Set<string> = new Set(),
+): FactItem[] {
   const fb = createFactsBuilder();
+  const skip = (sym: string, metric: string) => excludeClaimed.has(`${sym.toUpperCase()}:${metric}`);
   for (const [sym, m] of metricsMap.entries()) {
     const period = m.ratioDate || 'gần nhất';
-    if (m.pe !== null) {
+    if (m.pe !== null && !skip(sym, 'PE')) {
       fb.add({
         label: `P/E ${sym}`,
         numericValue: Number(m.pe.toFixed(1)),
@@ -122,7 +126,7 @@ function buildCompactFactsFromMetrics(metricsMap: Map<string, TickerDbMetrics>):
         source: `financial_ratios ${period}`,
       });
     }
-    if (m.pb !== null) {
+    if (m.pb !== null && !skip(sym, 'PB')) {
       fb.add({
         label: `P/B ${sym}`,
         numericValue: Number(m.pb.toFixed(2)),
@@ -130,7 +134,7 @@ function buildCompactFactsFromMetrics(metricsMap: Map<string, TickerDbMetrics>):
         source: `financial_ratios ${period}`,
       });
     }
-    if (m.roe !== null) {
+    if (m.roe !== null && !skip(sym, 'ROE')) {
       fb.add({
         label: `ROE ${sym}`,
         numericValue: Number(m.roe.toFixed(1)),
@@ -138,7 +142,7 @@ function buildCompactFactsFromMetrics(metricsMap: Map<string, TickerDbMetrics>):
         source: `financial_ratios ${period}`,
       });
     }
-    if (m.grossMargin !== null) {
+    if (m.grossMargin !== null && !skip(sym, 'GROSS_MARGIN')) {
       fb.add({
         label: `Biên gộp ${sym}`,
         numericValue: Number(m.grossMargin.toFixed(1)),
@@ -146,7 +150,7 @@ function buildCompactFactsFromMetrics(metricsMap: Map<string, TickerDbMetrics>):
         source: `financial_ratios ${period}`,
       });
     }
-    if (m.revenueYoy !== null) {
+    if (m.revenueYoy !== null && !skip(sym, 'REVENUE_YOY')) {
       fb.add({
         label: `Doanh thu YoY ${sym}`,
         numericValue: Number(m.revenueYoy.toFixed(1)),
@@ -154,7 +158,7 @@ function buildCompactFactsFromMetrics(metricsMap: Map<string, TickerDbMetrics>):
         source: `financial_ratios ${period}`,
       });
     }
-    if (m.earningsYoy !== null) {
+    if (m.earningsYoy !== null && !skip(sym, 'EARNINGS_YOY')) {
       fb.add({
         label: `LNST YoY ${sym}`,
         numericValue: Number(m.earningsYoy.toFixed(1)),
@@ -162,7 +166,7 @@ function buildCompactFactsFromMetrics(metricsMap: Map<string, TickerDbMetrics>):
         source: `financial_ratios ${period}`,
       });
     }
-    if (m.debtEquity !== null) {
+    if (m.debtEquity !== null && !skip(sym, 'DEBT_EQUITY')) {
       fb.add({
         label: `D/E ${sym}`,
         numericValue: Number(m.debtEquity.toFixed(2)),
@@ -262,7 +266,8 @@ export async function generateVerifiedMemberReply(params: {
     )
     .join('\n');
 
-  const facts = buildCompactFactsFromMetrics(params.metricsMap);
+  const claimedKeys = new Set(verdicts.map((v) => `${v.ticker.toUpperCase()}:${v.metric}`));
+  const facts = buildCompactFactsFromMetrics(params.metricsMap, claimedKeys);
   const factsTable =
     facts.length > 0
       ? facts.map((f) => `${f.id} | ${f.label} | ${f.displayValue} | ${f.source}`).join('\n')

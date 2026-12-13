@@ -1,7 +1,7 @@
 "use client"
 
 import { useState } from "react"
-import { BookOpen, Pin, Quote, ThumbsUp } from "lucide-react"
+import { BookOpen, MessageSquare, Pin, Quote, ThumbsUp } from "lucide-react"
 import { BrandTile } from "@/components/BrandMark"
 import { PercentChange, fmt } from "@/components/ui"
 import {
@@ -53,6 +53,8 @@ export function AiBriefCard({
   const [voting, setVoting] = useState(false)
   const [localVote, setLocalVote] = useState<NewsReactionVoteType | null>(entry.myVote)
   const [localReactions, setLocalReactions] = useState<NewsReactionBreakdown | null>(entry.reactions)
+  const [commentsOpen, setCommentsOpen] = useState(false)
+  const [commentsCount, setCommentsCount] = useState(entry.commentsCount)
 
   const handleLike = async () => {
     if (!isAuthenticated) {
@@ -270,11 +272,27 @@ export function AiBriefCard({
               Phân tích sâu
             </button>
           )}
+
+          <button
+            type="button"
+            aria-expanded={commentsOpen}
+            onClick={() => setCommentsOpen((v) => !v)}
+            className={`inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+              commentsOpen ? "text-ink font-medium" : "hover:text-ink"
+            }`}
+          >
+            <MessageSquare className="w-3.5 h-3.5" aria-hidden />
+            {commentsCount > 0 && <span className="font-mono tnum">{commentsCount}</span>}
+            <span>Bàn luận</span>
+          </button>
         </div>
 
         <InlineCommentsDrawer
-          initialCount={entry.commentsCount}
+          initialCount={commentsCount}
+          externalOpen={commentsOpen}
+          hideTrigger
           isAuthenticated={isAuthenticated}
+          onCountChange={setCommentsCount}
           onLoadComments={async () => {
             const res = await communityApi.postComments(entry.id)
             return res.comments
