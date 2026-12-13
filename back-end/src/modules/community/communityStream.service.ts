@@ -1,6 +1,6 @@
 /**
  * Community Social Desk Read/Write Services:
- * - getCommunityStream(): mixed feed (AI_BRIEF, AI_DIGEST, USER_THESIS, high-signal STORY max 1 per 4 items)
+ * - getCommunityStream(): pure social feed (AI_BRIEF, AI_DIGEST, USER_THESIS — raw news lives in Highlights + Tin thị trường)
  * - getLiveNewsWire(): ultra-lightweight parallel news wire (0 article_content, grouped admin CBTT)
  * - createMemberPost(): smart post with 24h duplicate guard, 0-token moderation, point-in-time dataSnapshot, quote linking, and 30m F5 AI reply enqueue
  * - reviewCommunityPost(): admin approval/rejection of DRAFT & HELD posts
@@ -21,7 +21,6 @@ import {
 import { classifyIngest } from './ingestGate';
 import { classifyNewsEventCategory, type NewsEventCategory } from './newsSync.service';
 import { communityTokenBudget, getIctDayKey } from './ai/tokenBudget';
-import { stripScrapedNewsNoise } from './ai/untrusted';
 import {
   computePostDuplicateHash,
   moderateMemberPost,
@@ -458,102 +457,22 @@ export async function getCommunityStream(params: {
     ];
   }
 
-  const [posts, rawStories] = await Promise.all([
-    prisma.post.findMany({
-      where: postWhere as any,
-      orderBy: { createdAt: 'desc' },
-      take: 45,
-      include: {
-        author: { select: { id: true, email: true, displayName: true, role: true } },
-        comments: {
-          orderBy: { createdAt: 'asc' },
-          take: 6,
-          include: {
-            author: { select: { id: true, email: true, displayName: true, role: true } },
-          },
+  const posts = await prisma.post.findMany({
+    where: postWhere as any,
+    orderBy: { createdAt: 'desc' },
+    take: 45,
+    include: {
+      author: { select: { id: true, email: true, displayName: true, role: true } },
+      comments: {
+        orderBy: { createdAt: 'asc' },
+        take: 6,
+        include: {
+          author: { select: { id: true, email: true, displayName: true, role: true } },
         },
-        _count: { select: { comments: true, reactions: true } },
       },
-    }),
-    tab === 'needs_view' || tab === 'saved'
-      ? Promise.resolve([])
-      : prisma.communityStory.findMany({
-          where: {
-            status: { in: ['SELECTED', 'CANDIDATE'] },
-            postId: null,
-            score: { gte: 0.35 },
-            ...(symbolFilter ? { symbols: { hasSome: [symbolFilter] } } : {}),
-            ...(tab === 'following' && followingSymbols.length > 0
-              ? { symbols: { hasSome: followingSymbols } }
-              : {}),
-            ...(keyword
-              ? {
-                  OR: [
-                    { headline: { contains: keyword, mode: 'insensitive' } },
-                    { symbols: { hasSome: [keyword.toUpperCase()] } },
-                  ],
-                }
-              : {}),
-          },
-          orderBy: [{ score: 'desc' }, { createdAt: 'desc' }],
-          take: 12,
-        }),
-  ]);
-
-  // Fallback high-signal editorial news stories when DB has 0 community_stories yet
-  // (ensures /community stream is never an empty ghost town while triage is warming up)
-  let storiesToUse = rawStories;
-  let syntheticFallbackDocs: Array<{
-    id: number;
-    symbol: string;
-    title: string;
-    source: string | null;
-    published_date: Date | null;
-    created_at: Date | null;
-    event_type: string | null;
-    materiality: string | null;
-    ai_summary: string | null;
-    article_content: string | null;
-    article_images: string[];
-  }> = [];
-
-  if (tab !== 'needs_view' && tab !== 'saved' && storiesToUse.length === 0 && posts.length < 4) {
-    const candidateDocs = await prisma.knowledge_documents.findMany({
-      where: {
-        doc_type: { in: ['news', 'analyst_report'] },
-        ...(symbolFilter ? { symbol: symbolFilter } : {}),
-        ...(tab === 'following' && followingSymbols.length > 0
-          ? { symbol: { in: followingSymbols } }
-          : {}),
-        ...(keyword
-          ? {
-              OR: [
-                { title: { contains: keyword, mode: 'insensitive' } },
-                { symbol: { contains: keyword.toUpperCase(), mode: 'insensitive' } },
-              ],
-            }
-          : {}),
-      },
-      orderBy: [{ published_date: 'desc' }, { id: 'desc' }],
-      take: 60,
-      select: {
-        id: true,
-        symbol: true,
-        title: true,
-        source: true,
-        published_date: true,
-        created_at: true,
-        event_type: true,
-        materiality: true,
-        ai_summary: true,
-        article_content: true,
-        article_images: true,
-      },
-    });
-    syntheticFallbackDocs = candidateDocs
-      .filter((d) => classifyIngest(d.title).tier === 'CANDIDATE' && d.materiality !== 'LOW')
-      .slice(0, 6);
-  }
+      _count: { select: { comments: true, reactions: true } },
+    },
+  });
 
   // Batch-load enrichment: plan codes, quoted articles/posts, counter counts, valuations, votes, likes
   const allAuthorIds = new Set<string>();
@@ -561,7 +480,6 @@ export async function getCommunityStream(params: {
   const quotedPostIds = new Set<string>();
   const allSymbols = new Set<string>();
   const reactionDocIds = new Set<number>();
-  const timelineDocIds = new Set<number>();
 
   for (const p of posts) {
     allAuthorIds.add(p.authorId);
@@ -574,15 +492,6 @@ export async function getCommunityStream(params: {
     }
     if (typeof meta.quotedPostId === 'string') quotedPostIds.add(meta.quotedPostId);
   }
-  for (const s of storiesToUse) {
-    for (const sym of s.symbols) allSymbols.add(sym.toUpperCase());
-    if (s.primaryDocId != null) reactionDocIds.add(s.primaryDocId);
-    for (const id of s.docIds.slice(0, 4)) timelineDocIds.add(id);
-  }
-  for (const d of syntheticFallbackDocs) {
-    if (d.symbol && d.symbol !== 'GENERAL' && d.symbol !== 'MACRO') allSymbols.add(d.symbol.toUpperCase());
-    reactionDocIds.add(d.id);
-  }
 
   const postIds = posts.map((p) => p.id);
   const pollPostIds = posts
@@ -593,13 +502,11 @@ export async function getCommunityStream(params: {
     activeSubs,
     quotedDocs,
     quotedPosts,
-    timelineDocs,
     counterRows,
     postReactions,
     myBookmarks,
     pollVotesRows,
     newsVotes,
-    newsThreads,
     valMap,
   ] = await Promise.all([
     allAuthorIds.size > 0
@@ -640,21 +547,6 @@ export async function getCommunityStream(params: {
               taggedSymbols: true,
               createdAt: true,
               author: { select: { displayName: true } },
-            },
-          })
-          .catch(() => [])
-      : [],
-    timelineDocIds.size > 0
-      ? prisma.knowledge_documents
-          .findMany({
-            where: { id: { in: Array.from(timelineDocIds) } },
-            select: {
-              id: true,
-              title: true,
-              source: true,
-              article_images: true,
-              published_date: true,
-              created_at: true,
             },
           })
           .catch(() => [])
@@ -700,21 +592,12 @@ export async function getCommunityStream(params: {
           })
           .catch(() => [])
       : [],
-    reactionDocIds.size > 0
-      ? prisma.post
-          .findMany({
-            where: { knowledgeDocId: { in: Array.from(reactionDocIds) } },
-            select: { knowledgeDocId: true, commentsCount: true },
-          })
-          .catch(() => [])
-      : [],
     getStockValuationSnapshots(Array.from(allSymbols)),
   ]);
 
   const planByUser = new Map(activeSubs.map((s) => [s.userId, s.planCode]));
   const quotedDocMap = new Map(quotedDocs.map((d) => [d.id, d]));
   const quotedPostMap = new Map(quotedPosts.map((p) => [p.id, p]));
-  const timelineDocMap = new Map(timelineDocs.map((d) => [d.id, d]));
   const counterCountMap = new Map(counterRows.map((r) => [r.target_id, Number(r.cnt)]));
   const bookmarkedPostSet = new Set(myBookmarks.map((b) => b.postId));
 
@@ -732,11 +615,6 @@ export async function getCommunityStream(params: {
     arr.push({ userId: pv.userId, optionId: pv.optionId });
     pollVotesByPost.set(pv.postId, arr);
   }
-  const newsCommentCountMap = new Map(
-    newsThreads
-      .filter((t) => t.knowledgeDocId != null)
-      .map((t) => [t.knowledgeDocId!, t.commentsCount]),
-  );
 
   const votesByDoc = new Map<number, Array<{ userId: string; vote: string }>>();
   for (const v of newsVotes) {
@@ -915,88 +793,6 @@ export async function getCommunityStream(params: {
     };
   });
 
-  // Build story entries (from real community_stories OR high-signal candidate fallback)
-  const storyEntries: StreamStoryEntry[] = [
-    ...storiesToUse.map((s) => {
-      const tr = (s.triage as Record<string, unknown> | null) ?? {};
-      const primarySym = s.symbols[0]?.toUpperCase();
-      const docVotes = s.primaryDocId != null ? votesByDoc.get(s.primaryDocId) ?? [] : [];
-      const createdIso = (typeof tr.publishedAt === 'string' ? new Date(tr.publishedAt) : s.createdAt).toISOString();
-      const primaryDocRec = s.primaryDocId != null ? timelineDocMap.get(s.primaryDocId) : undefined;
-      return {
-        kind: 'STORY' as const,
-        id: `story:${s.id}`,
-        storyId: s.id,
-        storyType: s.storyType,
-        hotScore: Number((s.score * 1.5).toFixed(4)),
-        symbols: s.symbols,
-        industry: typeof tr.industry === 'string' ? tr.industry : null,
-        headline: s.headline,
-        why: typeof tr.why === 'string' ? tr.why : null,
-        coverImage: primaryDocRec ? extractEditorialCoverImage(primaryDocRec.article_images) : null,
-        primaryDocId: s.primaryDocId,
-        docIds: s.docIds,
-        timelineDocs: s.docIds
-          .slice(0, 4)
-          .map((id) => timelineDocMap.get(id))
-          .filter((d): d is NonNullable<typeof d> => Boolean(d))
-          .map((d) => ({
-            docId: d.id,
-            title: d.title,
-            source: d.source || 'cafef',
-            publishedAt: (d.published_date ?? d.created_at ?? s.createdAt).toISOString(),
-          })),
-        sourceCount: Number(tr.sourceCount ?? Math.max(1, s.docIds.length)),
-        primarySource: String(tr.primarySource ?? 'cafef'),
-        eventCategory: classifyNewsEventCategory(s.headline, String(tr.why || '')),
-        score: s.score,
-        valuation: primarySym ? valMap.get(primarySym) ?? null : null,
-        reactions: computeNewsReactionBreakdown(docVotes),
-        myVote:
-          params.userId && s.primaryDocId != null
-            ? docVotes.find((v) => v.userId === params.userId)?.vote ?? null
-            : null,
-        commentsCount: s.primaryDocId != null ? newsCommentCountMap.get(s.primaryDocId) ?? 0 : 0,
-        createdAt: createdIso,
-      };
-    }),
-    ...syntheticFallbackDocs.map((d, idx) => {
-      const sym = (d.symbol || 'GENERAL').toUpperCase();
-      const isMacro = sym === 'GENERAL' || sym === 'MACRO';
-      const docVotes = votesByDoc.get(d.id) ?? [];
-      const pub = d.published_date ?? d.created_at ?? new Date();
-      const rawClean = stripScrapedNewsNoise(d.ai_summary || d.article_content || '', d.title);
-      const cleanLead =
-        rawClean.length > 210
-          ? `${rawClean.slice(0, 210).replace(/\s+\S*$/, '').replace(/[,;:\-–]+$/, '').trim()}…`
-          : rawClean;
-      return {
-        kind: 'STORY' as const,
-        id: `story:doc:${d.id}`,
-        storyId: `doc:${d.id}`,
-        storyType: 'EVENT',
-        hotScore: Number((0.8 - idx * 0.05).toFixed(4)),
-        symbols: isMacro ? [] : [sym],
-        industry: null,
-        headline: d.title,
-        why: cleanLead || null,
-        coverImage: extractEditorialCoverImage(d.article_images),
-        primaryDocId: d.id,
-        docIds: [d.id],
-        timelineDocs: [],
-        sourceCount: 1,
-        primarySource: d.source || 'cafef',
-        eventCategory: classifyNewsEventCategory(d.title, cleanLead),
-        score: 0.6,
-        valuation: isMacro ? null : valMap.get(sym) ?? null,
-        reactions: computeNewsReactionBreakdown(docVotes),
-        myVote: params.userId ? docVotes.find((v) => v.userId === params.userId)?.vote ?? null : null,
-        commentsCount: newsCommentCountMap.get(d.id) ?? 0,
-        createdAt: pub.toISOString(),
-      };
-    }),
-  ];
-
   // Sort posts: saved keeps bookmark order; admin drafts/held bubble cleanly to top; pinned next; then hot or new
   if (tab === 'saved') {
     const orderMap = new Map(savedPostIds.map((id, i) => [id, i]));
@@ -1014,23 +810,9 @@ export async function getCommunityStream(params: {
     });
   }
 
-  // Interleave stories with strict max-1-STORY-per-4-items budget whenever posts exist;
-  // when 0 posts exist yet, surface up to 6 high-signal stories cleanly (zero admin CBTT!).
-  const merged: CommunityStreamEntry[] = [];
-  if (postEntries.length === 0) {
-    merged.push(...storyEntries.slice(0, 8));
-  } else {
-    let sIdx = 0;
-    for (let i = 0; i < postEntries.length; i++) {
-      merged.push(postEntries[i]);
-      if ((i + 1) % 3 === 0 && sIdx < storyEntries.length) {
-        merged.push(storyEntries[sIdx++]);
-      }
-    }
-    if (postEntries.length < 3 && sIdx < storyEntries.length) {
-      merged.push(...storyEntries.slice(sIdx, sIdx + 5));
-    }
-  }
+  // Main social feed stays 100% pure discussions & AI editorial stories
+  // (raw news already has dedicated homes in Highlights strip + Tin thị trường tab)
+  const merged: CommunityStreamEntry[] = [...postEntries];
 
   const pageSlice = merged.slice(offset, offset + limit);
   const response = {

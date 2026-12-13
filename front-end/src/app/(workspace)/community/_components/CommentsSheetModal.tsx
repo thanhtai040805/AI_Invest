@@ -8,10 +8,13 @@ import {
   communityApi,
   extractApiErrorMessage,
   type EvaluatedClaimVerdict,
+  type PostImageAttachment,
   type StreamPostEntry,
   type ThreadedCommentDto,
 } from "@/lib/api"
+import { DigestTableView } from "./DigestTableView"
 import { EmojiPickerPopover } from "./EmojiPickerPopover"
+import { PostMediaGrid } from "./PostMediaGrid"
 import { UserAvatar } from "./UserAvatar"
 import { formatSocialTimeVi, tokenizeRichText } from "./mediaClientUtils"
 
@@ -76,6 +79,7 @@ export function CommentsSheetModal({
   currentUserId,
   onClose,
   onSelectSymbol,
+  onOpenLightbox,
   onCountChanged,
   onHideAiReply,
   onNotify,
@@ -86,6 +90,7 @@ export function CommentsSheetModal({
   currentUserId?: string | null
   onClose: () => void
   onSelectSymbol: (sym: string) => void
+  onOpenLightbox?: (images: PostImageAttachment[], index: number) => void
   onCountChanged: (postId: string, nextCount: number) => void
   onHideAiReply: (postId: string) => Promise<void>
   onNotify: (msg: string) => void
@@ -318,9 +323,41 @@ export function CommentsSheetModal({
                 />
               </div>
             )}
-            <p className="whitespace-pre-wrap text-[14.5px] leading-[1.65] text-ink-2">
-              {post.content}
-            </p>
+            {post.images && post.images.length > 0 && (
+              <PostMediaGrid
+                images={post.images}
+                onOpenLightbox={(idx) => onOpenLightbox?.(post.images!, idx)}
+              />
+            )}
+            {post.kind === "AI_DIGEST" ? (
+              <DigestTableView
+                content={post.content}
+                onSelectSymbol={(sym) => {
+                  onSelectSymbol(sym)
+                  onClose()
+                }}
+              />
+            ) : (
+              <p className="whitespace-pre-wrap text-[14.5px] leading-[1.65] text-ink-2 text-pretty break-words">
+                {tokenizeRichText(post.content).map((s, idx) =>
+                  s.kind === "ticker" && s.symbol ? (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => {
+                        onSelectSymbol(s.symbol!)
+                        onClose()
+                      }}
+                      className="font-mono font-semibold text-mineral hover:underline cursor-pointer"
+                    >
+                      {s.value}
+                    </button>
+                  ) : (
+                    <span key={idx}>{s.value}</span>
+                  ),
+                )}
+              </p>
+            )}
           </div>
 
           {/* Sort Bar */}

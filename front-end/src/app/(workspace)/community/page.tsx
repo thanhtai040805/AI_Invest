@@ -1,7 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useState } from "react"
-import { BarChart3, Bookmark, ImagePlus, Newspaper, RefreshCw, Search, X } from "lucide-react"
+import { BarChart3, Bookmark, ImagePlus, Newspaper, Search, X } from "lucide-react"
 import { Link } from "@/lib/router"
 import { useAuth } from "@/lib/auth"
 import {
@@ -32,7 +32,6 @@ import { ImageLightbox } from "./_components/ImageLightbox"
 import { MarketHighlightsStrip } from "./_components/MarketHighlightsStrip"
 import { NewsTabList } from "./_components/NewsTabList"
 import { SocialPostCard } from "./_components/SocialPostCard"
-import { SocialStoryCard } from "./_components/SocialStoryCard"
 import { UserAvatar } from "./_components/UserAvatar"
 
 type CommunityViewTab = "hot" | "new" | "following" | "news" | "saved"
@@ -320,28 +319,24 @@ export default function CommunityPage() {
     const seen = new Set<string>()
     const merged: CommunityStreamEntry[] = []
     for (const item of [...base, ...extra]) {
-      if (seen.has(item.id) || removedPostIds.has(item.id)) continue
+      if (item.kind === "STORY" || seen.has(item.id) || removedPostIds.has(item.id)) continue
       seen.add(item.id)
-      if (item.kind !== "STORY") {
-        const edited = editedPostOverrides[item.id]
-        const countOverride = commentCountOverrides[item.id]
-        const status = approvedPostIds.has(item.id) ? "PUBLISHED" : item.status
-        merged.push({
-          ...item,
-          status,
-          ...(edited
-            ? {
-                content: edited.content,
-                stanceTag: edited.stanceTag,
-                images: edited.images,
-                editedAt: edited.editedAt,
-              }
-            : {}),
-          ...(countOverride !== undefined ? { commentsCount: countOverride } : {}),
-        })
-      } else {
-        merged.push(item)
-      }
+      const edited = editedPostOverrides[item.id]
+      const countOverride = commentCountOverrides[item.id]
+      const status = approvedPostIds.has(item.id) ? "PUBLISHED" : item.status
+      merged.push({
+        ...item,
+        status,
+        ...(edited
+          ? {
+              content: edited.content,
+              stanceTag: edited.stanceTag,
+              images: edited.images,
+              editedAt: edited.editedAt,
+            }
+          : {}),
+        ...(countOverride !== undefined ? { commentsCount: countOverride } : {}),
+      })
     }
     return merged
   }, [
@@ -384,84 +379,9 @@ export default function CommunityPage() {
   }
 
   return (
-    <div className="relative px-4 pt-5 pb-16">
-      {/* Spacious Centered Single-Column IG / Threads / FB Reading Lane (NO right sidebar) */}
-      <div className="mx-auto w-full max-w-[760px] space-y-6">
-        {/* Compact Social Header */}
-        <header className="flex items-center justify-between gap-3 pt-1">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <h1 className="text-[22px] font-semibold tracking-tight text-ink">Cộng đồng</h1>
-            {symbolFilter && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-mineral/40 bg-mineral/10 px-2.5 py-0.5 font-mono text-[12px] font-semibold text-mineral">
-                <span>${symbolFilter}</span>
-                <button
-                  type="button"
-                  onClick={() => setSymbolFilter("")}
-                  aria-label="Bỏ lọc mã cổ phiếu"
-                  className="hover:text-ink cursor-pointer"
-                >
-                  <X className="h-3 w-3" aria-hidden />
-                </button>
-              </span>
-            )}
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            {searchOpen ? (
-              <div className="relative flex items-center">
-                <Search className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-muted" />
-                <input
-                  type="search"
-                  autoFocus
-                  value={searchInput}
-                  onChange={(e) => setSearchInput(e.target.value)}
-                  placeholder="Tìm mã $TCB, nội dung…"
-                  aria-label="Tìm kiếm trong Cộng đồng"
-                  className="h-9 w-[200px] sm:w-[240px] rounded-full border border-line bg-surface pl-8 pr-8 text-[13px] text-ink placeholder:text-muted focus:border-mineral focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchInput("")
-                    setSearchQuery("")
-                    setSearchOpen(false)
-                  }}
-                  aria-label="Đóng tìm kiếm"
-                  className="absolute right-2.5 text-muted hover:text-ink cursor-pointer"
-                >
-                  <X className="h-3.5 w-3.5" aria-hidden />
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setSearchOpen(true)}
-                aria-label="Tìm kiếm"
-                title="Tìm kiếm"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-line bg-surface text-secondary hover:border-line-strong hover:text-ink cursor-pointer"
-              >
-                <Search className="h-4 w-4" aria-hidden />
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => {
-                streamResource.reload()
-                wireResource.reload()
-              }}
-              aria-label="Làm mới bảng tin"
-              title="Làm mới bảng tin"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-line bg-surface text-secondary hover:border-line-strong hover:text-ink cursor-pointer"
-            >
-              <RefreshCw
-                className={`h-4 w-4 ${streamResource.loading ? "animate-spin" : ""}`}
-                aria-hidden
-              />
-            </button>
-          </div>
-        </header>
-
+    <div className="relative px-4 pt-4 pb-16">
+      {/* Spacious Centered Single-Column IG / Threads / FB Reading Lane (NO slop SaaS header, NO right sidebar) */}
+      <div className="mx-auto w-full max-w-[760px] space-y-5">
         {/* Compact Status Toast */}
         {statusMessage && (
           <div
@@ -538,39 +458,98 @@ export default function CommunityPage() {
           </div>
         </section>
 
-        {/* Clean Underlined 5-Tab Navigation Bar */}
-        <nav
-          aria-label="Lọc luồng Cộng đồng"
-          className="flex items-center gap-1 overflow-x-auto border-b border-line [scrollbar-width:none]"
-        >
-          {VIEW_TABS.map((t) => {
-            const active = activeTab === t.id
-            return (
+        {/* Clean Underlined 5-Tab Bar with Integrated Compact Search */}
+        <div className="flex items-center justify-between gap-2 border-b border-line">
+          <nav
+            aria-label="Lọc luồng Cộng đồng"
+            className="flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          >
+            {VIEW_TABS.map((t) => {
+              const active = activeTab === t.id
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setActiveTab(t.id)}
+                  aria-current={active ? "page" : undefined}
+                  className={`relative shrink-0 px-3.5 py-2.5 text-[13.5px] transition-colors cursor-pointer ${
+                    active
+                      ? "font-semibold text-ink"
+                      : "font-medium text-secondary hover:text-ink"
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    {t.id === "saved" && <Bookmark className="h-3.5 w-3.5" aria-hidden />}
+                    <span>{t.label}</span>
+                  </span>
+                  {active && (
+                    <span
+                      aria-hidden
+                      className="absolute inset-x-3 bottom-0 h-[2px] rounded-full bg-mineral"
+                    />
+                  )}
+                </button>
+              )
+            })}
+          </nav>
+
+          <div className="flex items-center shrink-0 pb-1">
+            {searchOpen ? (
+              <div className="relative flex items-center">
+                <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-muted" />
+                <input
+                  type="search"
+                  autoFocus
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.target.value)}
+                  placeholder="Tìm $MÃ, bài viết…"
+                  aria-label="Tìm kiếm trong Cộng đồng"
+                  className="h-8 w-[170px] sm:w-[210px] rounded-full border border-line bg-surface pl-8 pr-7 text-[12.5px] text-ink placeholder:text-muted focus:border-mineral focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchInput("")
+                    setSearchQuery("")
+                    setSearchOpen(false)
+                  }}
+                  aria-label="Đóng tìm kiếm"
+                  className="absolute right-2 text-muted hover:text-ink cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden />
+                </button>
+              </div>
+            ) : (
               <button
-                key={t.id}
                 type="button"
-                onClick={() => setActiveTab(t.id)}
-                aria-current={active ? "page" : undefined}
-                className={`relative shrink-0 px-3.5 py-2.5 text-[13.5px] transition-colors cursor-pointer ${
-                  active
-                    ? "font-semibold text-ink"
-                    : "font-medium text-secondary hover:text-ink"
-                }`}
+                onClick={() => setSearchOpen(true)}
+                aria-label="Tìm kiếm"
+                title="Tìm kiếm mã cổ phiếu hoặc nội dung"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full text-secondary hover:bg-soft hover:text-ink cursor-pointer"
               >
-                <span className="inline-flex items-center gap-1.5">
-                  {t.id === "saved" && <Bookmark className="h-3.5 w-3.5" aria-hidden />}
-                  <span>{t.label}</span>
-                </span>
-                {active && (
-                  <span
-                    aria-hidden
-                    className="absolute inset-x-3 bottom-0 h-[2px] rounded-full bg-mineral"
-                  />
-                )}
+                <Search className="h-4 w-4" aria-hidden />
               </button>
-            )
-          })}
-        </nav>
+            )}
+          </div>
+        </div>
+
+        {/* Active Ticker Filter Pill (only shown when filtering by a symbol) */}
+        {symbolFilter && (
+          <div className="flex items-center justify-between rounded-xl border border-mineral/30 bg-mineral/5 px-3.5 py-2 text-[12.5px]">
+            <span className="text-ink-2">
+              Đang lọc nội dung liên quan tới{" "}
+              <strong className="font-mono font-semibold text-mineral">${symbolFilter}</strong>
+            </span>
+            <button
+              type="button"
+              onClick={() => setSymbolFilter("")}
+              className="inline-flex items-center gap-1 font-medium text-mineral hover:underline cursor-pointer"
+            >
+              <span>Bỏ lọc</span>
+              <X className="h-3.5 w-3.5" aria-hidden />
+            </button>
+          </div>
+        )}
 
         {/* Main Active View */}
         {activeTab === "news" ? (
@@ -666,14 +645,7 @@ export default function CommunityPage() {
                         : undefined
                     }
                   >
-                    {entry.kind === "STORY" ? (
-                      <SocialStoryCard
-                        entry={entry}
-                        onSelectSymbol={handleSelectSymbol}
-                        onOpenReader={(docId, tab) => setReaderState({ docId, tab })}
-                        onQuoteArticle={handleQuoteArticle}
-                      />
-                    ) : (
+                    {entry.kind !== "STORY" && (
                       <SocialPostCard
                         entry={entry}
                         isAuthenticated={isAuthenticated}
@@ -768,6 +740,7 @@ export default function CommunityPage() {
           currentUserId={user?.id}
           onClose={() => setCommentsPost(null)}
           onSelectSymbol={handleSelectSymbol}
+          onOpenLightbox={(images, index) => setLightboxState({ images, index })}
           onCountChanged={(postId, nextCount) => {
             setCommentCountOverrides((prev) => ({ ...prev, [postId]: nextCount }))
           }}

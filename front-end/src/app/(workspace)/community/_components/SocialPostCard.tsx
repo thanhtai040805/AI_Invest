@@ -28,6 +28,7 @@ import {
   type StreamQuotedPost,
 } from "@/lib/api"
 import type { ReaderTabKey } from "./ArticleReaderDialog"
+import { DigestTableView } from "./DigestTableView"
 import { DraftReviewBar } from "./DraftReviewBar"
 import { PostMediaGrid } from "./PostMediaGrid"
 import { PostPollCard } from "./PostPollCard"
@@ -36,7 +37,7 @@ import { ReactionPicker } from "./ReactionPicker"
 import { UserAvatar } from "./UserAvatar"
 import { formatDecimalVi, formatSourceLabel } from "./editorialUtils"
 import { formatSocialTimeVi, tokenizeRichText } from "./mediaClientUtils"
-import { formatPointInTimeDelta, parseDigestContent } from "./streamUtils"
+import { formatPointInTimeDelta } from "./streamUtils"
 
 const STANCE_META: Record<PostStanceTag, { label: string; dotClass: string; textClass: string }> = {
   ACCUMULATE: { label: "Tích sản", dotClass: "bg-gain", textClass: "text-gain" },
@@ -168,7 +169,6 @@ export function SocialPostCard({
   }, [menuOpen])
 
   const isDigest = entry.kind === "AI_DIGEST"
-  const parsedDigest = isDigest ? parseDigestContent(entry.content) : null
   const isLongProse = !isDigest && (entry.content.length > 380 || entry.content.split("\n").length > 6)
 
   const primarySymbol = entry.taggedSymbols[0] ?? null
@@ -478,73 +478,8 @@ export function SocialPostCard({
             </button>
           )}
 
-        {isDigest && parsedDigest ? (
-          <div className="space-y-3">
-            {parsedDigest.intro && (
-              <RichProse text={parsedDigest.intro} collapsed={false} onSelectSymbol={onSelectSymbol} />
-            )}
-            {parsedDigest.table && (
-              <div className="overflow-x-auto rounded-xl border border-line bg-soft/20 px-3 py-1.5">
-                <table className="w-full border-collapse text-left text-[12.5px]">
-                  <thead>
-                    <tr className="border-b border-line text-muted">
-                      {parsedDigest.table.headers.map((h, i) => (
-                        <th
-                          key={i}
-                          className={`py-2 font-medium whitespace-nowrap ${
-                            i === 0
-                              ? "pr-3"
-                              : i === parsedDigest.table!.headers.length - 1
-                                ? "pl-3 text-right"
-                                : "px-2.5"
-                          }`}
-                        >
-                          {h}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-line/60">
-                    {parsedDigest.table.rows.map((cells, rIdx) => (
-                      <tr key={rIdx} className="hover:bg-soft/40">
-                        {cells.map((cell, cIdx) => {
-                          const tickerMatch = cIdx === 0 ? cell.match(/^\$?([A-Z0-9]{2,6})$/) : null
-                          const isLast = cIdx === cells.length - 1
-                          return (
-                            <td
-                              key={cIdx}
-                              className={`py-2 align-top ${
-                                cIdx === 0
-                                  ? "pr-3 font-mono font-semibold text-mineral whitespace-nowrap"
-                                  : isLast
-                                    ? "pl-3 text-right font-mono tnum text-ink-2 whitespace-nowrap"
-                                    : "px-2.5 text-ink-2"
-                              }`}
-                            >
-                              {tickerMatch ? (
-                                <button
-                                  type="button"
-                                  onClick={() => onSelectSymbol(tickerMatch[1])}
-                                  className="hover:underline cursor-pointer"
-                                >
-                                  ${tickerMatch[1]}
-                                </button>
-                              ) : (
-                                cell
-                              )}
-                            </td>
-                          )
-                        })}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-            {parsedDigest.outro && (
-              <RichProse text={parsedDigest.outro} collapsed={false} onSelectSymbol={onSelectSymbol} />
-            )}
-          </div>
+        {isDigest ? (
+          <DigestTableView content={entry.content} onSelectSymbol={onSelectSymbol} />
         ) : (
           entry.content && (
             <div>
