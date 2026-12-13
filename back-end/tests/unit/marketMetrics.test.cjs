@@ -118,11 +118,15 @@ test('mapSuperStockRow keeps null RSI/MFI/MA20 as null, marks indicators_missing
     mfi_14: 55.0,
     rsi_14: 52.3,
     ma20: 19.8,
+    pos_60d_calc: 78.44,
+    ret_5d_calc: 3.126,
   });
   assert.equal(complete.indicators_missing, false);
   assert.equal(complete.rsi, 52.3);
   assert.equal(complete.mfi, 55);
   assert.equal(complete.mo_mua, true);
+  assert.equal(complete.pos_60d, 78.4);
+  assert.equal(complete.ret_5d, 3.13);
 });
 
 test('computeIntradayProjection never projects on weekends, VN holidays, or outside 09:00-14:45 ICT', () => {
@@ -277,6 +281,9 @@ test('mapSuperStockRow enforces P3 VSA v2 OOS gate and P4 42-session buyforce ma
     vsa_v2_mo_mua: true,
     vsa_v2_score: 70,
     vsa_v2_signal_tier: 'descriptive',
+    vsa_v2_vol_ratio_ma20: 1.75,
+    ru_nen_wick_pct: 64,
+    ru_nen_rn: 2,
     order_flow_sessions: 41,
     order_flow_buy_vol: 180_000_000,
     order_flow_sell_vol: 100_000_000,
@@ -284,6 +291,8 @@ test('mapSuperStockRow enforces P3 VSA v2 OOS gate and P4 42-session buyforce ma
   assert.equal(immature.vsa_version, 'v2');
   assert.equal(immature.signal_tier, 'descriptive');
   assert.equal(immature.mo_mua, false);
+  assert.equal(immature.ru_nen_meta, 'Rút 64% · T-1');
+  assert.equal(immature.dong_tien_meta, '1.8x MA20 · MFI 62');
   assert.equal(immature.bottom_score, null);
   assert.equal(immature.buyforce_method, 'ohlc_bvc_mfi_estimate');
   assert.equal(immature.order_flow_sessions, 41);

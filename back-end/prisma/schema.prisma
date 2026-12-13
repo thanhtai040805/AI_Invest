@@ -78,6 +78,7 @@ model Stock {
   orders               Order[]
   positions            Position[]
 
+  @@index([exchange, symbol], map: "idx_stocks_exchange_symbol")
   @@map("stocks")
 }
 
@@ -486,6 +487,7 @@ model financial_ratios {
   published_date      DateTime? @db.Date
 
   @@id([symbol, ratio_date, frequency])
+  @@index([symbol, frequency, ratio_date(sort: Desc)], map: "idx_financial_ratios_sym_freq_date_desc")
 }
 
 model financial_statements {
@@ -828,6 +830,7 @@ model technical_indicators {
   updated_at DateTime? @default(now()) @db.Timestamptz(6)
 
   @@id([symbol, calc_date])
+  @@index([symbol, calc_date(sort: Desc)], map: "idx_technical_indicators_sym_date_desc")
 }
 
 model audit_reports {

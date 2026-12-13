@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
+import { ArrowDown, ArrowUp, ArrowUpDown, Info } from "lucide-react"
 import { Button, CustomSelect, Panel, Pill, Tabs, type SelectOption } from "@/components/ui"
 import { Link } from "@/lib/router"
 import {
@@ -13,6 +14,14 @@ import {
 } from "@/lib/sector-weights"
 import { computeTradingSession, isFreshSessionTick } from "@/lib/trading-session"
 import { useRealtimeMarket } from "@/lib/use-realtime"
+import {
+  computeVsaSignalCounts,
+  filterAndSortVsaItems,
+  isVolumeSurgeItem,
+  type VsaSortDir,
+  type VsaSortKey,
+  type VsaViewTab,
+} from "@/lib/vsa-filter"
 import type { ApiMarketStock } from "@/types"
 
 export interface SuperStockItem {
@@ -123,10 +132,10 @@ function VsaHeaderTip({
     const el = triggerRef.current
     if (!el || typeof window === "undefined") return
     const rect = el.getBoundingClientRect()
-    const tipW = 260
+    const tipW = 268
     const rawLeft = rect.left + rect.width / 2 - tipW / 2
     const clampedLeft = Math.max(12, Math.min(window.innerWidth - tipW - 12, rawLeft))
-    setCoords({ left: clampedLeft, top: rect.bottom + 6 })
+    setCoords({ left: clampedLeft, top: rect.bottom + 8 })
   }
 
   return (
@@ -136,22 +145,28 @@ function VsaHeaderTip({
       onMouseLeave={() => setCoords(null)}
       onFocus={openTip}
       onBlur={() => setCoords(null)}
-      className="group/htip relative inline-flex items-center gap-1 cursor-help whitespace-nowrap"
+      className={`group/htip relative inline-flex items-center ${label ? "gap-1" : ""} cursor-help whitespace-nowrap`}
     >
-      <span>{label}</span>
-      <span
-        aria-hidden
-        className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border border-line-strong font-mono text-[9px] font-semibold text-muted transition-colors group-hover/htip:border-ink group-hover/htip:bg-ink group-hover/htip:text-paper"
+      {label && <span>{label}</span>}
+      <button
+        type="button"
+        aria-label={`Giải thích: ${title}`}
+        onClick={(e) => {
+          e.stopPropagation()
+          if (coords) setCoords(null)
+          else openTip()
+        }}
+        className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border border-line-strong font-mono text-[9px] font-semibold text-muted transition-colors group-hover/htip:border-ink group-hover/htip:bg-ink group-hover/htip:text-paper focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ink"
       >
         ?
-      </span>
+      </button>
       {coords &&
         typeof document !== "undefined" &&
         createPortal(
           <div
             role="tooltip"
             style={{ left: coords.left, top: coords.top }}
-            className="popover-enter pointer-events-none fixed z-[80] w-[260px] rounded-[8px] border border-line-strong bg-surface p-3 text-left normal-case tracking-normal shadow-[0_12px_30px_rgba(24,32,29,0.14)]"
+            className="tooltip-surface pointer-events-none fixed z-[90] w-[268px] rounded-[8px] p-3 text-left normal-case tracking-normal"
           >
             <div className="text-[11.5px] font-semibold text-ink">{title}</div>
             <div className="mt-1 inline-block rounded-[4px] bg-soft px-1.5 py-0.5 font-mono text-[10px] font-medium text-mineral">
@@ -192,7 +207,7 @@ function SectorDotLabel({ sector }: { sector: string }) {
   const color = getSectorColor(sector)
   return (
     <span
-      className="inline-flex items-center gap-1.5 text-[11px] text-secondary truncate max-w-[165px]"
+      className="inline-flex items-center gap-1.5 text-[11px] text-secondary truncate max-w-[140px]"
       title={full}
     >
       <span
@@ -223,8 +238,8 @@ function BuyforceCell({ value, method }: { value: number; method?: string }) {
         : "bg-muted/55"
 
   return (
-    <div className="flex items-center gap-2.5 min-w-[104px]">
-      <span className="w-9 text-right font-mono text-[12px] font-semibold text-ink tnum">
+    <div className="flex items-center gap-2 min-w-[90px]">
+      <span className="w-8 text-right font-mono text-[12px] font-semibold text-ink tnum">
         {value}%
       </span>
       <div className="relative flex-1 h-[5px] rounded-[1.5px] bg-soft overflow-hidden">
@@ -273,7 +288,7 @@ function RangeTrack60d({ value }: { value: number | null | undefined }) {
   return (
     <div
       title={`Vị trí giá đạt ${pct.toFixed(1)}% trong biên độ Đáy–Đỉnh 60 phiên`}
-      className="inline-flex items-center gap-2.5 min-w-[104px]"
+      className="inline-flex items-center gap-2 min-w-[90px]"
     >
       <div className="relative flex-1 h-[3px] rounded-full bg-line/70">
         <span
@@ -285,7 +300,7 @@ function RangeTrack60d({ value }: { value: number | null | undefined }) {
           style={{ left: `${pct}%` }}
         />
       </div>
-      <span className={`w-10 text-right font-mono text-[11.5px] tnum ${textTone}`}>
+      <span className={`w-8 text-right font-mono text-[11.5px] tnum ${textTone}`}>
         {pct.toFixed(0)}%
       </span>
     </div>
@@ -297,155 +312,93 @@ function cleanVsaMeta(raw: string | null | undefined, fallback: string): string 
   return s.replace(/\s*\(VSA v2\)\s*$/i, "").trim() || s
 }
 
-function VsaStructureCell({
+function splitVsaMeta(raw: string | null | undefined, fallback: string): [string, string | null] {
+  const cleaned = cleanVsaMeta(raw, fallback)
+  const parts = cleaned.split(/\s*·\s*/).filter(Boolean)
+  if (parts.length >= 2) {
+    return [parts[0].replace(/x\b/g, "×"), parts.slice(1).join(" · ")]
+  }
+  return [cleaned.replace(/x\b/g, "×"), null]
+}
+
+function VsaStatusCell({
   row,
-  placeBelow = false,
+  moMuaLocked = false,
 }: {
   row: SuperStockItem
-  placeBelow?: boolean
+  moMuaLocked?: boolean
 }) {
-  const cellRef = useRef<HTMLDivElement>(null)
-  const [tipPos, setTipPos] = useState<{ left: number; top: number; below: boolean } | null>(null)
+  const pillarCount = Number(row.ru_nen) + Number(row.test_cung) + Number(row.dong_tien)
+  const showMoMua = !moMuaLocked && Boolean(row.mo_mua)
+  const isSurge = isVolumeSurgeItem(row)
 
-  const activeSignals: Array<{
-    code: "R" | "T" | "D"
-    label: string
-    detail: string
-    tone: "teal" | "mineral" | "gain"
-    desc: string
-  }> = []
-
-  if (row.dong_tien) {
-    activeSignals.push({
-      code: "D",
-      label: "Dòng tiền",
-      detail: cleanVsaMeta(row.dong_tien_meta, "Pocket Pivot"),
-      tone: "gain",
-      desc: "Phiên tăng đóng cửa ≥60% biên độ kèm khối lượng ≥1.45×MA10 trong nền 10 phiên.",
-    })
-  }
-  if (row.ru_nen) {
-    activeSignals.push({
-      code: "R",
-      label: "Rũ nến",
-      detail: cleanVsaMeta(row.ru_nen_meta, "Rũ chân"),
-      tone: "teal",
-      desc: "Bóng nến dưới rút chân ≥50% biên độ quét hỗ trợ 5–10 phiên rồi kéo đóng cửa ≥60%.",
-    })
-  }
-  if (row.test_cung) {
-    activeSignals.push({
-      code: "T",
-      label: "Test cung",
-      detail: cleanVsaMeta(row.test_cung_meta, "Cạn cung"),
-      tone: "mineral",
-      desc: "Phiên biên độ hẹp ≤1.85%, rút chân đỡ giá kèm khối lượng cạn kiệt ≤68% MA10.",
-    })
+  if (showMoMua) {
+    return (
+      <div className="inline-flex items-center gap-2 whitespace-nowrap">
+        <span className="inline-flex items-center gap-1.5 rounded-[5px] border border-teal/30 bg-teal/12 px-2 py-0.5 text-[11px] font-semibold text-teal leading-tight">
+          <span className="h-1.5 w-1.5 rounded-full bg-teal" aria-hidden="true" />
+          Mở mua
+        </span>
+        {pillarCount > 0 && (
+          <span className="font-mono text-[11px] font-semibold text-secondary tnum">
+            {pillarCount}/3
+          </span>
+        )}
+      </div>
+    )
   }
 
-  const showTip = () => {
-    if (activeSignals.length === 0 || typeof window === "undefined" || !cellRef.current) return
-    const rect = cellRef.current.getBoundingClientRect()
-    const tipW = 265
-    const left = Math.max(12, Math.min(window.innerWidth - tipW - 12, rect.left))
-    const below = placeBelow || rect.top < 170
-    setTipPos({ left, top: below ? rect.bottom + 6 : rect.top - 6, below })
+  if (pillarCount === 3) {
+    return (
+      <span className="inline-flex items-center rounded-[5px] border border-gain/30 bg-gain/12 px-2 py-0.5 font-mono text-[11px] font-semibold text-gain leading-tight whitespace-nowrap">
+        Hội tụ 3/3
+      </span>
+    )
   }
 
-  const primary = activeSignals[0]
+  if (pillarCount > 0) {
+    return (
+      <span className="font-mono text-[11.5px] font-medium text-secondary tnum whitespace-nowrap">
+        {pillarCount}/3 trụ
+      </span>
+    )
+  }
+
+  if (isSurge) {
+    return (
+      <span className="inline-flex items-center rounded-[5px] border border-gold/30 bg-gold/12 px-2 py-0.5 text-[11px] font-semibold text-gold leading-tight whitespace-nowrap">
+        Đột biến KL
+      </span>
+    )
+  }
+
+  return <span className="font-mono text-[11.5px] text-disabled">—</span>
+}
+
+function VsaPillarMetricCell({
+  active,
+  meta,
+  fallback,
+  tone,
+}: {
+  active: boolean
+  meta?: string | null
+  fallback: string
+  tone: "teal" | "mineral" | "gain"
+}) {
+  if (!active) {
+    return <span className="font-mono text-[11.5px] text-disabled/70">—</span>
+  }
+  const [primary, secondary] = splitVsaMeta(meta, fallback)
+  const toneClass =
+    tone === "gain" ? "text-gain" : tone === "mineral" ? "text-mineral" : "text-teal"
 
   return (
-    <div
-      ref={cellRef}
-      onMouseEnter={showTip}
-      onMouseLeave={() => setTipPos(null)}
-      className="group/vsa relative inline-flex items-center gap-2.5 min-w-0"
-    >
-      <span
-        className="inline-flex items-center gap-[3px] shrink-0 font-mono text-[9px] font-semibold select-none"
-        aria-label={`Hội tụ ${activeSignals.length}/3 tín hiệu VSA`}
-      >
-        <span
-          title="Rũ nến (10P)"
-          className={`inline-grid h-[16px] w-[16px] place-items-center rounded-[3px] ${
-            row.ru_nen ? "bg-teal text-white" : "bg-soft text-disabled"
-          }`}
-        >
-          R
-        </span>
-        <span
-          title="Test cung (10P)"
-          className={`inline-grid h-[16px] w-[16px] place-items-center rounded-[3px] ${
-            row.test_cung ? "bg-mineral text-white" : "bg-soft text-disabled"
-          }`}
-        >
-          T
-        </span>
-        <span
-          title="Dòng tiền (10P)"
-          className={`inline-grid h-[16px] w-[16px] place-items-center rounded-[3px] ${
-            row.dong_tien ? "bg-gain text-white" : "bg-soft text-disabled"
-          }`}
-        >
-          D
-        </span>
-      </span>
-
-      {primary ? (
-        <div className="flex items-center gap-1.5 min-w-0 cursor-help">
-          <span
-            className={`font-mono text-[11.5px] font-semibold truncate group-hover/vsa:underline decoration-dotted underline-offset-4 ${
-              primary.tone === "gain"
-                ? "text-gain"
-                : primary.tone === "mineral"
-                  ? "text-mineral"
-                  : "text-teal"
-            }`}
-          >
-            {primary.detail}
-          </span>
-          {activeSignals.length > 1 && (
-            <span className="font-mono text-[10px] font-semibold text-muted shrink-0">
-              +{activeSignals.length - 1}
-            </span>
-          )}
-        </div>
-      ) : (
-        <span className="text-[11.5px] text-disabled truncate">—</span>
+    <div className="inline-flex flex-col leading-tight whitespace-nowrap tnum">
+      <span className={`font-mono text-[12px] font-semibold ${toneClass}`}>{primary}</span>
+      {secondary && (
+        <span className="mt-0.5 font-mono text-[10px] text-muted">{secondary}</span>
       )}
-
-      {activeSignals.length > 0 &&
-        tipPos &&
-        typeof document !== "undefined" &&
-        createPortal(
-          <div
-            role="tooltip"
-            style={{
-              left: tipPos.left,
-              top: tipPos.top,
-              transform: tipPos.below ? "none" : "translateY(-100%)",
-            }}
-            className="popover-enter pointer-events-none fixed z-[80] w-[265px] rounded-[8px] border border-line-strong bg-surface p-3 text-left normal-case tracking-normal shadow-[0_12px_30px_rgba(24,32,29,0.14)] space-y-2"
-          >
-            {activeSignals.map((sig) => (
-              <div key={sig.code}>
-                <div
-                  className={`text-[11px] font-semibold ${
-                    sig.tone === "gain"
-                      ? "text-gain"
-                      : sig.tone === "mineral"
-                        ? "text-mineral"
-                        : "text-teal"
-                  }`}
-                >
-                  {sig.label} · <span className="font-mono">{sig.detail}</span>
-                </div>
-                <p className="mt-0.5 text-[10.5px] leading-relaxed text-secondary">{sig.desc}</p>
-              </div>
-            ))}
-          </div>,
-          document.body,
-        )}
     </div>
   )
 }
@@ -517,13 +470,30 @@ function ExpectedVolCell({
   vol,
   trendUp,
   average,
+  isSurge = false,
+  surgeExcl,
 }: {
   vol: number
   trendUp: boolean
   average: number
+  isSurge?: boolean
+  surgeExcl?: number
 }) {
+  const surgeTitle =
+    surgeExcl != null && Number.isFinite(surgeExcl)
+      ? `Đột biến khối lượng (+${Math.round(surgeExcl)}% so với MA10 loại trừ hôm nay)`
+      : "Đột biến khối lượng dự kiến kèm giá tăng & tiền áp đảo"
+
   return (
-    <div className="inline-flex items-center justify-end gap-2 font-mono text-[12px] whitespace-nowrap tnum">
+    <div className="inline-flex items-center justify-end gap-1.5 font-mono text-[12px] whitespace-nowrap tnum">
+      {isSurge && (
+        <span
+          title={surgeTitle}
+          className="rounded-[4px] border border-gold/30 bg-gold/14 px-1 py-0.5 font-mono text-[9.5px] font-semibold text-gold leading-none"
+        >
+          ĐB
+        </span>
+      )}
       <span title={vol.toLocaleString("vi-VN")} className="text-ink font-medium">
         {formatCompactVol(vol)}
       </span>
@@ -620,6 +590,91 @@ const STRATEGY_TABS = [
   "Danh mục Trading (Dẫn dắt Nén nền · 20P)",
 ]
 
+const VSA_SORT_LABELS_VI: Record<VsaSortKey, string> = {
+  code: "Mã cổ phiếu",
+  changePct: "Biến động giá",
+  confluence: "Trạng thái VSA",
+  ru_nen: "Rũ nến",
+  test_cung: "Test cung",
+  dong_tien: "Dòng tiền",
+  avg_buyforce: "Lực mua",
+  pos_60d: "Vị trí giá 60P",
+  ret_5d: "Xu hướng 5P",
+  tien_ap_dao: "Tiền áp đảo",
+  surge: "Khối lượng dự kiến",
+}
+
+function SortableVsaTh({
+  columnKey,
+  label,
+  activeKey,
+  activeDir,
+  onSort,
+  align = "left",
+  className = "px-3",
+  tip,
+}: {
+  columnKey: VsaSortKey
+  label: string
+  activeKey: VsaSortKey
+  activeDir: VsaSortDir
+  onSort: (key: VsaSortKey) => void
+  align?: "left" | "right"
+  className?: string
+  tip?: { title: string; formula: string; detail: string }
+}) {
+  const isSorted = activeKey === columnKey
+  const ariaSort = isSorted ? (activeDir === "asc" ? "ascending" : "descending") : undefined
+  return (
+    <th
+      scope="col"
+      aria-sort={ariaSort}
+      className={`${className} py-2.5 ${
+        align === "right" ? "text-right" : "text-left"
+      } font-medium border-b border-line`}
+    >
+      <div
+        className={`inline-flex items-center gap-1 ${
+          align === "right" ? "justify-end" : "justify-start"
+        }`}
+      >
+        <button
+          type="button"
+          {...({ "aria-description": "Có thể sắp xếp" } as Record<string, string>)}
+          onClick={() => onSort(columnKey)}
+          className={`inline-flex items-center gap-1 min-h-[24px] rounded-[4px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink ${
+            isSorted ? "text-ink font-semibold" : "text-muted hover:text-ink"
+          }`}
+        >
+          <span>{label}</span>
+          <span
+            aria-hidden="true"
+            className={`inline-flex items-center ${isSorted ? "text-teal" : "opacity-35"}`}
+          >
+            {isSorted ? (
+              activeDir === "asc" ? (
+                <ArrowUp className="h-3 w-3" strokeWidth={2} />
+              ) : (
+                <ArrowDown className="h-3 w-3" strokeWidth={2} />
+              )
+            ) : (
+              <ArrowUpDown className="h-2.5 w-2.5" strokeWidth={1.75} />
+            )}
+          </span>
+        </button>
+        {tip && (
+          <VsaHeaderTip
+            label=""
+            title={tip.title}
+            formula={tip.formula}
+            detail={tip.detail}
+          />
+        )}
+      </div>
+    </th>
+  )
+}
+
 function VsaMethodologyPopover({
   isTradingR2View,
   data,
@@ -661,9 +716,7 @@ function VsaMethodologyPopover({
           open ? "bg-soft text-ink" : "text-secondary hover:bg-soft/75 hover:text-ink"
         }`}
       >
-        <span className="font-mono text-[11px] text-muted" aria-hidden>
-          ⓘ
-        </span>
+        <Info className="h-3.5 w-3.5 text-muted shrink-0" strokeWidth={1.75} aria-hidden="true" />
         <span>Phương pháp</span>
       </button>
 
@@ -671,7 +724,7 @@ function VsaMethodologyPopover({
         <div
           role="dialog"
           aria-label="Chi tiết phương pháp định lượng"
-          className="popover-enter absolute right-0 top-full mt-2 z-30 w-[340px] sm:w-[390px] rounded-[8px] border border-line-strong bg-surface shadow-[0_14px_34px_rgba(24,32,29,0.14)] divide-y divide-line text-left"
+          className="tooltip-surface popover-enter absolute right-0 top-full mt-2 z-40 w-[340px] sm:w-[390px] rounded-[8px] divide-y divide-line text-left"
         >
           {isTradingR2View ? (
             <>
@@ -758,7 +811,10 @@ export function SuperStocksTable({
   const { snapshot: wsSnapshot, isLive: wsLive } = useRealtimeMarket(undefined, { tape: false, heatmap: false })
   const [strategyTab, setStrategyTab] = useState<string>(STRATEGY_TABS[0])
   const strategy = controlledStrategy ?? (strategyTab === STRATEGY_TABS[1] ? "trading" : "sieu_pham")
-  const [quickFilter, setQuickFilter] = useState<string>("all")
+  const [vsaTab, setVsaTab] = useState<VsaViewTab>("signals")
+  const [vsaSortKey, setVsaSortKey] = useState<VsaSortKey>("confluence")
+  const [vsaSortDir, setVsaSortDir] = useState<VsaSortDir>("desc")
+  const [sortStatus, setSortStatus] = useState<string>("")
   const [tradingFilter, setTradingFilter] = useState<"all" | "top5">("all")
   const [sectorFilter, setSectorFilter] = useState<string>(() => resolveThemeParam(initialSector))
   const [prevInitialSector, setPrevInitialSector] = useState<string>(initialSector)
@@ -831,11 +887,7 @@ export function SuperStocksTable({
   const allVolumeSurges = useMemo(
     () =>
       allItems
-        .filter((it) => {
-          const surge = it.surge_pct_excl ?? it.average
-          if (it.tao_lap_surge) return true
-          return it.trend_up && surge >= 25 && it.tien_ap_dao >= 50 && it.changePct > 0
-        })
+        .filter((it) => isVolumeSurgeItem(it))
         .sort((a, b) => {
           if (Boolean(b.tao_lap_surge) !== Boolean(a.tao_lap_surge)) {
             return b.tao_lap_surge ? 1 : -1
@@ -904,33 +956,46 @@ export function SuperStocksTable({
     ]
   }, [itemsWithTheme, tradingEligibleItems, isTradingR2View])
 
-  const stats = useMemo(() => {
-    const moMuaCount = allItems.filter((i) => i.mo_mua).length
-    const comboCount = allItems.filter((i) => i.ru_nen && i.test_cung && i.dong_tien).length
-    const ruNenCount = allItems.filter((i) => i.ru_nen).length
-    const testCungCount = allItems.filter((i) => i.test_cung).length
-    const dongTienCount = allItems.filter((i) => i.dong_tien).length
-    const taoLapCount = allVolumeSurges.length
-    const tradingEligibleCount = tradingEligibleItems.length
-    const tradingTop5Count = tradingEligibleItems.filter((i) => i.trading_top5_signal && marketRegimeUp).length
-    return {
-      moMuaCount,
-      comboCount,
-      ruNenCount,
-      testCungCount,
-      dongTienCount,
-      taoLapCount,
-      tradingEligibleCount,
-      tradingTop5Count,
-    }
-  }, [allItems, allVolumeSurges.length, tradingEligibleItems, marketRegimeUp])
-
   const isVsaMoMuaLocked = data?.vsaVersion === "v2" && data?.signalTier !== "validated"
 
   const effectiveSectorFilter = useMemo(() => {
     if (!sectorFilter) return ""
     return sectorOptions.some((opt) => opt.value === sectorFilter) ? sectorFilter : ""
   }, [sectorFilter, sectorOptions])
+
+  const scopedVsaItems = useMemo(() => {
+    const q = searchQuery.trim().toUpperCase()
+    return itemsWithTheme.filter((item) => {
+      if (effectiveSectorFilter && item.sector !== effectiveSectorFilter) return false
+      if (q && !item.code.toUpperCase().includes(q) && !item.name.toUpperCase().includes(q)) {
+        return false
+      }
+      return true
+    })
+  }, [itemsWithTheme, effectiveSectorFilter, searchQuery])
+
+  const signalCounts = useMemo(
+    () => computeVsaSignalCounts(scopedVsaItems, isVsaMoMuaLocked),
+    [scopedVsaItems, isVsaMoMuaLocked],
+  )
+
+  const hasPos60d = useMemo(
+    () => allItems.some((it) => it.pos_60d != null && Number.isFinite(it.pos_60d)),
+    [allItems],
+  )
+  const hasRet5d = useMemo(
+    () => allItems.some((it) => it.ret_5d != null && Number.isFinite(it.ret_5d)),
+    [allItems],
+  )
+
+  const stats = useMemo(() => {
+    const tradingEligibleCount = tradingEligibleItems.length
+    const tradingTop5Count = tradingEligibleItems.filter((i) => i.trading_top5_signal && marketRegimeUp).length
+    return {
+      tradingEligibleCount,
+      tradingTop5Count,
+    }
+  }, [tradingEligibleItems, marketRegimeUp])
 
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toUpperCase()
@@ -943,35 +1008,52 @@ export function SuperStocksTable({
       })
     }
 
-    const list = itemsWithTheme.filter((item) => {
-      if (effectiveSectorFilter && item.sector !== effectiveSectorFilter) return false
-      if (q && !item.code.toUpperCase().includes(q) && !item.name.toUpperCase().includes(q)) return false
-      if (quickFilter === "mo_mua" && !item.mo_mua) return false
-      if (quickFilter === "tao_lap" && !(item.tao_lap_surge || (item.trend_up && (item.surge_pct_excl ?? item.average) >= 25 && item.tien_ap_dao >= 50 && item.changePct > 0))) return false
-      if (quickFilter === "ru_nen" && !item.ru_nen) return false
-      if (quickFilter === "test_cung" && !item.test_cung) return false
-      if (quickFilter === "dong_tien" && !item.dong_tien) return false
-      if (quickFilter === "full_combo" && !(item.ru_nen && item.test_cung && item.dong_tien)) return false
-      return true
-    })
-
-    if (quickFilter === "tao_lap") {
-      return list.toSorted((a, b) => (b.surge_pct_excl ?? b.average) - (a.surge_pct_excl ?? a.average))
-    }
     if (strategy === "trading") {
-      return list.toSorted((a, b) => (b.bottom_score ?? 0) - (a.bottom_score ?? 0))
+      return scopedVsaItems.toSorted((a, b) => (b.bottom_score ?? 0) - (a.bottom_score ?? 0))
     }
-    return list.toSorted((a, b) => (b.vsa_score ?? 0) - (a.vsa_score ?? 0))
+
+    return filterAndSortVsaItems(itemsWithTheme, {
+      viewTab: vsaTab,
+      moMuaLocked: isVsaMoMuaLocked,
+      sectorFilter: effectiveSectorFilter,
+      searchQuery,
+      sortKey: vsaSortKey,
+      sortDir: vsaSortDir,
+    })
   }, [
     itemsWithTheme,
+    scopedVsaItems,
     tradingEligibleItems,
     isTradingR2View,
     effectiveTradingFilter,
     effectiveSectorFilter,
     searchQuery,
-    quickFilter,
+    vsaTab,
+    isVsaMoMuaLocked,
+    vsaSortKey,
+    vsaSortDir,
     strategy,
   ])
+
+  const handleVsaSort = (columnKey: VsaSortKey) => {
+    const defaultDir: VsaSortDir = columnKey === "code" ? "asc" : "desc"
+    const nextDir: VsaSortDir =
+      vsaSortKey === columnKey ? (vsaSortDir === "desc" ? "asc" : "desc") : defaultDir
+    setVsaSortKey(columnKey)
+    setVsaSortDir(nextDir)
+    setPage(1)
+    setSortStatus(
+      `Đã sắp xếp theo ${VSA_SORT_LABELS_VI[columnKey]}, ${nextDir === "asc" ? "tăng dần" : "giảm dần"}`,
+    )
+  }
+
+  const resetAllFilters = () => {
+    setSectorFilter("")
+    setVsaTab("signals")
+    setTradingFilter("all")
+    setSearchQuery("")
+    setPage(1)
+  }
 
   const totalPages = Math.max(1, Math.ceil(filteredItems.length / pageSize))
   const currentPage = Math.min(page, totalPages)
@@ -1009,20 +1091,19 @@ export function SuperStocksTable({
               <button
                 type="button"
                 onClick={() => {
-                  const isFilteringSurge = !isTradingR2View && quickFilter === "tao_lap"
                   if (isTradingR2View) {
                     switchToStrategy("sieu_pham")
-                    setQuickFilter("tao_lap")
-                  } else {
-                    setQuickFilter(isFilteringSurge ? "all" : "tao_lap")
                   }
+                  setVsaTab("signals")
+                  setVsaSortKey("surge")
+                  setVsaSortDir("desc")
                   setPage(1)
                 }}
                 className="text-[11.5px] font-medium text-mineral hover:underline"
               >
-                {!isTradingR2View && quickFilter === "tao_lap"
-                  ? `Đang lọc ${allVolumeSurges.length} mã ✓`
-                  : `Lọc ${allVolumeSurges.length} mã xuống bảng ↓`}
+                {!isTradingR2View && vsaTab === "signals" && vsaSortKey === "surge"
+                  ? `Đang xếp theo đột biến KL ✓`
+                  : `Xếp ${allVolumeSurges.length} mã lên đầu bảng ↓`}
               </button>
               {allVolumeSurges.length > 12 && (
                 <button
@@ -1086,32 +1167,25 @@ export function SuperStocksTable({
         <div className="px-5 min-h-[44px] border-b border-line/80 bg-surface flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 shrink-0">
           {!isTradingR2View ? (
             <div
-              className="flex flex-wrap items-center gap-1 py-1.5"
+              className="flex items-center gap-1 py-1.5"
               role="tablist"
-              aria-label="Bộ lọc nhanh tín hiệu VSA"
+              aria-label="Chế độ hiển thị VSA"
             >
               {(
                 [
-                  { key: "all", label: "Tất cả", count: itemsWithTheme.length },
-                  ...(!isVsaMoMuaLocked ? [{ key: "mo_mua", label: "Mở mua", count: stats.moMuaCount }] : []),
-                  { key: "tao_lap", label: "Đột biến KL", count: stats.taoLapCount },
-                  { key: "ru_nen", label: "Rũ nến", count: stats.ruNenCount },
-                  { key: "test_cung", label: "Test cung", count: stats.testCungCount },
-                  { key: "dong_tien", label: "Dòng tiền", count: stats.dongTienCount },
-                  ...(stats.comboCount > 0
-                    ? [{ key: "full_combo", label: "Hội tụ 3/3", count: stats.comboCount }]
-                    : []),
+                  { key: "signals" as const, label: "Tín hiệu VSA", count: signalCounts.anySignal },
+                  { key: "all" as const, label: "Tất cả", count: signalCounts.total },
                 ]
-              ).map((chip) => {
-                const isActive = quickFilter === chip.key
+              ).map((tab) => {
+                const isActive = vsaTab === tab.key
                 return (
                   <button
-                    key={chip.key}
+                    key={tab.key}
                     type="button"
                     role="tab"
                     aria-selected={isActive}
                     onClick={() => {
-                      setQuickFilter(isActive && chip.key !== "all" ? "all" : chip.key)
+                      setVsaTab(tab.key)
                       setPage(1)
                     }}
                     className={`h-7 px-2.5 rounded-[6px] border inline-flex items-center gap-1.5 text-[12px] transition-colors whitespace-nowrap ${
@@ -1120,13 +1194,13 @@ export function SuperStocksTable({
                         : "border-transparent text-secondary hover:bg-soft hover:text-ink"
                     }`}
                   >
-                    <span>{chip.label}</span>
+                    <span>{tab.label}</span>
                     <span
                       className={`font-mono text-[11px] tnum ${
                         isActive ? "opacity-75" : "text-muted"
                       }`}
                     >
-                      {chip.count}
+                      {tab.count}
                     </span>
                   </button>
                 )
@@ -1244,18 +1318,12 @@ export function SuperStocksTable({
             />
 
             {(effectiveSectorFilter ||
-              (!isTradingR2View && quickFilter !== "all") ||
+              (!isTradingR2View && vsaTab !== "signals") ||
               (isTradingR2View && effectiveTradingFilter !== "all") ||
               searchQuery) && (
               <button
                 type="button"
-                onClick={() => {
-                  setSectorFilter("")
-                  setQuickFilter("all")
-                  setTradingFilter("all")
-                  setSearchQuery("")
-                  setPage(1)
-                }}
+                onClick={resetAllFilters}
                 className="h-7.5 px-2 text-[11.5px] font-medium text-mineral hover:underline underline-offset-2 whitespace-nowrap"
               >
                 Đặt lại
@@ -1296,80 +1364,198 @@ export function SuperStocksTable({
                 ? "Chưa có cổ phiếu đạt đồng thời cổng Stage 2 (> MA50 & > MA200)"
                 : "Không có cổ phiếu nào khớp bộ lọc đang chọn"}
             </div>
-            {(effectiveSectorFilter || quickFilter !== "all" || searchQuery) && (
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => {
-                  setSectorFilter("")
-                  setQuickFilter("all")
-                  setTradingFilter("all")
-                  setSearchQuery("")
-                  setPage(1)
-                }}
-              >
-                Đặt lại bộ lọc
-              </Button>
-            )}
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {!isTradingR2View && vsaTab === "signals" && itemsWithTheme.length > 0 && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    setVsaTab("all")
+                    setPage(1)
+                  }}
+                >
+                  Xem trong Tất cả ({itemsWithTheme.length} mã)
+                </Button>
+              )}
+              {(effectiveSectorFilter || vsaTab !== "signals" || searchQuery) && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={resetAllFilters}
+                >
+                  Đặt lại bộ lọc
+                </Button>
+              )}
+            </div>
           </div>
         ) : strategy === "sieu_pham" ? (
-          <div className="flex-1 overflow-x-auto overscroll-x-contain">
-            <table className="w-full min-w-[960px] text-[12px] border-separate border-spacing-0">
+          <div
+            className="flex-1 overflow-x-auto overscroll-x-contain"
+            role="region"
+            aria-label="Bảng phân tích cấu trúc VSA sàn HOSE"
+            tabIndex={0}
+          >
+            <p role="status" className="sr-only">
+              {sortStatus}
+            </p>
+            <table
+              className={`w-full ${
+                hasPos60d || hasRet5d ? "min-w-[1080px]" : "min-w-[900px]"
+              } text-[12px] border-separate border-spacing-0`}
+            >
+              <caption className="sr-only">Bảng tín hiệu và cấu trúc VSA sàn HOSE</caption>
               <thead className="sticky top-0 z-10 bg-surface">
                 <tr className="text-[11px] font-medium text-muted whitespace-nowrap">
-                  <th className="pl-5 pr-3 py-2.5 text-left font-medium border-b border-line">
-                    Mã / Chủ đề
-                  </th>
-                  <th className="px-3 py-2.5 text-right font-medium border-b border-line">
-                    Giá · Biến động
-                  </th>
-                  <th className="px-3 py-2.5 text-left font-medium border-b border-line">
-                    <VsaHeaderTip
-                      label={data?.buyforceMethod === "order_flow_42d" ? "Lực mua (42P)" : "Lực mua"}
-                      title={
+                  <SortableVsaTh
+                    columnKey="code"
+                    label="Mã / Chủ đề"
+                    activeKey={vsaSortKey}
+                    activeDir={vsaSortDir}
+                    onSort={handleVsaSort}
+                    align="left"
+                    className="pl-5 pr-2.5"
+                  />
+                  <SortableVsaTh
+                    columnKey="changePct"
+                    label="Giá · Biến động"
+                    activeKey={vsaSortKey}
+                    activeDir={vsaSortDir}
+                    onSort={handleVsaSort}
+                    align="right"
+                    className="px-2.5"
+                  />
+                  <SortableVsaTh
+                    columnKey="confluence"
+                    label="Trạng thái"
+                    activeKey={vsaSortKey}
+                    activeDir={vsaSortDir}
+                    onSort={handleVsaSort}
+                    align="left"
+                    className="px-2.5"
+                    tip={{
+                      title: "Tổng hợp trạng thái VSA",
+                      formula: "Mở mua · Hội tụ 3/3 · 2/3 · 1/3 · Đột biến KL",
+                      detail: "Gộp toàn bộ nhãn hành động và số trụ hội tụ trên cùng 1 cột. Bấm tiêu đề để sắp xếp theo độ mạnh hội tụ.",
+                    }}
+                  />
+                  <SortableVsaTh
+                    columnKey="ru_nen"
+                    label="Rũ nến"
+                    activeKey={vsaSortKey}
+                    activeDir={vsaSortDir}
+                    onSort={handleVsaSort}
+                    align="left"
+                    className="px-2.5"
+                    tip={{
+                      title: "Rũ nến / Wyckoff Spring (10P)",
+                      formula: "Bóng dưới ≥ 50% · Đóng cửa ≥ 60% biên độ",
+                      detail: "Hiển thị % rút chân và phiên xảy ra gần nhất (T-0..T-9). Bấm để xếp mã rũ mạnh lên đầu.",
+                    }}
+                  />
+                  <SortableVsaTh
+                    columnKey="test_cung"
+                    label="Test cung"
+                    activeKey={vsaSortKey}
+                    activeDir={vsaSortDir}
+                    onSort={handleVsaSort}
+                    align="left"
+                    className="px-2.5"
+                    tip={{
+                      title: "Test cung / Cạn cung (10P)",
+                      formula: "KL ≤ 68% MA10 · Biên độ hẹp ≤ 1.85%",
+                      detail: "Hiển thị tỷ lệ KL cạn kiệt so với MA10 và phiên xảy ra. Bấm để xếp mã cạn cung nhất lên đầu.",
+                    }}
+                  />
+                  <SortableVsaTh
+                    columnKey="dong_tien"
+                    label="Dòng tiền"
+                    activeKey={vsaSortKey}
+                    activeDir={vsaSortDir}
+                    onSort={handleVsaSort}
+                    align="left"
+                    className="px-2.5"
+                    tip={{
+                      title: "Dòng tiền / Pocket Pivot (10P)",
+                      formula: "KL ≥ 1.45×MA10 · Nến tăng đóng cửa ≥ 60%",
+                      detail: "Hiển thị hệ số nổ khối lượng và MFI(14). Bấm để xếp mã dòng tiền mạnh nhất lên đầu.",
+                    }}
+                  />
+                  <SortableVsaTh
+                    columnKey="avg_buyforce"
+                    label={data?.buyforceMethod === "order_flow_42d" ? "Lực mua (42P)" : "Lực mua"}
+                    activeKey={vsaSortKey}
+                    activeDir={vsaSortDir}
+                    onSort={handleVsaSort}
+                    align="left"
+                    className="px-2.5"
+                    tip={{
+                      title:
                         data?.buyforceMethod === "order_flow_42d"
                           ? "Lực mua chủ động từ sổ lệnh DNSE (42 phiên)"
-                          : "Lực mua ước tính từ nến OHLC"
-                      }
-                      formula={
+                          : "Lực mua ước tính từ nến OHLC",
+                      formula:
                         data?.buyforceMethod === "order_flow_42d"
                           ? "Σ Mua chủ động / Σ Bán chủ động × 100%"
-                          : "70% BVC(10P) + 30% MFI(14)"
-                      }
-                      detail="Đo áp lực mua tích lũy trong nền giá; vạch mảnh đánh dấu ngưỡng 50% và 75%."
+                          : "70% BVC(10P) + 30% MFI(14)",
+                      detail: "Đo áp lực mua tích lũy trong nền giá; vạch mảnh đánh dấu ngưỡng 50% và 75%.",
+                    }}
+                  />
+                  {hasPos60d && (
+                    <SortableVsaTh
+                      columnKey="pos_60d"
+                      label="Vị trí 60P"
+                      activeKey={vsaSortKey}
+                      activeDir={vsaSortDir}
+                      onSort={handleVsaSort}
+                      align="left"
+                      className="px-2.5"
+                      tip={{
+                        title: "Vị trí giá trong biên độ 60 phiên",
+                        formula: "(Close − Low_60P) / (High_60P − Low_60P)",
+                        detail: "Chấm tiến sát mép phải (≥75%) thể hiện cổ phiếu giữ giá gần đỉnh 3 tháng.",
+                      }}
                     />
-                  </th>
-                  <th className="px-3 py-2.5 text-left font-medium border-b border-line">
-                    <VsaHeaderTip
-                      label="Cấu trúc VSA (10P)"
-                      title="Ma trận 3 trụ cột VSA (R · T · D)"
-                      formula="R: Rũ nến | T: Test cung ≤68% | D: Pocket Pivot ≥1.45x"
-                      detail="Hợp nhất 3 tín hiệu nến trong 10 phiên gần nhất. Di chuột để xem chi tiết kích hoạt."
+                  )}
+                  {hasRet5d && (
+                    <SortableVsaTh
+                      columnKey="ret_5d"
+                      label="5P"
+                      activeKey={vsaSortKey}
+                      activeDir={vsaSortDir}
+                      onSort={handleVsaSort}
+                      align="right"
+                      className="px-2.5"
                     />
-                  </th>
-                  <th className="px-3 py-2.5 text-left font-medium border-b border-line">
-                    <VsaHeaderTip
-                      label="Vị trí giá 60P"
-                      title="Vị trí giá trong biên độ 60 phiên"
-                      formula="(Close − Low_60P) / (High_60P − Low_60P)"
-                      detail="Chấm tiến sát mép phải (≥75%) thể hiện cổ phiếu giữ giá gần đỉnh 3 tháng."
-                    />
-                  </th>
-                  <th className="px-3 py-2.5 text-right font-medium border-b border-line">
-                    Xu hướng 5P
-                  </th>
-                  <th className="px-3 py-2.5 text-right font-medium border-b border-line">
-                    Tiền áp đảo
-                  </th>
-                  <th className="pl-3 pr-5 py-2.5 text-right font-medium border-b border-line">
-                    KL dự kiến
-                  </th>
+                  )}
+                  <SortableVsaTh
+                    columnKey="tien_ap_dao"
+                    label="Tiền áp đảo"
+                    activeKey={vsaSortKey}
+                    activeDir={vsaSortDir}
+                    onSort={handleVsaSort}
+                    align="right"
+                    className="px-2.5"
+                  />
+                  <SortableVsaTh
+                    columnKey="surge"
+                    label="KL dự kiến"
+                    activeKey={vsaSortKey}
+                    activeDir={vsaSortDir}
+                    onSort={handleVsaSort}
+                    align="right"
+                    className="pl-2.5 pr-5"
+                    tip={{
+                      title: "Khối lượng dự kiến & Đột biến KL",
+                      formula: "KL dự kiến vs MA10 · Nhãn ĐB khi vượt ngưỡng tạo lập",
+                      detail: "Đánh dấu ĐB màu vàng khi khối lượng bùng nổ vượt nền 10 phiên kèm giá tăng và tiền áp đảo.",
+                    }}
+                  />
                 </tr>
               </thead>
               <tbody className="divide-y divide-line/65">
-                {pagedItems.map((row, rowIdx) => (
+                {pagedItems.map((row) => (
                   <tr key={row.code} className="group hover:bg-paper/75 transition-colors">
-                    <td className="pl-5 pr-3 py-2.5 whitespace-nowrap">
+                    <td className="pl-5 pr-2.5 py-2.5 whitespace-nowrap">
                       <Link
                         to={`/stock/${encodeURIComponent(row.code)}`}
                         className="inline-flex flex-col gap-0.5"
@@ -1380,53 +1566,83 @@ export function SuperStocksTable({
                         <SectorDotLabel sector={row.sector} />
                       </Link>
                     </td>
-                    <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                    <td className="px-2.5 py-2.5 text-right whitespace-nowrap">
                       <div className="inline-flex items-center justify-end gap-2">
                         <ExpectedBuyBadge
-                          moMua={row.mo_mua}
+                          moMua={false}
                           close={row.close}
                           indicatorsMissing={Boolean(row.indicators_missing)}
                         />
                         <DeltaChip value={row.changePct} />
                       </div>
                     </td>
-                    <td className="px-3 py-2.5">
+                    <td className="px-2.5 py-2.5 whitespace-nowrap">
+                      <VsaStatusCell row={row} moMuaLocked={isVsaMoMuaLocked} />
+                    </td>
+                    <td className="px-2.5 py-2.5 whitespace-nowrap">
+                      <VsaPillarMetricCell
+                        active={row.ru_nen}
+                        meta={row.ru_nen_meta}
+                        fallback="Rũ chân"
+                        tone="teal"
+                      />
+                    </td>
+                    <td className="px-2.5 py-2.5 whitespace-nowrap">
+                      <VsaPillarMetricCell
+                        active={row.test_cung}
+                        meta={row.test_cung_meta}
+                        fallback="Cạn cung"
+                        tone="mineral"
+                      />
+                    </td>
+                    <td className="px-2.5 py-2.5 whitespace-nowrap">
+                      <VsaPillarMetricCell
+                        active={row.dong_tien}
+                        meta={row.dong_tien_meta}
+                        fallback="Pocket Pivot"
+                        tone="gain"
+                      />
+                    </td>
+                    <td className="px-2.5 py-2.5">
                       <BuyforceCell value={row.avg_buyforce} method={row.buyforce_method} />
                     </td>
-                    <td className="px-3 py-2.5 whitespace-nowrap">
-                      <VsaStructureCell row={row} placeBelow={rowIdx < 2} />
-                    </td>
-                    <td className="px-3 py-2.5 whitespace-nowrap">
-                      <RangeTrack60d value={row.pos_60d} />
-                    </td>
-                    <td className="px-3 py-2.5 text-right font-mono text-[12px] tnum whitespace-nowrap">
-                      {row.ret_5d != null && Number.isFinite(row.ret_5d) ? (
-                        <span
-                          className={
-                            row.ret_5d > 0
-                              ? "text-gain font-medium"
-                              : row.ret_5d < 0
-                                ? "text-loss"
-                                : "text-secondary"
-                          }
-                        >
-                          {row.ret_5d > 0 ? "+" : ""}
-                          {row.ret_5d.toFixed(2)}%
-                        </span>
-                      ) : (
-                        <span className="text-disabled">—</span>
-                      )}
-                    </td>
-                    <td className="px-3 py-2.5 text-right font-mono text-[12px] tnum whitespace-nowrap">
+                    {hasPos60d && (
+                      <td className="px-2.5 py-2.5 whitespace-nowrap">
+                        <RangeTrack60d value={row.pos_60d} />
+                      </td>
+                    )}
+                    {hasRet5d && (
+                      <td className="px-2.5 py-2.5 text-right font-mono text-[12px] tnum whitespace-nowrap">
+                        {row.ret_5d != null && Number.isFinite(row.ret_5d) ? (
+                          <span
+                            className={
+                              row.ret_5d > 0
+                                ? "text-gain font-medium"
+                                : row.ret_5d < 0
+                                  ? "text-loss"
+                                  : "text-secondary"
+                            }
+                          >
+                            {row.ret_5d > 0 ? "+" : ""}
+                            {row.ret_5d.toFixed(2)}%
+                          </span>
+                        ) : (
+                          <span className="text-disabled">—</span>
+                        )}
+                      </td>
+                    )}
+                    <td className="px-2.5 py-2.5 text-right font-mono text-[12px] tnum whitespace-nowrap">
                       <span className={row.tien_ap_dao >= 55 ? "text-gain font-semibold" : "text-secondary"}>
                         {row.tien_ap_dao}%
                       </span>
                     </td>
-                    <td className="pl-3 pr-5 py-2.5 text-right whitespace-nowrap">
+                    <td className="pl-2.5 pr-5 py-2.5 text-right whitespace-nowrap">
                       <ExpectedVolCell
                         vol={row.predict_vol}
                         trendUp={row.trend_up}
                         average={row.average}
+                        isSurge={isVolumeSurgeItem(row)}
+                        surgeExcl={row.surge_pct_excl}
                       />
                     </td>
                   </tr>

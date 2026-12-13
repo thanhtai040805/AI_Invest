@@ -311,6 +311,22 @@ body {
   animation: popover-in var(--dur-popover) var(--ease-out-expo) both;
 }
 
+.tooltip-surface {
+  background-color: #ffffff;
+  border: 1px solid var(--color-line-strong);
+  box-shadow:
+    0 12px 28px -6px rgba(24, 32, 29, 0.16),
+    0 2px 6px rgba(24, 32, 29, 0.06);
+}
+
+:root[data-theme='dark'] .tooltip-surface {
+  background-color: #1a2231;
+  border-color: #334158;
+  box-shadow:
+    0 16px 36px -6px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
 @keyframes tick-up {
   0% {
     background-color: color-mix(in srgb, var(--color-gain) 24%, transparent);
