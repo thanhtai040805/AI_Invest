@@ -12,6 +12,7 @@ import {
   type ResearchChatMessage,
   type ResearchChatMetadata,
   type ResearchSessionSummary,
+  type SelectedExcerptPayload,
 } from "@/lib/api/researchChat"
 import { vietnamDate } from "@/lib/financial-date"
 import {
@@ -91,6 +92,7 @@ export function ResearchChatWorkspace() {
   const [restoredDraftSignal, setRestoredDraftSignal] = useState<{ text: string; seq: number } | null>(
     null,
   )
+  const [selectedExcerpt, setSelectedExcerpt] = useState<SelectedExcerptPayload | null>(null)
 
   const abortRef = useRef<AbortController | null>(null)
 
@@ -179,15 +181,18 @@ export function ResearchChatWorkspace() {
     setSelectedAssistantMessageId(null)
     setStages(createInitialStages())
     setStreamError(null)
+    setSelectedExcerpt(null)
     setDrawerOpen(false)
   }, [creatingSession, streaming])
 
   const handleSendPrompt = useCallback(
-    async (query: string) => {
+    async (query: string, excerptOverride?: SelectedExcerptPayload | null) => {
       const clean = query.trim()
       if (!clean || streaming) return
+      const activeExcerpt = excerptOverride !== undefined ? excerptOverride : selectedExcerpt
 
       setStreamError(null)
+      setSelectedExcerpt(null)
       setStreaming(true)
       setStreamingText("")
       setLiveActivity([])
@@ -245,6 +250,7 @@ export function ResearchChatWorkspace() {
             asOfDate: todayDate,
             enableKg: true,
             memoryMode,
+            ...(activeExcerpt?.text?.trim() ? { selectedExcerpt: activeExcerpt } : {}),
           },
           {
             onStage: (evt) => {
@@ -369,6 +375,17 @@ export function ResearchChatWorkspace() {
                 setStages(createInitialStages())
                 return
               }
+              if (err.code === "SESSION_TURN_IN_PROGRESS" || err.status === 409) {
+                setMessages((prev) => prev.filter((m) => m.id !== userMsg.id))
+                setRestoredDraftSignal({ text: clean, seq: Date.now() })
+                if (activeExcerpt) setSelectedExcerpt(activeExcerpt)
+                setStreamError(
+                  err.message ||
+                    "Phiên nghiên cứu này đang xử lý một lượt khác. Vui lòng đợi hoàn tất trước khi gửi tiếp.",
+                )
+                setStages(createInitialStages())
+                return
+              }
               setStreamError(err.code ? `[${err.code}] ${err.message}` : err.message)
               setStages((prev) =>
                 prev.map((item) => (item.status === "running" ? { ...item, status: "error" } : item)),
@@ -424,7 +441,7 @@ export function ResearchChatWorkspace() {
         setStreamStartedAt(null)
       }
     },
-    [activeSessionId, memoryMode, refreshSessions, streaming, todayDate, tokenMeter?.planCode],
+    [activeSessionId, memoryMode, refreshSessions, selectedExcerpt, streaming, todayDate, tokenMeter?.planCode],
   )
 
   const handleDeleteSession = useCallback(
@@ -679,7 +696,10 @@ export function ResearchChatWorkspace() {
           streamStartedAt={streamStartedAt}
           stages={stages}
           streamError={streamError}
-          onSendPrompt={(q) => void handleSendPrompt(q)}
+          selectedExcerpt={selectedExcerpt}
+          onSelectExcerpt={(ex) => setSelectedExcerpt(ex)}
+          onClearExcerpt={() => setSelectedExcerpt(null)}
+          onSendPrompt={(q, ex) => void handleSendPrompt(q, ex)}
           onStopStream={handleStopStream}
           onBadgeClick={handleBadgeClick}
           onSelectLinkedSession={handleSelectLinkedSession}

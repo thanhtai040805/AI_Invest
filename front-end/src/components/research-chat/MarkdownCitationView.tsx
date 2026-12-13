@@ -1,6 +1,6 @@
 "use client"
 
-import { Fragment, useMemo, type ReactNode } from "react"
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import {
   Brain,
   Briefcase,
@@ -8,11 +8,12 @@ import {
   CheckCircle2,
   FileText,
   History,
+  MessageSquareQuote,
   Network,
   ShieldAlert,
   Table2,
 } from "lucide-react"
-import type { LinkedSessionItem } from "@/lib/api/researchChat"
+import type { LinkedSessionItem, SelectedExcerptPayload } from "@/lib/api/researchChat"
 import {
   parseMarkdownBlocks,
   type AuditBadgeToken,
@@ -306,26 +307,138 @@ function renderBlock(
   }
 }
 
+const CITATION_BADGE_RE = /\[(C\d+)\]/gi
+const CALC_BADGE_RE = /\[(CALC-\d+)\]/gi
+
+function extractExcerptBadges(text: string): { citationIds: string[]; calcIds: string[] } {
+  const citationIds = Array.from(
+    new Set(Array.from(text.matchAll(CITATION_BADGE_RE), (m) => m[1].toUpperCase())),
+  ).slice(0, 12)
+  const calcIds = Array.from(
+    new Set(Array.from(text.matchAll(CALC_BADGE_RE), (m) => m[1].toUpperCase())),
+  ).slice(0, 12)
+  return { citationIds, calcIds }
+}
+
 export function MarkdownCitationView({
   content,
+  messageId,
   linkedSessions,
   onBadgeClick,
   onSelectLinkedSession,
+  onAskAboutExcerpt,
 }: {
   content: string
+  messageId?: string
   linkedSessions?: LinkedSessionItem[]
   onBadgeClick?: (badge: AuditBadgeToken) => void
   onSelectLinkedSession?: (sessionId: string) => void
+  onAskAboutExcerpt?: (excerpt: SelectedExcerptPayload) => void
 }) {
+  const containerRef = useRef<HTMLDivElement>(null)
+  const [selectionAnchor, setSelectionAnchor] = useState<{
+    text: string
+    top: number
+    left: number
+  } | null>(null)
+
   const blocks = useMemo(() => parseMarkdownBlocks(content || ""), [content])
   const cb = useMemo(
     () => ({ linkedSessions, onBadgeClick, onSelectLinkedSession }),
     [linkedSessions, onBadgeClick, onSelectLinkedSession],
   )
 
+  const captureSelection = useCallback(() => {
+    if (!onAskAboutExcerpt || !containerRef.current || typeof window === "undefined") {
+      setSelectionAnchor(null)
+      return
+    }
+    const sel = window.getSelection()
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      setSelectionAnchor(null)
+      return
+    }
+    const text = sel.toString().replace(/\s+/g, " ").trim()
+    if (text.length < 6) {
+      setSelectionAnchor(null)
+      return
+    }
+    const range = sel.getRangeAt(0)
+    if (!containerRef.current.contains(range.commonAncestorContainer)) {
+      setSelectionAnchor(null)
+      return
+    }
+    const rangeRect = range.getBoundingClientRect()
+    const boxRect = containerRef.current.getBoundingClientRect()
+    const relTop = Math.max(0, rangeRect.top - boxRect.top - 40)
+    const relLeft = Math.min(
+      Math.max(8, rangeRect.left - boxRect.left + rangeRect.width / 2 - 78),
+      Math.max(8, boxRect.width - 170),
+    )
+    setSelectionAnchor({ text: text.slice(0, 1200), top: relTop, left: relLeft })
+  }, [onAskAboutExcerpt])
+
+  useEffect(() => {
+    if (!selectionAnchor) return
+    const onDocDown = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setSelectionAnchor(null)
+      }
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSelectionAnchor(null)
+    }
+    document.addEventListener("mousedown", onDocDown)
+    document.addEventListener("keydown", onKey)
+    return () => {
+      document.removeEventListener("mousedown", onDocDown)
+      document.removeEventListener("keydown", onKey)
+    }
+  }, [selectionAnchor])
+
+  const handleConfirmAskExcerpt = () => {
+    if (!selectionAnchor || !onAskAboutExcerpt) return
+    const { citationIds, calcIds } = extractExcerptBadges(selectionAnchor.text)
+    onAskAboutExcerpt({
+      text: selectionAnchor.text,
+      sourceMessageId: messageId,
+      citationIds,
+      calcIds,
+    })
+    setSelectionAnchor(null)
+    if (typeof window !== "undefined") {
+      window.getSelection()?.removeAllRanges()
+    }
+  }
+
   if (!content.trim()) {
     return null
   }
 
-  return <div className="min-w-0 break-words">{blocks.map((b, i) => renderBlock(b, i, cb))}</div>
+  return (
+    <div
+      ref={containerRef}
+      onMouseUp={captureSelection}
+      onKeyUp={captureSelection}
+      className="relative min-w-0 break-words"
+    >
+      {selectionAnchor && onAskAboutExcerpt && (
+        <div
+          style={{ top: `${selectionAnchor.top}px`, left: `${selectionAnchor.left}px` }}
+          className="absolute z-20 flex items-center rounded-full border border-line-strong bg-surface/95 px-1 py-0.5 shadow-[0_6px_20px_rgba(24,32,29,0.14)] backdrop-blur-sm"
+        >
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={handleConfirmAskExcerpt}
+            className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] font-medium text-ink hover:bg-soft transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <MessageSquareQuote className="h-3.5 w-3.5 text-mineral shrink-0" aria-hidden="true" />
+            <span>Hỏi sâu đoạn này</span>
+          </button>
+        </div>
+      )}
+      {blocks.map((b, i) => renderBlock(b, i, cb))}
+    </div>
+  )
 }

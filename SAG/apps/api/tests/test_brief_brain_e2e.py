@@ -596,7 +596,7 @@ async def test_brief_brain_streams_thinking_deduplicates_activity_and_persists_v
     )
     assert optin_req["extra_body"]["enable_thinking"] is True
     assert optin_req["extra_body"]["chat_template_kwargs"]["enable_thinking"] is True
-    assert "thinking" not in optin_req["extra_body"]
+    assert optin_req["extra_body"].get("thinking") == {"type": "enabled"}
 
     monkeypatch.setattr(settings, "decision_provider", "disabled")
     monkeypatch.setattr(settings, "bff_service_token", "test-bff-token")

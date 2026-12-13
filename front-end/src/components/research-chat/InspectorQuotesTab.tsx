@@ -122,7 +122,7 @@ export function InspectorQuotesTab({
               )}
             </div>
 
-            <blockquote className="rounded-[7px] border border-line bg-paper px-3 py-2.5 text-[12.5px] leading-relaxed text-ink whitespace-pre-wrap">
+            <blockquote className="rounded-[7px] border border-line bg-paper px-3 py-2.5 text-[12.5px] leading-relaxed text-ink whitespace-pre-wrap break-words">
               {cit.quote}
             </blockquote>
 

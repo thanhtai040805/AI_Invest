@@ -297,7 +297,7 @@ class Settings(BaseSettings):
     search_strategy: SearchStrategy = "multi_es_fast"
     search_top_k: int = Field(default=8, ge=1)  # Initial adaptive search breadth, not a final result cap.
     research_search_top_k: int = Field(default=10, ge=1, le=32)
-    research_brain_mode: Literal["brief_centric", "agent_loop"] = "brief_centric"
+    research_brain_mode: Literal["unified_adaptive", "brief_centric", "agent_loop"] = "unified_adaptive"
     # Optional scope budget rejects oversized scopes instead of silently truncating sources.
     search_source_candidate_limit: int = Field(default=0, ge=0)  # 0 = all authorized sources.
     search_source_concurrency: int = Field(default=4, ge=1, le=32)
@@ -352,7 +352,7 @@ class Settings(BaseSettings):
     # 只装载最近有界窗口；更旧对话应进入滚动摘要，不做全表回放。
     history_load_limit: int = Field(default=200, ge=1, le=1000)
     decision_provider: Literal["deepinfra", "siliconflow", "disabled"] = "deepinfra"
-    decision_model: str = Field(default="nace-ai/drex-max", min_length=1, max_length=200)
+    decision_model: str = Field(default="nace-ai/drex-max-v2", min_length=1, max_length=200)
     decision_base_url: str | None = None
     decision_api_key: str | None = None
     decision_timeout_seconds: float = Field(default=4.5, ge=0.5, le=15.0)
@@ -414,9 +414,10 @@ class Settings(BaseSettings):
         if effective_provider == "deepinfra":
             if (
                 normalized_provider in ("laya", "openrouter")
-                or norm_decision_model in ("typesafe/jev-1.14", "kev-4b", "siliconflow/kev-4b")
+                or norm_decision_model
+                in ("typesafe/jev-1.14", "kev-4b", "siliconflow/kev-4b", "nace-ai/drex-max-finance")
             ):
-                data["decision_model"] = "nace-ai/drex-max"
+                data["decision_model"] = "nace-ai/drex-max-v2"
         elif effective_provider == "siliconflow" and norm_decision_model == "typesafe/jev-1.14":
             data["decision_model"] = "Kev-4b"
 
@@ -746,7 +747,7 @@ class Settings(BaseSettings):
         if self.decision_api_key:
             return self.decision_api_key
         if self.decision_provider == "deepinfra":
-            return self.llm_api_key or self.embedding_api_key
+            return self.llm_api_key or self.rerank_api_key or self.embedding_api_key
         if self.decision_provider == "siliconflow":
             return self.siliconflow_api_key
         return None
@@ -755,16 +756,25 @@ class Settings(BaseSettings):
     def effective_decision_base_url(self) -> str:
         if self.decision_base_url:
             clean = self.decision_base_url.strip().rstrip("/")
-            if clean.endswith("/systemone"):
-                clean = clean[: -len("/systemone")].rstrip("/")
-            elif clean.endswith("/openai"):
-                clean = clean[: -len("/openai")].rstrip("/")
+            for suffix in ("/decisions", "/systemone", "/openai"):
+                if clean.endswith(suffix):
+                    clean = clean[: -len(suffix)].rstrip("/")
+                    break
             return clean
         if self.decision_provider == "deepinfra":
             return "https://api.deepinfra.com/v1"
         if self.decision_provider == "siliconflow":
             return self.siliconflow_base_url.rstrip("/")
         return ""
+
+    @property
+    def effective_decision_url(self) -> str:
+        base = self.effective_decision_base_url.rstrip("/")
+        if not base:
+            return ""
+        if self.decision_provider == "deepinfra":
+            return f"{base}/decisions"
+        return f"{base}/systemone"
 
     @property
     def effective_rerank_api_key(self) -> str | None:

@@ -29,6 +29,10 @@ class UnsafeFormulaError(CalculatorError):
     """Raised when a formula uses disallowed syntax, functions, or AST nodes."""
 
 
+class ZeroDenominatorError(CalculatorError):
+    """Raised when a division encounters a zero denominator where 0.00% would be misleading."""
+
+
 class UnverifiedTableInputError(CalculatorError):
     """Raised when an input originates from a `TABLE_UNVERIFIED` table."""
 
@@ -104,6 +108,16 @@ def safe_div(numerator: float, denominator: float, default: float = 0.0) -> floa
     if abs(den) < 1e-12:
         return _ensure_finite(default, "default")
     return _ensure_finite(num / den, "safe_div")
+
+
+def strict_div(numerator: float, denominator: float) -> float:
+    num = _ensure_finite(numerator, "numerator")
+    den = _ensure_finite(denominator, "denominator")
+    if abs(den) < 1e-12:
+        raise ZeroDenominatorError(
+            "ERROR_ZERO_DENOMINATOR: mẫu số bằng 0, không xác định tỷ lệ đóng góp/tăng trưởng."
+        )
+    return _ensure_finite(num / den, "strict_div")
 
 
 def yoy(current: float, previous: float) -> float:
@@ -206,6 +220,7 @@ SAFE_FUNCTIONS: dict[str, Callable[..., float]] = {
     "clamp": bound_range,
     "sum": _safe_sum,
     "safe_div": safe_div,
+    "strict_div": strict_div,
     "cagr": cagr,
     "yoy": yoy,
     "pct_change": pct_change,

@@ -289,6 +289,7 @@ class ResearchToolContext:
     tier0_memory_prompt: str = ""
     tier2_memory_prompt: str = ""
     include_recent_pairs: bool = True
+    selected_excerpt: Mapping[str, Any] | None = None
 
     @property
     def tenant_id(self) -> str:

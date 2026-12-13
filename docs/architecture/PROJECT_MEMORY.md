@@ -1,6 +1,6 @@
 # AIInvest Project Memory & Architecture Harness
-> **Version**: 2.2.0 (Living Architecture Memory)
-> **Last Updated**: 2026-12-08
+> **Version**: 2.3.0 (Living Architecture Memory)
+> **Last Updated**: 2026-12-13
 > **Purpose**: Source of truth for all AI agents and developers working on AIInvest. Eliminates hallucinations, establishes system boundaries, and documents core data pipelines.
 
 ---
@@ -955,6 +955,19 @@ AIInvest is an autonomous quantitative investment and stock-research organizatio
 
 
 
+- **2026-12-13 — `Unified Adaptive Brain v1.0` (`ARCH_U+`) for Phase 1 Enterprise Analysis AI Chat (`SAG` · `back-end` · `front-end`)**:
+  - **Empirical Architecture Decision (`111` controlled live `DeepSeek-V4-Flash` trials across `PILOT_24`, `E3`, `E2`, `E4`, `E4b`):** Replaced default fixed 2-phase `brief_centric` orchestration with `research_brain_mode = "unified_adaptive"` (`ARCH_U+`, keeping `"brief_centric"` rollbackable via env flag; `0` Prisma migrations; Rule 06 `ai-engine` / `GIL` separation untouched).
+  - **7-Step End-to-End Problem-Solving Pipeline + Live Metacognitive Axis (`sag_api/research/{unified_brain,working_state,skill_catalog,sag_codemode,calculator,chat_orchestrator,session_memory}.py`):**
+    1. **Step 1 (`R0` Intake & Scope Filter):** Fixed unrequested `[MEM:*]` injection leak in `chat_orchestrator.py` by gating user-memory escalation strictly on explicit personal-preference/portfolio cues (`_query_needs_personal_memory`) rather than overriding `memory_recall_need == "none"` globally.
+    2. **Step 2 (0-Token Pre-Turn Hydrator):** Injects PIT SQL facts, structured `<ENTERPRISE_UNDERSTANDING>` (`eu_v1`), `<SELECTED_EXCERPT>` (`E4.3`), `PIT Document Manifest`, and conservative 0-token High-Confidence Skill Pre-Router (`route_high_confidence_method_zero_token`).
+    3. **Vertical Axis (`LiveWorkingState`):** 5-slot intra-turn metacognitive ledger updated in Python after every tool batch (`0` LLM tokens: `obligations`, `origin_registry`, `actions_and_limits`, `answer_delta`, `prior_claims_under_review`).
+    4. **Steps 3–5 (Bounded Adaptive Loop + Progressive Group C Skills + `GroundedCodeMode v2`):** Single-head `enable_thinking=False` loop (`MAX_TOOL_ROUNDS = 3`), parallel tool batching (`asyncio.gather`), 10-card Group C `SKILL_CATALOG` (`load_analysis_method`, covering `C1..C5`), `GroundedCodeMode v2` (`8`-step batch, removed fabricated `0.025–0.045` JV margins, AST grounded-constant gate, `ZeroDenominatorError` / `strict_div` + 2-arg `safe_div` zero-denom refusal, `*100` double-percent guard, and `abs(val) > 1.0` non-division percent unit guard), plus Code-Enforced Circuit Breakers (physical stripping of search tools upon `NOT_FOUND` / search budget and 1-shot `Uncertainty-Dig Gate`).
+    5. **Step 6 (Two-Layer Verification):** Mandatory Layer-1 Stage 7 (`quote_verifier.py` + numeric cross-check + orphan leading heading cleanup + Stage-7 line repair) plus conditional Layer-2 two-way semantic audit (triggered only for rankings, causal claims, counter-arguments, or contradictions; max 1 local repair). Verified answer `delta` streams strictly AFTER Step 6 + Stage 7 complete.
+    6. **Step 7 (Delivery, Two-Mechanism Follow-Up & `EnterpriseUnderstandingWorkspace`):** Persists verified `eu_v1` 4-bucket knowledge (`verified_facts_and_calcs`, `verified_findings`, `conditional_or_open_gaps`, `refuted_or_corrected_claims`) inside existing `story_workspace` (0 DB migrations).
+  - **Back-end Gateway & Front-end UI (`back-end/src/services/sagResearchChat.service.ts`, `ai.routes.ts`, `front-end/src/components/research-chat/{MarkdownCitationView,ChatColumn,ResearchChatWorkspace}.tsx`, `researchChat.ts`):**
+    - Added per-session single-active-turn lock (`409 SESSION_TURN_IN_PROGRESS`), `turn_id` + monotonic `seq` on SSE frames, `selected_excerpt` end-to-end pass-through, safe abort non-persistence, and `E4.3` passive text-highlight *"Hỏi sâu đoạn này"* floating trigger + removable excerpt chip above the composer.
+  - **Verification:** `47/47` SAG pytest (`test_group_a..e`, `test_unified_brain_e2e_seam`, `test_brief_brain_e2e`, `test_v4_emergent_story_and_codemode`, `test_research_calculator_and_discrepancy`), `back-end` `tsc` + `21/21` `sagResearchChat.test.cjs`, and `front-end` `tsc --noEmit` + `researchAnalytics.test.cjs`.
+
 ## 2026-12-03 — Tab Trading OOS-Validated `R2_quiet_leader` Engine & Order-Flow Live Verification
 
 - **Live DNSE `TradeExtra.side` Verification (`market.utils.ts`)**:
@@ -971,6 +984,19 @@ AIInvest is an autonomous quantitative investment and stock-research organizatio
   - Retired SiliconFlow completely across LLM, Embedding, Reranker, and Tier-0 SystemOne Decision Routing to eliminate `$0`-balance `HTTP 402` cross-failover cascades and consolidate all SAG AI inference onto a single DeepInfra API key/billing account.
   - Switched `decision_provider` default to `"deepinfra"` (`https://api.deepinfra.com/v1/systemone`) and `decision_model` default to **`nace-ai/drex-max`** (auto-reusing `SAG_LLM_API_KEY` / `DEEPINFRA_API_KEY`, 0ms fail-open when unset, and auto-migrating legacy `Kev-4b` / `typesafe/jev-1.14` configs to `nace-ai/drex-max`).
   - Added DeepInfra `type=decision` pricing to `DEFAULT_MODEL_PRICING_PER_1M_USD` (`nace-ai/drex-max` & `nace-ai/drex-max-finance` at `$0.12/1M` input and `$0.00` output; `cloudflare/clef-flash` at `$0.038/1M` input and `$0.00` output) and removed dead DeepInfra -> SiliconFlow cross-failover hooks (retaining pure-DeepInfra jittered backoff + low-cost fallback chain `GLM-4.7-Flash` -> `NVIDIA-Nemotron-3.5-Lightning` -> `Ling-3.0-flash-Fin` + pre-answer stream recovery).
+
+## 2026-12-13 — `ARCH_U+` Unified Adaptive Brain, Interleaved Thinking, PPR Bridge Preservation, Macro/Market Context & Matrix Evidence Inspector
+
+- **Unified Adaptive Brain (`ARCH_U+`, `unified_brain.py`, `working_state.py`, `skill_catalog.py`, `chat_orchestrator.py`)**:
+  - Replaced rigid 2-phase Mini-Reader synthesis with a single unified Story-First adaptive orchestrator preserving full context across turns, paired with a 13-tool bus, WorkingState ledger, Group C analysis method cards, and hybrid 2-tier Interleaved Thinking (`DeepSeek-V4-Flash` `thinking={"type": "enabled"}` on deep/analytical turns; fast 0-thinking paths for narrow fact lookups & buy/sell boundary guards cutting simple-query cost by ~74%).
+  - Upgraded Tier-0 Decision Router default from deprecated `nace-ai/drex-max-finance` / `nace-ai/drex-max` to **`nace-ai/drex-max-v2`** (`https://api.deepinfra.com/v1/decisions`, `$0.06/1M` input / `$0.00` output) with automatic legacy migration in `config.py` and `settings_service.py`.
+- **Cross-Document PPR Preservation & 0-Token Context Hydrators (`reranker_client.py`, `research_tools.py`)**:
+  - Fixed `bounded_pool = items[:24]` truncation in `CrossEncoderRerankerClient` by reserving up to 4 PPR bridge slots (`protect_ppr_bridges=True, min_ppr_bridges=2`) so cross-document HippoRAG bridges survive reranking.
+  - Wired 0-token Story Spine (`load_pit_structural_pointers`) and 0-token `<MACRO_AND_MARKET_CONTEXT>` (`fetch_pit_market_and_macro_tape` + exact `bps` rate deltas + 5Y historical valuation percentiles / foreign room / insider flows + `macro_sensitivity_snapshots` KG hops) + on-demand `get_macro_context` tool into `ARCH_U+` with zero overhead on narrow fact lookups.
+- **Structured Follow-Ups & Responsive Evidence Inspector (`schemas/research_chat.py`, `sagResearchChat.service.ts`, `ChatColumn.tsx`, `InspectorTablesCalcTab.tsx`, `researchChatHelpers.ts`)**:
+  - Isolated `<FOLLOW_UPS>...</FOLLOW_UPS>` extraction into `metadata.follow_up_suggestions` before Stage 7 (persisted verbatim in existing PostgreSQL JSONB with 0 Prisma migrations) and rendered as clickable next-step buttons.
+  - Replaced cramped 2-column raw `fact_sheet` tiles in the `420px` Evidence Inspector drawer with a sticky-header/sticky-column scrollable Vietnamese financial matrix (`Chỉ tiêu × Kỳ`, scaled to `tỷ đồng`) and clean single-column formatted `CALC-#` / Macro cards.
+
 
 
 

@@ -154,7 +154,7 @@ def test_env_example_templates_validate_cleanly(monkeypatch) -> None:
         assert loaded.rerank_provider == "deepinfra"
         assert loaded.rerank_model == "Qwen/Qwen3-Reranker-0.6B"
         assert loaded.decision_provider == "deepinfra"
-        assert loaded.decision_model == "nace-ai/drex-max"
+        assert loaded.decision_model == "nace-ai/drex-max-v2"
         assert loaded.r2_bucket_name == "aiinvest-bctc-prod"
 
     bare = Settings(_env_file=None)
@@ -162,12 +162,13 @@ def test_env_example_templates_validate_cleanly(monkeypatch) -> None:
     assert bare.sag_qdrant_shared_collection == "aiinvest_search_units"
     assert bare.rerank_provider == "deepinfra"
     assert bare.decision_provider == "deepinfra"
-    assert bare.decision_model == "nace-ai/drex-max"
+    assert bare.decision_model == "nace-ai/drex-max-v2"
     assert bare.effective_decision_api_key is None
     assert bare.effective_decision_base_url == "https://api.deepinfra.com/v1"
+    assert bare.effective_decision_url == "https://api.deepinfra.com/v1/decisions"
     auto_di = Settings(_env_file=None, llm_api_key="di-live-key", decision_model="Kev-4b")
     assert auto_di.decision_provider == "deepinfra"
-    assert auto_di.decision_model == "nace-ai/drex-max"
+    assert auto_di.decision_model == "nace-ai/drex-max-v2"
     assert auto_di.effective_decision_api_key == "di-live-key"
 
 

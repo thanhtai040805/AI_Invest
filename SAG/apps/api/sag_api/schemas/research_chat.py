@@ -85,6 +85,15 @@ class LinkedSessionItem(BaseModel):
     staleness_reason: str | None = None
 
 
+class SelectedExcerptInput(BaseModel):
+    """Highlighted text excerpt from a prior AI answer for passive follow-up (`E4.3`)."""
+
+    text: str = Field(min_length=1, max_length=2000)
+    source_message_id: str | None = Field(default=None, max_length=128)
+    citation_ids: list[str] = Field(default_factory=list, max_length=16)
+    calc_ids: list[str] = Field(default_factory=list, max_length=16)
+
+
 class ResearchChatStreamRequest(BaseModel):
     query: str = Field(min_length=1, max_length=4000)
     session_id: str | None = Field(default=None, max_length=128)
@@ -95,6 +104,7 @@ class ResearchChatStreamRequest(BaseModel):
     enable_kg: bool = True
     memory_mode: Literal["auto", "read_only", "incognito"] = "auto"
     user_portfolio_snapshot: UserPortfolioSnapshot | None = None
+    selected_excerpt: SelectedExcerptInput | None = None
     history: list[ChatHistoryMessage] = Field(default_factory=list, max_length=120)
 
     @field_validator("ticker", mode="before")
@@ -251,6 +261,7 @@ class ResearchChatMetadata(BaseModel):
     linked_sessions: list[LinkedSessionItem] = Field(default_factory=list)
     portfolio_snapshot_used: bool = False
     session_rolling_summary: str | None = None
+    follow_up_suggestions: list[str] = Field(default_factory=list)
     telemetry: ResearchTelemetry = Field(default_factory=ResearchTelemetry)
 
 

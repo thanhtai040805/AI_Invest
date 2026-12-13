@@ -396,9 +396,10 @@ def test_codemode_progressive_skill_discovery_and_ast_sandbox_bounding() -> None
     catalog_prompt = cm.render_compact_sdk_header()
     assert len(catalog_prompt) < 2800, "Compact SDK header must stay tiny (< ~700 tokens)"
     desc = cm.describe_skills(["portfolio_role_and_jv_sizing"])
-    assert "bound_range" in desc
+    assert "QUY TẮC D1" in desc
+    assert "0.025" not in desc and "0.045" not in desc
 
-    # 2) Multi-step script with intermediate variable assignment + bounding range -> emits Stage-7 [CALC-*]
+    # 2) GroundedCodeMode v2 (Decision D1): grounded attributable revenue succeeds, ungrounded 0.025/0.045 margins REJECTED!
     out = cm.execute_script(
         steps=[
             {
@@ -410,26 +411,26 @@ def test_codemode_progressive_skill_discovery_and_ast_sandbox_bounding() -> None
             {
                 "var": "erablue_npat_low_share",
                 "formula": "(erablue_attr_rev_vnd * 0.025) / mwg_npat_2025_vnd",
-                "description": "Chặn dưới lợi nhuận EraBlue 2030 (biên ròng 2.5%) so với LNST 2025 MWG",
+                "description": "Chặn dưới lợi nhuận EraBlue 2030 (biên ròng tự đặt 2.5% - phải bị chặn!)",
                 "format_style": "percent",
             },
             {
                 "var": "erablue_npat_high_share",
                 "formula": "(erablue_attr_rev_vnd * 0.045) / mwg_npat_2025_vnd",
-                "description": "Chặn trên lợi nhuận EraBlue 2030 (biên ròng 4.5%) so với LNST 2025 MWG",
+                "description": "Chặn trên lợi nhuận EraBlue 2030 (biên ròng tự đặt 4.5% - phải bị chặn!)",
                 "format_style": "percent",
             },
         ]
     )
-    assert len(out.calc_traces) == 3
-    low_pct = out.values["erablue_npat_low_share"] * 100
-    high_pct = out.values["erablue_npat_high_share"] * 100
-    c2_id = out.calc_traces[1]["calc_id"]
-    c3_id = out.calc_traces[2]["calc_id"]
+    assert len(out.calc_traces) == 1
+    assert len(out.errors) == 2
+    assert all("REJECTED_UNGROUNDED_CONSTANT" in e for e in out.errors)
+    c1_id = out.calc_traces[0]["calc_id"]
+    attr_rev = out.calc_traces[0]["formatted"]
 
     draft = (
-        f"Ngay cả với biên ròng ngành điện máy 2,5%–4,5%, phần lợi nhuận quy thuộc 45% EraBlue năm 2030 "
-        f"tương đương {low_pct:.2f}% [{c2_id}] đến {high_pct:.2f}% [{c3_id}] LNST FY2025 của MWG."
+        f"Quy mô doanh thu quy thuộc 45% EraBlue năm 2030 đạt {attr_rev} VND [{c1_id}]; "
+        "do báo cáo không công bố biên ròng riêng nên không tự giả định biên lợi nhuận."
     )
     audit = verify_numeric_claims_against_evidence(
         answer_text=draft,

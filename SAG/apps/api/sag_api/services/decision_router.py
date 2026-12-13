@@ -963,7 +963,7 @@ async def aroute_research_query(
                 session_state=session_state,
             )
 
-    url = f"{settings.effective_decision_base_url.rstrip('/')}/systemone"
+    url = settings.effective_decision_url
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
@@ -1123,7 +1123,7 @@ def route_query(query: str, context: dict[str, Any] | None = None) -> dict[str, 
 
     try:
         response = httpx.post(
-            f"{settings.effective_decision_base_url.rstrip('/')}/systemone",
+            settings.effective_decision_url,
             headers={
                 "Authorization": f"Bearer {api_key}",
                 "Content-Type": "application/json",

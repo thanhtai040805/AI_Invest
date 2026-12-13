@@ -9,11 +9,14 @@ can run multiple tools simultaneously with zero SQLAlchemy `AsyncSession` concur
 from __future__ import annotations
 
 import json
+import logging
 import time
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 from sag_agent.tools import AgentTool, ToolContext, ToolRegistry, function_tool
+
+_logger = logging.getLogger(__name__)
 from sag_agent.types import ToolExecutionMode, ToolResult, ToolRisk
 from sag_api.research.calculator import CalculatorError, FinancialCalculator, FormatStyle
 from sag_api.research.financial_metrics_store import (
@@ -548,6 +551,8 @@ async def _execute_disclosure_search(
         target_tickers=target_tickers,
         protect_table_cards=True,
         min_table_cards=1,
+        protect_ppr_bridges=True,
+        min_ppr_bridges=2,
         reranker=ctx.reranker,
     )
 
@@ -617,8 +622,10 @@ async def _execute_disclosure_search(
         heading = str(getattr(sec, "heading", "") or "").strip()
         body = str(getattr(sec, "content", "") or "").strip()[:DISCLOSURE_CHUNK_CHAR_LIMIT]
         tbl_tag = f" | table_id={tid}" if tid else ""
+        sec_hops = int(getattr(sec, "hipporag_hops", 0) or 0)
+        ppr_tag = f" | CẦU NỐI LAN TRUYỀN XUYÊN TÀI LIỆU (hop={sec_hops})" if sec_hops >= 1 else ""
         lines.append(
-            f"[{cid}] ({tk} | {origin_disp} | {slot}{period_tag} | trang {page} | pub={pub}{tbl_tag}) {heading}\n{body}"
+            f"[{cid}] ({tk} | {origin_disp} | {slot}{period_tag} | trang {page} | pub={pub}{tbl_tag}{ppr_tag}) {heading}\n{body}"
         )
         selected_documents.append(
             {
@@ -632,6 +639,7 @@ async def _execute_disclosure_search(
                 "score": round(float(getattr(sec, "score", 0.0) or 0.0), 3),
                 "evidence_origin": origin,
                 "table_id": str(tid) if tid else None,
+                "hipporag_hops": sec_hops,
             }
         )
 
@@ -897,6 +905,7 @@ async def hydrate_financial_tables_tool(
 
     async with ctx.session_factory() as isolated_session:
         store = ctx.table_store_override or SQLAlchemyTableStore(isolated_session)
+        fetch_limit = 40 if (not table_ids and stmt_kind != "ALL") else None
         tables = await store.get_tables(
             table_ids=table_ids,
             tickers=target_tickers,
@@ -905,6 +914,7 @@ async def hydrate_financial_tables_tool(
             fiscal_year=fy_filter,
             fiscal_quarter=fq_filter,
             sub_doc_slot=slot_raw,
+            limit=fetch_limit,
         )
 
     if fy_filter is not None:
@@ -1911,6 +1921,581 @@ async def recall_session_memory_tool(
     )
 
 
+@function_tool(
+    name="load_analysis_method",
+    label="Định khung phương pháp phân tích",
+    description=(
+        "Nạp đúng 1 thẻ phương pháp phân tích doanh nghiệp (Nhóm C1–C5) từ kho kỹ năng tiến cấp "
+        "khi gặp bài toán tách đóng góp tăng trưởng, bẫy cơ cấu biên (mix shift), tách M&A organic, "
+        "ranh giới liên doanh (<50%), khoản bất thường, chất lượng CFO hay chu kỳ Capex."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "method_id": {
+                "type": "string",
+                "enum": [
+                    "business_model_and_unit_economics",
+                    "growth_contribution_vs_share",
+                    "mix_shift_margin",
+                    "organic_vs_acquisition_bridge",
+                    "oneoff_tax_and_period_boundary",
+                    "cfo_vs_npat_quality",
+                    "capex_cycle_and_depreciation",
+                    "jv_ownership_and_breakeven",
+                    "debt_leverage_and_coverage",
+                    "conditional_threshold_and_comparison",
+                ],
+                "description": "Mã thẻ phương pháp phân tích cần nạp.",
+            }
+        },
+        "required": ["method_id"],
+        "additionalProperties": False,
+    },
+    risk=ToolRisk.READ_ONLY,
+    execution_mode=ToolExecutionMode.PARALLEL,
+    timeout_seconds=2.0,
+)
+async def load_analysis_method_tool(
+    arguments: Mapping[str, Any],
+    tool_ctx: ToolContext,
+) -> ToolResult:
+    from sag_api.research.skill_catalog import load_method_card
+
+    ctx = _require_ctx(tool_ctx)
+    method_id = str(arguments.get("method_id") or "").strip()
+    card_text = load_method_card(method_id)
+    found = not card_text.startswith("STATUS=NOT_FOUND")
+    await ctx.evidence.record_tool_trace(
+        {
+            "tool": "load_analysis_method",
+            "method_id": method_id,
+            "status": "LOADED" if found else "NOT_FOUND",
+        }
+    )
+    return ToolResult(
+        content=card_text,
+        details={"method_id": method_id, "status": "LOADED" if found else "NOT_FOUND"},
+    )
+
+
+@function_tool(
+    name="run_grounded_calc",
+    label="Tính toán và kiểm chứng chỉ tiêu",
+    description=(
+        "Chạy batch tối đa 12 bước tính toán Python có kiểm nguồn (GroundedCodeMode v2): "
+        "chặn hằng số bịa ngoài nguồn (như tự đặt biên 2,5%–4,5% hay chia tùy ý), từ chối mẫu số 0, "
+        "tự chuẩn hóa lỗi nhân đôi % và hỗ trợ truyền biến trung gian qua các bước. "
+        "Chỉ dùng cho các phép kiểm chứng chuyên sâu chưa có sẵn trong `<CORE_FINANCIAL_SNAPSHOT>`."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "ticker": {"type": "string", "description": "Mã cổ phiếu sở hữu phép tính."},
+            "inputs": {
+                "type": "object",
+                "description": (
+                    "BẮT BUỘC: Từ điển các biến số nguồn {tên_biến: số} trích từ BCTC/thuyết minh/đề bài "
+                    "(VD {'gpm_total_prev': 0.2, 'gpm_total_curr': 0.226, 'share_a_prev': 0.5, 'share_a_curr': 0.7, 'gpm_a_prev': 0.3})."
+                ),
+            },
+            "steps": {
+                "type": "array",
+                "maxItems": 12,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "var": {"type": "string"},
+                        "formula": {"type": "string"},
+                        "description": {"type": "string"},
+                        "format_style": {
+                            "type": "string",
+                            "enum": ["percent", "signed_percent", "bps", "number", "ratio"],
+                        },
+                    },
+                    "required": ["var", "formula", "description", "format_style"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        "required": ["inputs", "steps"],
+        "additionalProperties": False,
+    },
+    risk=ToolRisk.READ_ONLY,
+    execution_mode=ToolExecutionMode.PARALLEL,
+    timeout_seconds=5.0,
+)
+async def run_grounded_calc_tool(
+    arguments: Mapping[str, Any],
+    tool_ctx: ToolContext,
+) -> ToolResult:
+    from sag_api.research.sag_codemode import StoryProofCodeMode
+
+    ctx = _require_ctx(tool_ctx)
+    started = time.perf_counter()
+    ticker = str(arguments.get("ticker") or "*").strip().upper() or "*"
+    raw_inputs = arguments.get("inputs")
+    steps = arguments.get("steps") or []
+
+    # Merge any prior verified calc results + supplied grounded inputs
+    vars_pool: dict[str, float] = {}
+    for prev_tr in ctx.evidence.calculator_traces:
+        for k_in, v_in in (prev_tr.get("inputs") or {}).items():
+            if isinstance(v_in, Mapping) and isinstance(v_in.get("value"), (int, float)):
+                if k_in.isidentifier() and not k_in.startswith("_"):
+                    vars_pool[k_in] = float(v_in["value"])
+        if isinstance(prev_tr.get("result"), (int, float)):
+            prev_var = str(prev_tr.get("var_name") or "").strip()
+            if prev_var and prev_var.isidentifier() and not prev_var.startswith("_"):
+                vars_pool[prev_var] = float(prev_tr["result"])
+    if isinstance(raw_inputs, Mapping):
+        for k, v in raw_inputs.items():
+            if isinstance(k, str) and k.isidentifier() and not k.startswith("_"):
+                if isinstance(v, Mapping) and isinstance(v.get("value"), (int, float)):
+                    vars_pool[k] = float(v["value"])
+                elif isinstance(v, (int, float)) and not isinstance(v, bool):
+                    vars_pool[k] = float(v)
+
+    cm = StoryProofCodeMode(
+        ticker=ticker,
+        variables=vars_pool,
+        calc_id_offset=len(ctx.evidence.calculator_traces),
+        enforce_grounded_constants=True,
+        reject_zero_denominator=True,
+    )
+    res = cm.execute_script(steps)
+    lines: list[str] = []
+    saved_traces: list[dict[str, Any]] = []
+    for st, td in zip(steps[: len(res.calc_traces)], res.calc_traces, strict=False):
+        if isinstance(st, Mapping) and st.get("var"):
+            td["var_name"] = str(st["var"])
+        saved = await ctx.evidence.register_calculator_trace(td)
+        saved_traces.append(saved)
+        coerced_note = " [tự chuẩn hóa đơn vị số tuyệt đối thay vì %]" if td.get("unit_coerced") else ""
+        lines.append(
+            f"[{saved['calc_id']}] {saved['description']}: {saved['formatted']}{coerced_note} "
+            f"(formula=`{saved['formula']}`)"
+        )
+    for err in res.errors:
+        lines.append(err)
+
+    elapsed_ms = int((time.perf_counter() - started) * 1000)
+    await ctx.evidence.record_tool_trace(
+        {
+            "tool": "run_grounded_calc",
+            "duration_ms": elapsed_ms,
+            "steps_executed": len(saved_traces),
+            "errors_count": len(res.errors),
+        }
+    )
+    return ToolResult(
+        content="\n".join(lines) if lines else "Không có phép tính hợp lệ được thực thi.",
+        details={"traces": saved_traces, "errors": list(res.errors)},
+    )
+
+
+_MACRO_DISPLAY_ORDER: tuple[tuple[str, str, str], ...] = (
+    ("vninbr_interbank_rate", "Lãi suất liên ngân hàng VNIBOR", "%"),
+    ("refinancing_rate", "Lãi suất tái cấp vốn SBV", "%"),
+    ("discount_rate", "Lãi suất tái chiết khấu SBV", "%"),
+    ("lending_rate_12m_big4", "Lãi suất cho vay 12T Big4", "%"),
+    ("lending_rate_12m_commercial", "Lãi suất cho vay 12T NHTM", "%"),
+    ("usd_vnd_exchange", "Tỷ giá USD/VND", "VND/USD"),
+    ("cpi", "CPI YoY (GSO)", "%"),
+    ("oil_price_brent", "Giá dầu Brent", "USD/bbl"),
+    ("usd_10y_yield", "Lợi suất TPCP Mỹ 10Y", "%"),
+    ("usd_index", "Chỉ số DXY", "điểm"),
+    ("vix", "Chỉ số biến động VIX", "điểm"),
+    ("gold_price_vnd", "Giá vàng VND", "VND/lượng"),
+)
+
+
+async def build_macro_and_market_brief(
+    ctx: ResearchToolContext,
+    tickers: Sequence[str] = (),
+    *,
+    macro_factor: str = "",
+    include_company_signals: bool = True,
+) -> tuple[str, dict[str, Any]]:
+    """0-Token PIT Macro + Market Regime + 5Y Historical Valuation / Foreign Flow / Insider / Macro-KG hydrator.
+
+    Reuses `core_reader.fetch_pit_market_and_macro_tape` and `SQLAlchemyKGStore` macro snapshots, registering
+    compact `[CALC-#]` traces and `[KG:MACRO|...]` hops so every cited number passes Stage 7 cleanly.
+    """
+    clean_tks = [str(t).strip().upper() for t in tickers if str(t).strip()][:3]
+    lines: list[str] = []
+    macro_count = 0
+    company_sig_count = 0
+    kg_macro_hops: list[dict[str, Any]] = []
+
+    tape: dict[str, Any] = {}
+    if ctx.core_reader is not None and hasattr(ctx.core_reader, "fetch_pit_market_and_macro_tape"):
+        try:
+            tape = await ctx.core_reader.fetch_pit_market_and_macro_tape(
+                ctx.as_of_date,
+                tickers=clean_tks if include_company_signals else (),
+            )
+        except Exception as exc:  # noqa: BLE001
+            _logger.warning("Macro tape fetch degraded (%s): %s", type(exc).__name__, exc)
+            tape = {}
+
+    # 1) Global Macro & Market Regime Tape (`[CALC-#]` with ticker="*")
+    raw_macro = tape.get("macro") if isinstance(tape.get("macro"), Mapping) else {}
+    macro_parts: list[str] = []
+    macro_inputs: dict[str, Any] = {}
+    for mk, vi_name, default_u in _MACRO_DISPLAY_ORDER:
+        rec = raw_macro.get(mk)
+        if not isinstance(rec, Mapping) or rec.get("latest") is None:
+            continue
+        val = float(rec["latest"])
+        obs_d = str(rec.get("date") or "")
+        u = str(rec.get("unit") or default_u).strip()
+        if mk == "gold_price_vnd":
+            val_tr = round(val / 1e6, 2)
+            val_str = f"{val_tr:,.2f} triệu VND/lượng"
+            macro_inputs[mk] = {"value": val_tr, "unit": "VND"}
+        elif mk == "usd_vnd_exchange":
+            val_str = f"{val:,.0f} VND/USD"
+            macro_inputs[mk] = {"value": val, "unit": "VND"}
+        elif "%" in u:
+            val_str = f"{val:.2f}%"
+            macro_inputs[mk] = {"value": val, "unit": "%"}
+        else:
+            val_str = f"{val:,.2f} {u}".strip()
+            macro_inputs[mk] = {"value": val, "unit": "raw"}
+        is_rate_indicator = "%" in u and any(
+            tok in mk for tok in ("rate", "yield", "vninbr", "vnintr", "cpi")
+        )
+        chg_bits: list[str] = []
+        for hk, hlbl in (("change_1m_pct", "1T"), ("change_3m_pct", "3T"), ("change_1y_pct", "1N")):
+            cv = rec.get(hk)
+            if isinstance(cv, (int, float)) and abs(float(cv)) >= 0.005:
+                rel_pct = round(float(cv) * 100.0, 1)
+                macro_inputs[f"{mk}_{hk}"] = {"value": round(float(cv) * 100.0, 2), "unit": "%"}
+                if is_rate_indicator and val > 0.0 and (1.0 + float(cv)) > 0.05:
+                    delta_pp = val * float(cv) / (1.0 + float(cv))
+                    delta_bps = int(round(delta_pp * 100.0))
+                    if abs(delta_bps) >= 5:
+                        chg_bits.append(f"{hlbl} {delta_bps:+d} bps ({rel_pct:+.1f}%)")
+                        macro_inputs[f"{mk}_{hk}_bps"] = {"value": abs(delta_bps), "unit": "bps"}
+                        continue
+                chg_bits.append(f"{hlbl} {rel_pct:+.1f}%")
+        chg_txt = f" ({', '.join(chg_bits)})" if chg_bits else ""
+        macro_parts.append(f"{vi_name}: {val_str}{chg_txt} [{obs_d}]")
+        macro_count += 1
+
+    # Market regime + VN-Index + foreign flow summary
+    mkt_bits: list[str] = []
+    vni = tape.get("vnindex_close")
+    if isinstance(vni, (int, float)):
+        r1m = tape.get("vnindex_ret_1m")
+        r3m = tape.get("vnindex_ret_3m")
+        ret_s = []
+        if isinstance(r1m, (int, float)):
+            ret_s.append(f"1T {r1m * 100:+.1f}%")
+            macro_inputs["vnindex_ret_1m"] = {"value": round(r1m * 100, 2), "unit": "%"}
+        if isinstance(r3m, (int, float)):
+            ret_s.append(f"3T {r3m * 100:+.1f}%")
+            macro_inputs["vnindex_ret_3m"] = {"value": round(r3m * 100, 2), "unit": "%"}
+        mkt_bits.append(f"VN-Index {vni:,.2f}" + (f" ({', '.join(ret_s)})" if ret_s else ""))
+        macro_inputs["vnindex_close"] = {"value": vni, "unit": "raw"}
+    reg = tape.get("regime") if isinstance(tape.get("regime"), Mapping) else {}
+    if reg.get("current_regime"):
+        br = reg.get("breadth_above_ma50_pct")
+        br_txt = f", độ rộng trên MA50 {float(br):.1f}%" if isinstance(br, (int, float)) else ""
+        if isinstance(br, (int, float)):
+            macro_inputs["breadth_ma50_pct"] = {"value": round(float(br), 2), "unit": "%"}
+        mkt_bits.append(f"Trạng thái thị trường: {reg['current_regime']}{br_txt}")
+    fn5 = tape.get("foreign_net_5d_vnd")
+    fn20 = tape.get("foreign_net_20d_vnd")
+    if isinstance(fn5, (int, float)) or isinstance(fn20, (int, float)):
+        fb: list[str] = []
+        if isinstance(fn5, (int, float)):
+            v5 = round(fn5 / 1e9, 1)
+            fb.append(f"5 phiên {v5:+,.1f} tỷ")
+            macro_inputs["foreign_net_5d_bn"] = {"value": v5, "unit": "VND"}
+        if isinstance(fn20, (int, float)):
+            v20 = round(fn20 / 1e9, 1)
+            fb.append(f"20 phiên {v20:+,.1f} tỷ")
+            macro_inputs["foreign_net_20d_bn"] = {"value": v20, "unit": "VND"}
+        mkt_bits.append("Khối ngoại toàn sàn: " + ", ".join(fb))
+
+    if macro_parts or mkt_bits:
+        macro_summary_txt = " | ".join([*macro_parts, *mkt_bits])
+        saved_macro = await ctx.evidence.register_calculator_trace(
+            {
+                "ticker": "*",
+                "description": f"Bối cảnh vĩ mô & thị trường PIT (đến {ctx.as_of_date.isoformat()})",
+                "formula": "CORE_DB:macro_indicators+market_regimes+foreign_flow",
+                "inputs": macro_inputs,
+                "result": None,
+                "formatted": macro_summary_txt,
+            }
+        )
+        mcid = saved_macro["calc_id"]
+        lines.append(f"### Bối cảnh vĩ mô & Thị trường PIT [{mcid}]")
+        if macro_parts:
+            lines.append("- " + "; ".join(macro_parts))
+        if mkt_bits:
+            lines.append("- " + " | ".join(mkt_bits))
+        ff_sec = tape.get("foreign_net_5d_by_sector")
+        if isinstance(ff_sec, Mapping) and ff_sec:
+            sorted_sec = sorted(
+                ((k, float(v) / 1e9) for k, v in ff_sec.items() if isinstance(v, (int, float))),
+                key=lambda kv: -kv[1],
+            )
+            top_buy = [f"{k} {v:+,.1f} tỷ" for k, v in sorted_sec[:3] if v > 0]
+            top_sell = [f"{k} {v:+,.1f} tỷ" for k, v in sorted_sec[-3:] if v < 0]
+            if top_buy or top_sell:
+                lines.append(
+                    f"- Khối ngoại theo ngành (5 phiên) [{mcid}]: "
+                    + (f"Mua ròng: {', '.join(top_buy)}" if top_buy else "")
+                    + (" | " if top_buy and top_sell else "")
+                    + (f"Bán ròng: {', '.join(top_sell)}" if top_sell else "")
+                )
+
+    # 2) Per-ticker Market / 5Y Historical Valuation / Foreign Room / Insider Signals (`[CALC-#]` with ticker=tk)
+    comp_sigs = tape.get("company_signals") if isinstance(tape.get("company_signals"), Mapping) else {}
+    if include_company_signals and clean_tks:
+        for tk in clean_tks:
+            sig = comp_sigs.get(tk)
+            if not isinstance(sig, Mapping) or not sig:
+                continue
+            s_bits: list[str] = []
+            s_inputs: dict[str, Any] = {}
+            px = sig.get("latest_price_vnd")
+            if isinstance(px, (int, float)):
+                s_bits.append(f"Giá {px:,.0f} VND")
+                s_inputs["latest_price_vnd"] = {"value": px, "unit": "VND"}
+            pe_p = sig.get("pe_5y_pctile")
+            pe_m = sig.get("pe_5y_median")
+            if isinstance(pe_p, (int, float)) and isinstance(pe_m, (int, float)):
+                s_bits.append(f"P/E ở phân vị {pe_p * 100:.1f}% lịch sử 5 năm (trung vị {pe_m:.2f}x)")
+                s_inputs["pe_5y_pctile"] = {"value": round(pe_p * 100, 1), "unit": "%"}
+                s_inputs["pe_5y_median"] = {"value": round(pe_m, 2), "unit": "x"}
+            pb_p = sig.get("pb_5y_pctile")
+            pb_m = sig.get("pb_5y_median")
+            if isinstance(pb_p, (int, float)) and isinstance(pb_m, (int, float)):
+                s_bits.append(f"P/B ở phân vị {pb_p * 100:.1f}% lịch sử 5 năm (trung vị {pb_m:.2f}x)")
+                s_inputs["pb_5y_pctile"] = {"value": round(pb_p * 100, 1), "unit": "%"}
+                s_inputs["pb_5y_median"] = {"value": round(pb_m, 2), "unit": "x"}
+            fo = sig.get("foreign_ownership_pct")
+            fr = sig.get("foreign_room_remaining")
+            fn20_tk = sig.get("foreign_net_20d_vnd")
+            if isinstance(fo, (int, float)):
+                room_s = f", room còn {fr:.1f}%" if isinstance(fr, (int, float)) else ""
+                fn_s = f", mua/bán ròng 20 phiên {fn20_tk / 1e9:+,.1f} tỷ" if isinstance(fn20_tk, (int, float)) else ""
+                s_bits.append(f"Sở hữu ngoại {fo:.1f}%{room_s}{fn_s}")
+                s_inputs["foreign_ownership_pct"] = {"value": round(fo, 2), "unit": "%"}
+                if isinstance(fr, (int, float)):
+                    s_inputs["foreign_room_remaining"] = {"value": round(fr, 2), "unit": "%"}
+                if isinstance(fn20_tk, (int, float)):
+                    s_inputs["foreign_net_20d_bn"] = {"value": round(fn20_tk / 1e9, 1), "unit": "VND"}
+            ins_net = sig.get("insider_net_shares_6m")
+            ins_b = int(sig.get("insider_buy_events_6m") or 0)
+            ins_s = int(sig.get("insider_sell_events_6m") or 0)
+            if isinstance(ins_net, (int, float)) and (ins_b > 0 or ins_s > 0):
+                dir_lbl = "mua ròng" if ins_net > 0 else ("bán ròng" if ins_net < 0 else "cân bằng")
+                s_bits.append(f"Giao dịch nội bộ 6T: {dir_lbl} {abs(ins_net):,.0f} cp ({ins_b} mua / {ins_s} bán)")
+                s_inputs["insider_net_shares_6m"] = {"value": abs(ins_net), "unit": "raw"}
+            div_vnd = sig.get("cash_dividend_12m_vnd")
+            div_y = sig.get("cash_dividend_yield_12m")
+            if isinstance(div_vnd, (int, float)) and div_vnd > 0:
+                dy_s = f" (tỷ suất {div_y * 100:.2f}%)" if isinstance(div_y, (int, float)) else ""
+                s_bits.append(f"Cổ tức tiền mặt 12T: {div_vnd:,.0f} VND/cp{dy_s}")
+                s_inputs["cash_dividend_12m_vnd"] = {"value": div_vnd, "unit": "VND"}
+                if isinstance(div_y, (int, float)):
+                    s_inputs["cash_dividend_yield_pct"] = {"value": round(div_y * 100, 2), "unit": "%"}
+            dil = sig.get("stock_dilution_ratio_2y")
+            if isinstance(dil, (int, float)) and dil > 0.01:
+                s_bits.append(f"Pha loãng/chia cổ phiếu 2N: {dil * 100:.1f}%")
+                s_inputs["stock_dilution_2y_pct"] = {"value": round(dil * 100, 1), "unit": "%"}
+            beta1 = sig.get("beta_1y")
+            mdd1 = sig.get("max_drawdown_1y")
+            if isinstance(beta1, (int, float)) and isinstance(mdd1, (int, float)):
+                s_bits.append(f"Beta 1N {beta1:.2f}x, Max Drawdown 1N {mdd1 * 100:.1f}%")
+                s_inputs["beta_1y"] = {"value": round(beta1, 2), "unit": "x"}
+                s_inputs["max_drawdown_1y_pct"] = {"value": round(abs(mdd1) * 100, 1), "unit": "%"}
+            if s_bits:
+                sig_txt = "; ".join(s_bits)
+                saved_sig = await ctx.evidence.register_calculator_trace(
+                    {
+                        "ticker": tk,
+                        "description": f"Tín hiệu thị trường, định giá lịch sử 5N, khối ngoại & nội bộ ({tk})",
+                        "formula": f"CORE_DB:market_signals({tk})",
+                        "inputs": s_inputs,
+                        "result": None,
+                        "formatted": sig_txt,
+                    }
+                )
+                lines.append(f"### Tín hiệu thị trường & Định giá lịch sử 5 năm — {tk} [{saved_sig['calc_id']}]")
+                lines.append("- " + sig_txt)
+                company_sig_count += 1
+
+    # 3) Macro Sensitivity Snapshots from SAG Knowledge Graph (`[KG:MACRO|...]`)
+    try:
+        async with ctx.session_factory() as isolated_session:
+            if isolated_session is not None or ctx.kg_store_override is not None:
+                from sag_api.research.market_pulse import _MACRO_LABEL_VI
+
+                store = ctx.kg_store_override or SQLAlchemyKGStore(isolated_session)
+                kg_lines: list[str] = []
+                seen_pairs: set[tuple[str, str]] = set()
+                for tk in clean_tks:
+                    sub = await store.get_subgraph_for_ticker(tk, ctx.as_of_date)
+                    for snap in (sub.get("macro_snapshots") or ())[:6]:
+                        mf = str(snap.get("macro_factor") or "").strip()
+                        if not mf or (mf, tk) in seen_pairs:
+                            continue
+                        seen_pairs.add((mf, tk))
+                        tier = str(snap.get("verification_tier") or "DOC_ONLY")
+                        m_vi = _MACRO_LABEL_VI.get(mf, mf)
+                        raw_b = snap.get("beta")
+                        eff_b = raw_b if (isinstance(raw_b, (int, float)) and abs(float(raw_b)) > 1e-9) else None
+                        hop = {
+                            "layer": "MACRO",
+                            "src_label": f"MACRO:{mf} ({m_vi})",
+                            "relation_type": "MACRO_SENSITIVE_TO",
+                            "dst_label": f"TICKER:{tk}",
+                            "beta": eff_b,
+                            "p_value": snap.get("p_value"),
+                            "fdr_q_value": snap.get("fdr_q_value"),
+                            "tercile_stable": snap.get("tercile_stable"),
+                            "verification_tier": tier,
+                            "effective_from": str(snap.get("effective_from") or ctx.as_of_date.isoformat()),
+                        }
+                        kg_macro_hops.append(hop)
+                        stat_s = (
+                            f"beta={eff_b:.3f}, p={float(snap['p_value']):.4f}"
+                            if eff_b is not None and isinstance(snap.get("p_value"), (int, float))
+                            else "ghi nhận tại thuyết minh rủi ro BCTC"
+                        )
+                        kg_lines.append(f"- [KG:MACRO|{tier}] {tk} nhạy cảm với {m_vi} ({stat_s})")
+
+                if macro_factor and hasattr(store, "get_tickers_by_macro_factor"):
+                    allowed_scope = ctx.available_tickers or ctx.principal.allowed_project_ids
+                    mf_rows = await store.get_tickers_by_macro_factor(
+                        macro_factor,
+                        ctx.as_of_date,
+                        allowed_tickers=allowed_scope,
+                        limit=10,
+                    )
+                    for row in mf_rows:
+                        r_tk = str(row.get("ticker") or "").upper()
+                        r_mf = str(row.get("macro_factor") or macro_factor)
+                        if not r_tk or (r_mf, r_tk) in seen_pairs:
+                            continue
+                        seen_pairs.add((r_mf, r_tk))
+                        tier = str(row.get("verification_tier") or "QUANT_ONLY")
+                        m_vi = _MACRO_LABEL_VI.get(r_mf, r_mf)
+                        dir_sign = row.get("direction_sign", 0)
+                        sign_lbl = "cùng chiều (+)" if dir_sign > 0 else ("ngược chiều (-)" if dir_sign < 0 else "nhạy cảm")
+                        hop = {
+                            "layer": "MACRO",
+                            "src_label": f"MACRO:{r_mf} ({m_vi})",
+                            "relation_type": "MACRO_SENSITIVE_TO",
+                            "dst_label": f"TICKER:{r_tk}",
+                            "beta": row.get("beta"),
+                            "p_value": row.get("p_value"),
+                            "fdr_q_value": row.get("fdr_q_value"),
+                            "tercile_stable": None,
+                            "verification_tier": tier,
+                            "effective_from": str(row.get("effective_from") or ctx.as_of_date.isoformat()),
+                        }
+                        kg_macro_hops.append(hop)
+                        kg_lines.append(
+                            f"- [KG:MACRO|{tier}] {r_tk} biến động {sign_lbl} theo {m_vi} "
+                            f"(beta={row.get('beta')}, p={row.get('p_value')})"
+                        )
+
+                if kg_macro_hops:
+                    await ctx.evidence.register_graph_hops(kg_macro_hops)
+                    lines.append("### Độ nhạy vĩ mô từ Đồ thị Tri thức (KG)")
+                    lines.extend(kg_lines)
+    except Exception as exc:  # noqa: BLE001
+        _logger.warning("Macro KG sensitivity lookup degraded (%s): %s", type(exc).__name__, exc)
+
+    return "\n".join(lines).strip(), {
+        "macro_indicators_count": macro_count,
+        "company_signals_count": company_sig_count,
+        "kg_macro_hops_count": len(kg_macro_hops),
+        "kg_hops": kg_macro_hops[:8],
+    }
+
+
+@function_tool(
+    name="get_macro_context",
+    description=(
+        "Truy xuất dữ liệu vĩ mô PIT (lãi suất liên ngân hàng VNIBOR, lãi suất điều hành SBV, lãi vay Big4/NHTM, "
+        "tỷ giá USD/VND, CPI, giá dầu Brent, lợi suất US 10Y, DXY, VIX, VN-Index, chế độ thị trường, khối ngoại theo ngành), "
+        "tín hiệu định giá lịch sử 5 năm / room ngoại / giao dịch nội bộ của doanh nghiệp, và độ nhạy vĩ mô từ Đồ thị Tri thức."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "tickers": {
+                "type": "array",
+                "items": {"type": "string"},
+                "maxItems": 3,
+                "description": "Danh sách mã cần kiểm tra tín hiệu định giá 5 năm, khối ngoại, nội bộ và độ nhạy vĩ mô (tùy chọn).",
+            },
+            "macro_factor": {
+                "type": "string",
+                "description": (
+                    "Tên biến vĩ mô cần quét các mã nhạy cảm trên sàn (tùy chọn), ví dụ: "
+                    "'vninbr_interbank_rate', 'vnintr_interest_rate', 'usd_vnd_exchange', 'oil_price_brent', 'usd_10y_yield', 'vix'."
+                ),
+            },
+        },
+        "additionalProperties": False,
+    },
+    risk=ToolRisk.READ_ONLY,
+    execution_mode=ToolExecutionMode.PARALLEL,
+    timeout_seconds=12.0,
+)
+async def get_macro_context_tool(
+    arguments: Mapping[str, Any],
+    tool_ctx: ToolContext,
+) -> ToolResult:
+    ctx = _require_ctx(tool_ctx)
+    started = time.perf_counter()
+    raw_tks = [str(t).strip().upper() for t in (arguments.get("tickers") or ()) if str(t).strip()][:3]
+    macro_factor = str(arguments.get("macro_factor") or "").strip()
+    content, meta = await build_macro_and_market_brief(
+        ctx,
+        raw_tks,
+        macro_factor=macro_factor,
+        include_company_signals=bool(raw_tks),
+    )
+    elapsed_ms = int((time.perf_counter() - started) * 1000)
+    total_items = (
+        meta["macro_indicators_count"] + meta["company_signals_count"] + meta["kg_macro_hops_count"]
+    )
+    await ctx.evidence.record_tool_trace(
+        {
+            "tool": "get_macro_context",
+            "duration_ms": elapsed_ms,
+            "tickers": raw_tks,
+            "macro_factor": macro_factor or None,
+            "returned_count": total_items,
+        }
+    )
+    if not content:
+        return ToolResult(
+            content=f"STATUS=NOT_FOUND: Chưa có dữ liệu vĩ mô PIT khả dụng tại {ctx.as_of_date.isoformat()}.",
+            details={"status": "NOT_FOUND", "returned_count": 0, "duration_ms": elapsed_ms},
+        )
+    return ToolResult(
+        content=content,
+        details={
+            "status": "FOUND",
+            "returned_count": total_items,
+            "duration_ms": elapsed_ms,
+            "kg_hops": meta["kg_hops"],
+        },
+    )
+
+
 def build_research_tools() -> tuple[AgentTool, ...]:
     """Return the static 6-tool research bus tuple (constant order for LLM KV-cache prefix hits)."""
     return (
@@ -1920,6 +2505,33 @@ def build_research_tools() -> tuple[AgentTool, ...]:
         query_knowledge_graph_tool,
         run_financial_calculator_tool,
         recall_session_memory_tool,
+    )
+
+
+def build_unified_brain_tools() -> tuple[AgentTool, ...]:
+    """Return the `ARCH_U+` unified tool bus (filings/tables/KG/screener/memory + Core DB analyst tools + Group C skills + GroundedCodeMode v2)."""
+    from sag_api.research.tools.analyst_tools import (
+        check_plan_vs_actual_tool,
+        compare_peers_tool,
+        get_financial_statements_tool,
+        get_sector_kpis_tool,
+        scan_financial_risks_tool,
+    )
+
+    return (
+        search_corporate_filings_tool,
+        hydrate_financial_tables_tool,
+        get_financial_statements_tool,
+        get_sector_kpis_tool,
+        scan_financial_risks_tool,
+        check_plan_vs_actual_tool,
+        compare_peers_tool,
+        get_macro_context_tool,
+        query_knowledge_graph_tool,
+        screen_financial_universe_tool,
+        recall_session_memory_tool,
+        load_analysis_method_tool,
+        run_grounded_calc_tool,
     )
 
 

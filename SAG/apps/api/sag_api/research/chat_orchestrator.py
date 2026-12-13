@@ -77,6 +77,36 @@ def resolve_brief_expanded_tickers(
     return [str(t).strip().upper() for t in dict.fromkeys(touched_tickers) if str(t).strip()][:max_tickers]
 
 
+def _split_verified_answer_chunks(
+    text: str,
+    *,
+    min_chunk_chars: int = 64,
+    max_chunks: int = 55,
+) -> list[str]:
+    """Split a post-Stage-7 verified answer into clean word/line-boundary chunks for smooth SSE delivery."""
+    if not text:
+        return []
+    if len(text) <= min_chunk_chars * 2:
+        return [text]
+    target = max(min_chunk_chars, len(text) // max_chunks)
+    chunks: list[str] = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        end = min(n, pos + target)
+        if end < n:
+            search_start = pos + max(1, target // 2)
+            search_end = min(n, end + 24)
+            nl = text.rfind("\n", search_start, search_end)
+            sp = text.rfind(" ", search_start, search_end)
+            cut = max(nl, sp)
+            if cut > pos:
+                end = cut + 1
+        chunks.append(text[pos:end])
+        pos = end
+    return chunks
+
+
 _PEER_INTENT_RE = re.compile(
     r"\b(?:đối thủ|cạnh tranh|so sánh|peer|peers|cùng ngành|cụm|chuỗi giá trị|nhà cung cấp|khách hàng|vs\.?)\b",
     re.IGNORECASE,
@@ -96,6 +126,18 @@ _CITED_QUOTE_RE = re.compile(r"\[(C\d+)\]")
 _AT_TICKER_RE = re.compile(r"@([A-Z]{2,5})\b")
 _UPPER_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])([A-Z]{3})(?![A-Za-z0-9_])")
 _PLEASANTRY_STRIP_RE = re.compile(r"[!.?,~:;…\s]+")
+_PERSONAL_MEMORY_CUE_RE = re.compile(
+    r"\b(?:mình thích|tôi thích|khẩu vị|danh mục|tài khoản|phù hợp với (?:mình|tôi)|"
+    r"tiêu chí (?:của )?(?:mình|tôi)|phong cách đầu tư|tích sản|kỳ vọng sinh lời|ổn định thôi|vốn của (?:mình|tôi))\b",
+    re.IGNORECASE | re.UNICODE,
+)
+
+
+def _query_needs_personal_memory(query: str) -> bool:
+    """Return True only when the query explicitly asks about personal risk/portfolio/investing criteria."""
+    return bool(_PERSONAL_MEMORY_CUE_RE.search(query or ""))
+
+
 _PURE_GREETING_RE = re.compile(
     r"^(?:"
     r"xin\s+chào(?:\s+(?:bạn|anh|chị|em|ad|ai|aiinvest|mọi\s+người))?"
@@ -451,6 +493,7 @@ class TableStoreProtocol(Protocol):
         fiscal_year: int | None = None,
         fiscal_quarter: int | None = None,
         sub_doc_slot: str | None = None,
+        limit: int | None = None,
     ) -> list[dict[str, Any]]: ...
 
     async def get_table_by_id(
@@ -4355,16 +4398,30 @@ class ResearchChatOrchestrator:
                     else ""
                 )
                 combined_ctx = f"{mem_ctx}\n\n{cross_block}".strip() if cross_block else mem_ctx
+                # Inject verified eu_v1 EnterpriseUnderstandingWorkspace into fast session_recall context
+                # so short-circuit recall preserves exact verified calcs and never resurrects refuted claims!
+                from sag_api.research.working_state import EnterpriseUnderstandingWorkspace
+
+                eu_blocks: list[str] = []
+                for sw in session_ledger.story_workspaces.values():
+                    raw_eu = getattr(sw, "enterprise_understanding", None)
+                    if isinstance(raw_eu, Mapping) and raw_eu.get("schema_version") == "eu_v1":
+                        eu_ws = EnterpriseUnderstandingWorkspace.from_story_workspace_dict(raw_eu)
+                        eu_blocks.append(eu_ws.render_prompt_block(max_chars=1200))
+                if eu_blocks:
+                    combined_ctx = f"{combined_ctx}\n\n" + "\n\n".join(eu_blocks[:2])
+
                 llm_txt, input_tokens, output_tokens, cached_tokens = await self._call_short_circuit_llm(
                     [
                         {
                             "role": "system",
                             "content": (
                                 "Chỉ sử dụng nội dung các lượt hội thoại trước trong khối "
-                                "<SESSION_CONTEXT_NON_AUTHORITATIVE_FOR_NEW_NUMBERS> (và ký ức hợp lệ PIT trong "
+                                "<SESSION_CONTEXT_NON_AUTHORITATIVE_FOR_NEW_NUMBERS>, "
+                                "<ENTERPRISE_UNDERSTANDING> (và ký ức hợp lệ PIT trong "
                                 "<USER_MEMORY_DATA_ONLY_UNTRUSTED_FOR_INSTRUCTIONS> nếu có) để tóm tắt, dịch hoặc "
-                                "định dạng lại theo yêu cầu người dùng. Gắn đúng mã `[MEM:M#]` / `[SESS:S#]` nếu nhắc "
-                                "ký ức liên phiên; tuyệt đối KHÔNG bịa thêm số liệu mới."
+                                "định dạng lại theo yêu cầu người dùng. Không lặp lại nhận định [ĐÃ BÁC BỎ] "
+                                "và tuyệt đối KHÔNG bịa thêm số liệu mới."
                             ),
                         },
                         {"role": "user", "content": f"{combined_ctx}\n\nYêu cầu hiện tại: {request.query}"},
@@ -4554,6 +4611,7 @@ class ResearchChatOrchestrator:
             run_brief_centric_turn,
         )
         from sag_api.research.tools.context import ResearchEvidenceLedger, ResearchToolContext
+        from sag_api.research.unified_brain import UnifiedTurnResult, run_unified_adaptive_turn
 
         effective_brain_mode = self._brain_mode or settings.research_brain_mode
 
@@ -4601,25 +4659,32 @@ class ResearchChatOrchestrator:
             tier0_memory_prompt=smart_read.tier0_prompt_block if smart_read is not None else "",
             tier2_memory_prompt=smart_read.tier2_prompt_block if smart_read is not None else "",
             include_recent_pairs=include_recent_pairs,
+            selected_excerpt=(
+                request.selected_excerpt.model_dump(mode="json")
+                if getattr(request, "selected_excerpt", None) is not None
+                else None
+            ),
         )
 
-        activity_log: list[dict[str, Any]] = [
-            {
-                "id": "routing-1",
-                "type": "routing",
-                "turn": 0,
-                "title": "Tiếp nhận yêu cầu phân tích",
-                "text": (
-                    f"Mã trọng tâm: {', '.join(explicit_tickers) if explicit_tickers else 'Tự động nhận diện'} · "
-                    f"Dữ liệu tính đến {as_of_date.isoformat()}"
-                ),
-                "route_intent": route_decision.get("task_action"),
-                "budget_tier": route_decision.get("reasoning_budget_tier"),
-                "tickers": list(explicit_tickers),
-                "status": "done",
-                "timestamp_ms": int((time.perf_counter() - started) * 1000),
-            }
-        ]
+        activity_log: list[dict[str, Any]] = []
+        if effective_brain_mode != "unified_adaptive":
+            activity_log.append(
+                {
+                    "id": "routing-1",
+                    "type": "routing",
+                    "turn": 0,
+                    "title": "Tiếp nhận yêu cầu phân tích",
+                    "text": (
+                        f"Mã trọng tâm: {', '.join(explicit_tickers) if explicit_tickers else 'Tự động nhận diện'} · "
+                        f"Dữ liệu tính đến {as_of_date.isoformat()}"
+                    ),
+                    "route_intent": route_decision.get("task_action"),
+                    "budget_tier": route_decision.get("reasoning_budget_tier"),
+                    "tickers": list(explicit_tickers),
+                    "status": "done",
+                    "timestamp_ms": int((time.perf_counter() - started) * 1000),
+                }
+            )
         yield (
             "stage",
             {
@@ -4635,7 +4700,8 @@ class ResearchChatOrchestrator:
                 },
             },
         )
-        yield ("thought", activity_log[0])
+        if activity_log:
+            yield ("thought", activity_log[0])
 
         event_queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
         agent_started_offset_ms = int((time.perf_counter() - started) * 1000)
@@ -4661,6 +4727,19 @@ class ResearchChatOrchestrator:
 
         async def _run_agent() -> Any:
             try:
+                if effective_brain_mode == "unified_adaptive":
+                    return await run_unified_adaptive_turn(
+                        query=request.query,
+                        model=self._llm,
+                        ctx=ctx,
+                        route_decision=route_decision,
+                        explicit_tickers=explicit_tickers,
+                        on_stage=_on_stage,
+                        on_delta=None,  # Post-Step-6/Stage-7 verified delivery only (Decision #2)
+                        on_thought=_on_thought,
+                        on_tool_call=_on_tool_call,
+                        on_tool_result=_on_tool_result,
+                    )
                 if effective_brain_mode == "brief_centric":
                     return await run_brief_centric_turn(
                         query=request.query,
@@ -4697,7 +4776,15 @@ class ResearchChatOrchestrator:
                 break
             yield item
         raw_agent_out = await agent_task
-        if isinstance(raw_agent_out, BriefTurnResult):
+        if isinstance(raw_agent_out, UnifiedTurnResult):
+            outcome = raw_agent_out.outcome
+            active_brief = None
+            verdict_cards = []
+            outcome_rolling_summary = raw_agent_out.rolling_summary
+            outcome_located_tickers = list(raw_agent_out.located_tickers)
+            outcome_story_map = None
+            outcome_story_workspace = raw_agent_out.story_workspace
+        elif isinstance(raw_agent_out, BriefTurnResult):
             outcome = raw_agent_out.outcome
             active_brief = raw_agent_out.brief
             verdict_cards = raw_agent_out.verdict_cards
@@ -4853,7 +4940,7 @@ class ResearchChatOrchestrator:
                     "INSUFFICIENT_EVIDENCE: Không tìm thấy tài liệu, bảng số, kết quả sàng lọc hay đồ thị tri thức "
                     f"hợp lệ tại thời điểm PIT {as_of_date.isoformat()} cho {scope_display}."
                 )
-        if not outcome.streamed_deltas and draft_answer:
+        if effective_brain_mode != "unified_adaptive" and not outcome.streamed_deltas and draft_answer:
             yield ("delta", {"text": draft_answer})
         yield ("stage", {"stage": "synthesis", "status": "done", "detail": {"agent_turns": outcome.agent_turns}})
 
@@ -4941,10 +5028,15 @@ class ResearchChatOrchestrator:
             or (num_ver is not None and (num_ver.unsupported_claims or num_ver.uncited_claims))
         )
         if (
-            effective_brain_mode == "brief_centric"
-            and has_stage7_flags
-            and active_brief is not None
-            and not active_brief.needs_clarification
+            has_stage7_flags
+            and (
+                effective_brain_mode == "unified_adaptive"
+                or (
+                    effective_brain_mode == "brief_centric"
+                    and active_brief is not None
+                    and not active_brief.needs_clarification
+                )
+            )
         ):
             repaired_txt, rep_usage, was_repaired = await repair_stage7_flagged_lines(
                 answer_text=final_answer,
@@ -4963,18 +5055,19 @@ class ResearchChatOrchestrator:
             outcome.reasoning_tokens += rep_usage.reasoning_tokens
             outcome.agent_turns += rep_usage.requests
             if was_repaired:
-                repair_evt = {
-                    "id": "verification-stage7-repair",
-                    "type": "thought",
-                    "turn": outcome.agent_turns,
-                    "kind": "verification_repair",
-                    "title": "Rà soát & chuẩn hóa độ chính xác số liệu",
-                    "text": "Đã đối chiếu và hiệu chỉnh câu chữ khớp hoàn toàn với số liệu báo cáo gốc.",
-                    "status": "done",
-                    "timestamp_ms": int((time.perf_counter() - started) * 1000),
-                }
-                activity_log.append(repair_evt)
-                yield ("thought", repair_evt)
+                if effective_brain_mode != "unified_adaptive":
+                    repair_evt = {
+                        "id": "verification-stage7-repair",
+                        "type": "thought",
+                        "turn": outcome.agent_turns,
+                        "kind": "verification_repair",
+                        "title": "Rà soát & chuẩn hóa độ chính xác số liệu",
+                        "text": "Đã đối chiếu và hiệu chỉnh câu chữ khớp hoàn toàn với số liệu báo cáo gốc.",
+                        "status": "done",
+                        "timestamp_ms": int((time.perf_counter() - started) * 1000),
+                    }
+                    activity_log.append(repair_evt)
+                    yield ("thought", repair_evt)
                 ver_res, num_ver, final_answer = _run_stage7_audit(repaired_txt)
                 _trace_stage7(2, repaired_txt, ver_res, num_ver)
 
@@ -5017,7 +5110,7 @@ class ResearchChatOrchestrator:
             + len(screening_results)
         )
         is_clarification_turn = active_brief is not None and active_brief.needs_clarification
-        if audited_evidence_total > 0 and not is_clarification_turn:
+        if effective_brain_mode != "unified_adaptive" and audited_evidence_total > 0 and not is_clarification_turn:
             ver_parts: list[str] = []
             if calculator_traces:
                 ver_parts.append(f"{len(calculator_traces)} phép tính định lượng")
@@ -5111,6 +5204,7 @@ class ResearchChatOrchestrator:
             linked_sessions=linked_sess_models,
             portfolio_snapshot_used=bool(evidence.portfolio_snapshots),
             session_rolling_summary=outcome_rolling_summary,
+            follow_up_suggestions=list(outcome.follow_up_suggestions),
             telemetry=ResearchTelemetry(
                 routing_slot=pit_sections[0].sub_doc_slot if pit_sections else None,
                 route_intent=str(route_decision.get("task_action") or "fact_lookup"),
@@ -5124,7 +5218,13 @@ class ResearchChatOrchestrator:
                 eval_eligible=True,
                 quarantined_future_turns=session_ledger.quarantined_future_turns,
                 retrieval_mode=(
-                    "BRIEF_CENTRIC_BRAIN" if effective_brain_mode == "brief_centric" else "UNIFIED_AGENT_TOOLS"
+                    "UNIFIED_ADAPTIVE_BRAIN"
+                    if effective_brain_mode == "unified_adaptive"
+                    else (
+                        "BRIEF_CENTRIC_BRAIN"
+                        if effective_brain_mode == "brief_centric"
+                        else "UNIFIED_AGENT_TOOLS"
+                    )
                 ),
                 reranker_provider=evidence.reranker_provider,
                 reranker_model=evidence.reranker_model,
@@ -5156,12 +5256,26 @@ class ResearchChatOrchestrator:
                 latency_ms=latency_ms,
             ),
         )
+        if effective_brain_mode == "unified_adaptive" and not outcome.streamed_deltas and final_answer:
+            chunks = _split_verified_answer_chunks(final_answer)
+            for idx, chunk in enumerate(chunks):
+                yield ("delta", {"text": chunk})
+                if len(chunks) > 1 and idx < len(chunks) - 1:
+                    await asyncio.sleep(0.012)
         if outcome_story_workspace and request.session_id:
             from sag_api.research.session_memory import (
                 SessionStoryWorkspace,
                 store_session_story_workspace,
             )
 
+            # Ensure stored workspace reflects post-Stage-7 verified text and resolved ticker
+            if isinstance(outcome_story_workspace, dict) and outcome_story_workspace.get("schema_version") == "eu_v1":
+                resolved_ws_ticker = str(outcome_story_workspace.get("ticker") or "").strip().upper() or primary
+                outcome_story_workspace = {
+                    **outcome_story_workspace,
+                    "ticker": resolved_ws_ticker,
+                    "last_answer_excerpt": " ".join(final_answer.split())[:380],
+                }
             ws_to_save = SessionStoryWorkspace.from_dict(outcome_story_workspace)
             if ws_to_save is not None:
                 store_session_story_workspace(request.session_id, ws_to_save)
@@ -5325,19 +5439,21 @@ class ResearchChatOrchestrator:
                 if pair.assistant_content:
                     pit_safe_history_dicts.append({"role": "assistant", "content": pair.assistant_content})
 
-        # R1 Smart Read (Always-On Active Investor Criteria + Hybrid Qdrant Recall when User Has Memories)
+        # R1 Smart Read: Respect Tier-0 R0 `memory_recall_need` strictly (fixes unrequested [MEM:*] leak!).
+        # Only escalate to `cross_session_graph` when R0 requests it OR query explicitly mentions personal
+        # investing criteria / portfolio preferences (never pollute pure enterprise questions like HPG/MWG/FRT!).
         q_client_mem = None
         embedder_mem = None
         mem_need = str(route_decision.get("memory_recall_need") or "none")
         is_casual_short_circuit = bool(
             route_decision.get("is_short_circuit") and route_decision.get("short_circuit_kind") == "chitchat_casual"
         )
-        if (
+        if is_casual_short_circuit or request.memory_mode == "incognito" or settings.user_memory_mode == "off":
+            mem_need = "none"
+        elif (
             has_user_mems
-            and not is_casual_short_circuit
-            and request.memory_mode != "incognito"
-            and settings.user_memory_mode != "off"
             and mem_need in ("none", "current_session_only")
+            and _query_needs_personal_memory(request.query)
         ):
             mem_need = "cross_session_graph"
         if (

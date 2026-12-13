@@ -6,7 +6,6 @@ import {
   BarChart3,
   Brain,
   Calculator,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   ChevronUp,
@@ -17,15 +16,14 @@ import {
   FileText,
   Filter,
   GitCompareArrows,
+  Globe,
   History,
   Loader2,
   Network,
   SearchCheck,
   ShieldAlert,
-  ShieldCheck,
   Sparkles,
   Table2,
-  Wrench,
 } from "lucide-react"
 import {
   filterBrokerActivityItems,
@@ -68,6 +66,22 @@ function formatPct(val?: number | null): string {
   return `${(val * 100).toFixed(1)}%`
 }
 
+function formatSlotShort(slot?: string): string {
+  switch (String(slot ?? "").toUpperCase()) {
+    case "BCTC_AUDITED":
+      return "BCTC"
+    case "QUARTER_NOTES":
+      return "Thuyết minh"
+    case "BCTN_CORE":
+    case "BCTN_PR":
+      return "BCTN"
+    case "AGM_TARGETS":
+      return "ĐHĐCĐ"
+    default:
+      return slot || ""
+  }
+}
+
 function toolIconFor(tool?: string) {
   switch (tool) {
     case "search_disclosures":
@@ -81,6 +95,8 @@ function toolIconFor(tool?: string) {
       return ShieldAlert
     case "compare_peers":
       return GitCompareArrows
+    case "get_macro_context":
+      return Globe
     case "check_plan_vs_actual":
       return ClipboardCheck
     case "hydrate_financial_tables":
@@ -88,7 +104,10 @@ function toolIconFor(tool?: string) {
     case "query_knowledge_graph":
       return Network
     case "run_financial_calculator":
+    case "run_grounded_calc":
       return Calculator
+    case "load_analysis_method":
+      return Compass
     case "screen_financial_universe":
       return Filter
     case "recall_session_memory":
@@ -155,6 +174,9 @@ export function ResearchActivityTimeline({
   const stats = useMemo(() => {
     const toolItems = visibleItems.filter((i) => i.type === "tool_call")
     const runningTool = [...toolItems].reverse().find((i) => i.status === "running")
+    const runningReasoning = [...visibleItems]
+      .reverse()
+      .find((i) => i.type === "thought" && i.kind === "reasoning" && i.status === "running")
     const latestItem = visibleItems.length > 0 ? visibleItems[visibleItems.length - 1] : null
     let maxStepMs = 0
     let lastReasoningId: string | null = null
@@ -169,6 +191,7 @@ export function ResearchActivityTimeline({
 
     return {
       runningTool,
+      runningReasoning,
       latestItem,
       lastReasoningId,
       maxStepMs,
@@ -189,8 +212,12 @@ export function ResearchActivityTimeline({
       (stats.maxStepMs > 0 ? stats.maxStepMs : latencyMs)
 
   const liveSubtitle = stats.runningTool
-    ? stats.runningTool.label || stats.runningTool.tool || ""
-    : stats.latestItem?.title || activeStageLabel || "Đang phân tích yêu cầu"
+    ? stats.runningTool.label || "Đang đối chiếu dữ liệu"
+    : stats.runningReasoning?.title ||
+      activeStageLabel ||
+      stats.latestItem?.label ||
+      stats.latestItem?.title ||
+      "Đang phân tích yêu cầu"
 
   const completedLabel = resolvedThinkingMs
     ? `Đã suy luận trong ${formatDuration(resolvedThinkingMs)}`
@@ -249,9 +276,9 @@ export function ResearchActivityTimeline({
         )}
       </div>
 
-      {/* ChatGPT-Style Clean Left-Hairline Step & Thinking Stream */}
+      {/* Calm Left-Hairline Natural Analytical Thought Stream */}
       {expanded && (
-        <div className="mt-1.5 ml-1.5 border-l-2 border-line/85 pl-4 py-1 space-y-3">
+        <div className="mt-1.5 ml-1.5 border-l border-line/80 pl-4 py-1 space-y-3">
           {visibleItems.length === 0 && isStreaming && (
             <div className="flex items-center gap-2 py-1 text-[12.5px] text-secondary">
               <Sparkles className="h-3.5 w-3.5 text-mineral animate-pulse shrink-0" aria-hidden="true" />
@@ -263,30 +290,26 @@ export function ResearchActivityTimeline({
             {visibleItems.map((item, idx) => {
               const key = item.call_id || item.id || `act-${idx}`
 
-              // 1) Model Native Reasoning Stream (`kind === "reasoning"`) — clean ChatGPT prose style
+              // 1) Natural Analytical Reasoning / Framing Thought (`kind === "reasoning"`)
               if (item.type === "thought" && item.kind === "reasoning") {
-                const showLiveCursor = isActivelyThinking && item.id === stats.lastReasoningId
+                const showLiveCursor =
+                  isActivelyThinking &&
+                  (item.status === "running" ||
+                    (item.status !== "done" && item.id === stats.lastReasoningId))
                 const fullText = item.text ?? ""
                 const isLongCompleted = !isActivelyThinking && fullText.length > 680
                 const isBlockExpanded = Boolean(expandedReasoningIds[key])
                 return (
                   <li key={key} className="relative">
-                    <span className="absolute -left-[21px] top-1 h-2 w-2 rounded-full bg-mineral ring-3 ring-surface" />
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11.5px] font-semibold text-ink/85">
-                          {item.title || "Suy luận phân tích"}
-                        </span>
-                        {item.timestamp_ms != null && (
-                          <span className="font-mono text-[10.5px] text-muted tnum">
-                            +{formatShortDuration(item.timestamp_ms)}
-                          </span>
-                        )}
+                    <span className="absolute -left-[20.5px] top-1.5 h-2 w-2 rounded-full bg-mineral/75 ring-3 ring-surface" />
+                    <div className="space-y-0.5">
+                      <div className="text-[12.5px] font-medium text-ink/90">
+                        {item.title || "Suy luận phân tích"}
                       </div>
                       {fullText && (
                         <div className="space-y-1">
                           <div
-                            className={`text-[12.5px] leading-[1.68] text-secondary whitespace-pre-wrap ${
+                            className={`text-[12px] leading-[1.65] text-secondary whitespace-pre-wrap ${
                               isLongCompleted && !isBlockExpanded ? "line-clamp-6" : ""
                             }`}
                           >
@@ -332,43 +355,31 @@ export function ResearchActivityTimeline({
                 const itemBadges = Array.isArray(item.badges) ? item.badges : []
                 return (
                   <li key={key} className="relative">
-                    <span className="absolute -left-[21px] top-1.5 h-2 w-2 rounded-full bg-teal ring-3 ring-surface" />
-                    <div className="rounded-[8px] border border-line/80 bg-paper/60 px-3 py-2 space-y-1.5 text-[12px]">
-                      <div className="flex flex-wrap items-center justify-between gap-1.5">
-                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                          <SearchCheck className="h-3.5 w-3.5 text-teal shrink-0" aria-hidden="true" />
-                          <span className="font-semibold text-ink">
-                            {item.title || "Thẻ kết luận kiểm chứng"}
-                          </span>
-                          <span
-                            className={`rounded-full border px-1.5 py-[1px] font-mono text-[9.5px] font-semibold ${vBadge.cls}`}
-                          >
-                            {vBadge.label}
-                          </span>
-                          {item.period && (
-                            <span className="rounded bg-surface px-1.5 py-[1px] font-mono text-[10px] text-muted border border-line">
-                              {item.period}
-                            </span>
-                          )}
-                          {item.escalated && (
-                            <span className="rounded bg-mineral/10 px-1.5 py-[1px] font-mono text-[9.5px] font-semibold text-mineral border border-mineral/30">
-                              Đã đối chiếu sâu
-                            </span>
-                          )}
-                        </div>
-                        {item.timestamp_ms != null && (
-                          <span className="font-mono text-[10px] text-muted tnum">
-                            +{formatShortDuration(item.timestamp_ms)}
+                    <span className="absolute -left-[20.5px] top-1.5 h-2 w-2 rounded-full bg-teal/80 ring-3 ring-surface" />
+                    <div className="space-y-1 text-[12px]">
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                        <SearchCheck className="h-3.5 w-3.5 text-teal shrink-0" aria-hidden="true" />
+                        <span className="font-medium text-ink/90">
+                          {item.title || "Kết luận kiểm chứng"}
+                        </span>
+                        <span
+                          className={`rounded-full border px-1.5 py-[1px] font-mono text-[9.5px] font-semibold ${vBadge.cls}`}
+                        >
+                          {vBadge.label}
+                        </span>
+                        {item.period && (
+                          <span className="rounded bg-soft px-1.5 py-[1px] text-[10.5px] text-secondary">
+                            {item.period}
                           </span>
                         )}
                       </div>
                       {item.claim_statement && (
-                        <div className="text-[11.5px] font-medium text-ink/85">
+                        <div className="text-[12px] font-medium text-ink/85">
                           {item.claim_statement}
                         </div>
                       )}
                       {item.text && (
-                        <div className="text-[11.5px] text-secondary leading-relaxed whitespace-pre-wrap">
+                        <div className="text-[12px] text-secondary leading-relaxed whitespace-pre-wrap">
                           {item.text}
                         </div>
                       )}
@@ -386,7 +397,7 @@ export function ResearchActivityTimeline({
                                   if (isCalc && onInspectCalc) onInspectCalc(cleanRef)
                                   else if (isTbl && onInspectTable) onInspectTable(cleanRef.slice(4))
                                 }}
-                                className={`rounded border border-line bg-surface px-1.5 py-[1px] font-mono text-[10px] text-secondary ${
+                                className={`rounded border border-line/70 bg-soft/60 px-1.5 py-[1px] font-mono text-[10px] text-secondary ${
                                   (isCalc && onInspectCalc) || (isTbl && onInspectTable)
                                     ? "hover:border-mineral hover:text-mineral cursor-pointer"
                                     : "cursor-default"
@@ -403,54 +414,17 @@ export function ResearchActivityTimeline({
                 )
               }
 
-              // 3) Routing, Plan, Escalation, Stage 7 Verification & Surgical Repair
-              if (
-                item.type === "routing" ||
-                item.type === "verification" ||
-                item.type === "thought"
-              ) {
-                const isVer = item.type === "verification"
-                const isRepair = item.kind === "verification_repair"
-                const isRouting = item.type === "routing"
-                const Icon = isVer
-                  ? ShieldCheck
-                  : isRepair
-                    ? Wrench
-                    : isRouting
-                      ? Compass
-                      : Sparkles
-                const dotColor = isVer
-                  ? "bg-teal"
-                  : isRepair
-                    ? "bg-warning"
-                    : "bg-mineral"
+              // 3) Plan / Escalation / General Analytical Thought
+              if (item.type === "thought") {
                 const screenRows = Array.isArray(item.screening_preview)
                   ? item.screening_preview
                   : []
                 return (
                   <li key={key} className="relative">
-                    <span
-                      className={`absolute -left-[21px] top-1.5 h-2 w-2 rounded-full ${dotColor} ring-3 ring-surface`}
-                    />
-                    <div className="space-y-1 text-[12px]">
-                      <div className="flex flex-wrap items-center justify-between gap-1.5">
-                        <div className="inline-flex items-center gap-1.5 font-semibold text-ink">
-                          <Icon
-                            className={`h-3.5 w-3.5 shrink-0 ${
-                              isVer ? "text-teal" : isRepair ? "text-warning" : "text-mineral"
-                            }`}
-                            aria-hidden="true"
-                          />
-                          <span>
-                            {item.title ||
-                              (isVer ? "Đối chiếu số liệu" : isRouting ? "Tiếp nhận" : "Khung kiểm chứng")}
-                          </span>
-                        </div>
-                        {item.timestamp_ms != null && (
-                          <span className="font-mono text-[10px] text-muted tnum">
-                            +{formatShortDuration(item.timestamp_ms)}
-                          </span>
-                        )}
+                    <span className="absolute -left-[20.5px] top-1.5 h-2 w-2 rounded-full bg-mineral/70 ring-3 ring-surface" />
+                    <div className="space-y-0.5 text-[12px]">
+                      <div className="text-[12.5px] font-medium text-ink/90">
+                        {item.title || "Phân tích dữ liệu"}
                       </div>
                       {item.text && (
                         <div className="text-[12px] text-secondary leading-relaxed whitespace-pre-wrap">
@@ -458,13 +432,13 @@ export function ResearchActivityTimeline({
                         </div>
                       )}
                       {screenRows.length > 0 && (
-                        <div className="pt-0.5 flex flex-wrap gap-1">
+                        <div className="pt-1 flex flex-wrap gap-1.5">
                           {screenRows.map((r, rIdx) => (
                             <span
                               key={`${key}-loc-scr-${r.ticker}-${rIdx}`}
-                              className="inline-flex items-center gap-1 rounded-[5px] border border-line bg-paper px-1.5 py-0.5 font-mono text-[10px] text-secondary"
+                              className="inline-flex items-center gap-1 rounded-[6px] border border-line/70 bg-soft/60 px-2 py-0.5 text-[10.5px] text-secondary"
                             >
-                              <strong className="text-ink">{r.ticker}</strong>
+                              <strong className="font-mono text-ink">{r.ticker}</strong>
                               {r.pe != null && <span>P/E {r.pe.toFixed(1)}x</span>}
                               {r.pb != null && <span>P/B {r.pb.toFixed(2)}x</span>}
                               {r.roe != null && <span>ROE {formatPct(r.roe)}</span>}
@@ -477,7 +451,7 @@ export function ResearchActivityTimeline({
                 )
               }
 
-              // 4) Tool Call / Quant Engine / Disclosure Search Step
+              // 4) Natural Analytical Step (Reading Filings, Tables, Method Framing, Calculations, KG)
               const ToolIcon = toolIconFor(item.tool)
               const isRunning = item.status === "running"
               const isError = item.status === "error"
@@ -489,198 +463,175 @@ export function ResearchActivityTimeline({
               const screenRows = Array.isArray(item.screening_preview)
                 ? item.screening_preview
                 : []
-              const calc = item.calc_result
+              const calcList =
+                Array.isArray(item.calc_results) && item.calc_results.length > 0
+                  ? item.calc_results
+                  : item.calc_result
+                    ? [item.calc_result]
+                    : []
+              const stepHeading = item.label || item.title || "Tra cứu và đối chiếu dữ liệu"
+              const stepDetailText = (() => {
+                const a = (item.args_preview || "").trim()
+                const s = (item.summary || "").trim()
+                if (a && s && a !== s) {
+                  return /[.!?…]$/.test(a) ? `${a} ${s}` : `${a} · ${s}`
+                }
+                return a || s
+              })()
 
               return (
                 <li key={key} className="relative">
                   <span
-                    className={`absolute -left-[22px] top-1 flex h-3 w-3 items-center justify-center rounded-full bg-surface ${
-                      isRunning ? "text-mineral" : isError ? "text-loss" : "text-teal"
-                    }`}
-                  >
-                    {isRunning ? (
-                      <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                    ) : isError ? (
-                      <AlertCircle className="h-3 w-3" aria-hidden="true" />
-                    ) : (
-                      <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
-                    )}
-                  </span>
-
-                  <div
-                    className={`rounded-[8px] border px-3 py-2 space-y-1.5 text-[11.5px] ${
+                    className={`absolute -left-[20.5px] top-1.5 flex h-2 w-2 items-center justify-center rounded-full ring-3 ring-surface ${
                       isRunning
-                        ? "border-mineral/40 bg-paper/90"
+                        ? "bg-mineral animate-pulse"
                         : isError
-                          ? "border-loss/35 bg-loss/5"
-                          : "border-line/80 bg-paper/55"
+                          ? "bg-loss/80"
+                          : "bg-muted/70"
                     }`}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-1.5">
-                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                        <ToolIcon className="h-3.5 w-3.5 text-mineral shrink-0" aria-hidden="true" />
-                        <span className="font-semibold text-ink">
-                          {item.label || item.tool}
-                        </span>
-                        {Array.isArray(item.tickers) && item.tickers.length > 0 && (
-                          <span className="rounded bg-surface px-1.5 py-[1px] font-mono text-[10px] font-semibold text-ink border border-line">
-                            {item.tickers.slice(0, 6).join(", ")}
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-1.5 font-mono text-[10px] text-muted tnum shrink-0">
-                        {isRunning ? (
-                          <span className="text-mineral font-medium">Đang thực thi…</span>
-                        ) : (
-                          item.duration_ms != null && <span>{formatShortDuration(item.duration_ms)}</span>
-                        )}
-                      </div>
+                  />
+
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[12.5px]">
+                      {isRunning ? (
+                        <Loader2
+                          className="h-3.5 w-3.5 text-mineral animate-spin shrink-0"
+                          aria-hidden="true"
+                        />
+                      ) : isError ? (
+                        <AlertCircle
+                          className="h-3.5 w-3.5 text-loss shrink-0"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <ToolIcon
+                          className="h-3.5 w-3.5 text-muted shrink-0"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className="font-medium text-ink/90">{stepHeading}</span>
                     </div>
 
-                    {item.args_preview && (
-                      <div className="text-[11px] text-secondary">{item.args_preview}</div>
-                    )}
-                    {Array.isArray(item.queries) && item.queries.length > 0 && (
-                      <div className="flex flex-wrap gap-1">
-                        {item.queries.map((q, qIdx) => (
-                          <span
-                            key={`${key}-q-${qIdx}`}
-                            className="inline-flex items-center rounded bg-surface border border-line px-1.5 py-0.5 font-mono text-[10px] text-secondary max-w-full truncate"
-                            title={q}
-                          >
-                            “{q.length > 64 ? `${q.slice(0, 64)}…` : q}”
-                          </span>
-                        ))}
-                      </div>
-                    )}
-
-                    {item.summary && (
-                      <div className={`text-[11px] font-medium ${isError ? "text-loss" : "text-teal"}`}>
-                        {item.summary}
-                      </div>
+                    {stepDetailText && (
+                      <p
+                        className={`text-[12px] leading-[1.6] ${
+                          isError ? "text-loss/90" : "text-secondary"
+                        }`}
+                      >
+                        {stepDetailText}
+                      </p>
                     )}
 
                     {selectedDocs.length > 0 && (
-                      <div className="pt-0.5 flex flex-wrap gap-1">
-                        {selectedDocs.map((doc, dIdx) => (
-                          <button
-                            key={`${key}-doc-${doc.citation_id}-${dIdx}`}
-                            type="button"
-                            disabled={!onInspectCitation}
-                            onClick={() => onInspectCitation?.(doc)}
-                            title={doc.heading || `${doc.ticker} ${doc.sub_doc_slot} trang ${doc.page}`}
-                            className={`inline-flex items-center gap-1 rounded-[5px] border border-line bg-surface px-1.5 py-0.5 text-[10.5px] text-ink transition-colors ${
-                              onInspectCitation
-                                ? "hover:border-mineral/55 hover:bg-mineral/8 cursor-pointer"
-                                : "cursor-default"
-                            }`}
-                          >
-                            <FileText className="h-2.5 w-2.5 text-mineral shrink-0" aria-hidden="true" />
-                            <span className="font-mono font-semibold text-mineral">
-                              [{doc.citation_id}]
-                            </span>
-                            <span className="font-mono font-medium">{doc.ticker}</span>
-                            <span className="text-secondary">{doc.sub_doc_slot}</span>
-                            <span className="font-mono text-muted">tr.{doc.page}</span>
-                            {doc.evidence_origin === "CROSS_REF" && (
-                              <span className="rounded bg-warning/12 px-1 text-[9px] font-mono text-warning">
-                                XREF
-                              </span>
-                            )}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-
-                    {tables.length > 0 && (
-                      <div className="pt-0.5 flex flex-wrap gap-1">
-                        {tables.map((t, tIdx) => {
-                          const isVerified = t.verification_status === "VERIFIED"
+                      <div className="pt-0.5 flex flex-wrap gap-1.5">
+                        {selectedDocs.map((doc, dIdx) => {
+                          const slotLabel = formatSlotShort(doc.sub_doc_slot)
                           return (
                             <button
-                              key={`${key}-tbl-${t.table_id}-${tIdx}`}
+                              key={`${key}-doc-${doc.citation_id}-${dIdx}`}
                               type="button"
-                              disabled={!onInspectTable}
-                              onClick={() => onInspectTable?.(t.table_id)}
-                              className={`inline-flex items-center gap-1 rounded-[5px] border px-1.5 py-0.5 text-[10.5px] transition-colors ${
-                                isVerified
-                                  ? "border-teal/35 bg-teal/6 text-ink"
-                                  : "border-warning/35 bg-warning/6 text-ink"
-                              } ${onInspectTable ? "hover:border-mineral cursor-pointer" : "cursor-default"}`}
+                              disabled={!onInspectCitation}
+                              onClick={() => onInspectCitation?.(doc)}
+                              title={doc.heading || `${doc.ticker} ${slotLabel} trang ${doc.page}`}
+                              className={`inline-flex items-center gap-1 rounded-[6px] border border-line/70 bg-soft/50 px-2 py-0.5 text-[10.5px] text-secondary transition-colors ${
+                                onInspectCitation
+                                  ? "hover:border-mineral/50 hover:text-ink cursor-pointer"
+                                  : "cursor-default"
+                              }`}
                             >
-                              <Table2 className="h-2.5 w-2.5 text-teal shrink-0" aria-hidden="true" />
-                              <span className="truncate max-w-[220px]">{t.title}</span>
-                              {t.rows_count != null && (
-                                <span className="font-mono text-[9.5px] text-muted">
-                                  ({t.rows_count} dòng)
-                                </span>
-                              )}
-                              <span
-                                className={`font-mono text-[9px] font-semibold ${
-                                  isVerified ? "text-teal" : "text-warning"
-                                }`}
-                              >
-                                {isVerified ? "VERIFIED" : "UNVERIFIED"}
+                              <FileText className="h-2.5 w-2.5 text-muted shrink-0" aria-hidden="true" />
+                              <span className="font-mono font-semibold text-mineral">
+                                [{doc.citation_id}]
                               </span>
+                              <span className="font-medium text-ink/85">{doc.ticker}</span>
+                              {slotLabel && <span>{slotLabel}</span>}
+                              {doc.page > 0 && (
+                                <span className="text-muted">tr.{doc.page}</span>
+                              )}
                             </button>
                           )
                         })}
                       </div>
                     )}
 
-                    {calc && (
-                      <button
-                        type="button"
-                        disabled={!onInspectCalc}
-                        onClick={() => onInspectCalc?.(calc.calc_id)}
-                        className={`mt-0.5 w-full flex flex-wrap items-center justify-between gap-2 rounded-[5px] border border-teal/30 bg-teal/6 px-2 py-1 text-left ${
-                          onInspectCalc ? "hover:border-teal cursor-pointer" : "cursor-default"
-                        }`}
-                      >
-                        <span className="font-mono text-[10.5px] text-secondary truncate">
-                          <strong className="text-teal">[{calc.calc_id}]</strong>{" "}
-                          {calc.description || calc.formula}
-                        </span>
-                        <span className="font-mono text-[11px] font-semibold text-ink tnum">
-                          = {calc.formatted}
-                        </span>
-                      </button>
+                    {tables.length > 0 && (
+                      <div className="pt-0.5 flex flex-wrap gap-1.5">
+                        {tables.map((t, tIdx) => (
+                          <button
+                            key={`${key}-tbl-${t.table_id}-${tIdx}`}
+                            type="button"
+                            disabled={!onInspectTable}
+                            onClick={() => onInspectTable?.(t.table_id)}
+                            title={t.title}
+                            className={`inline-flex items-center gap-1 rounded-[6px] border border-line/70 bg-soft/50 px-2 py-0.5 text-[10.5px] text-secondary transition-colors ${
+                              onInspectTable
+                                ? "hover:border-mineral/50 hover:text-ink cursor-pointer"
+                                : "cursor-default"
+                            }`}
+                          >
+                            <Table2 className="h-2.5 w-2.5 text-muted shrink-0" aria-hidden="true" />
+                            <span className="truncate max-w-[260px] text-ink/85">{t.title}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {calcList.length > 0 && (
+                      <div className="pt-0.5 flex flex-wrap gap-1.5">
+                        {calcList.slice(0, 6).map((calc, cIdx) => (
+                          <button
+                            key={`${key}-calc-${calc.calc_id}-${cIdx}`}
+                            type="button"
+                            disabled={!onInspectCalc}
+                            onClick={() => onInspectCalc?.(calc.calc_id)}
+                            title={calc.formula ? `${calc.description || calc.calc_id}: ${calc.formula}` : calc.calc_id}
+                            className={`inline-flex items-center gap-1.5 rounded-[6px] border border-line/70 bg-soft/50 px-2 py-0.5 text-[10.5px] text-secondary transition-colors ${
+                              onInspectCalc
+                                ? "hover:border-mineral/50 hover:text-ink cursor-pointer"
+                                : "cursor-default"
+                            }`}
+                          >
+                            <span className="truncate max-w-[210px]">
+                              {calc.description || calc.calc_id}
+                            </span>
+                            <span className="font-mono font-semibold text-ink tnum">
+                              {calc.formatted}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
                     )}
 
                     {hops.length > 0 && (
-                      <div className="pt-0.5 flex flex-wrap gap-1">
+                      <div className="pt-0.5 flex flex-wrap gap-1.5">
                         {hops.slice(0, 5).map((h, hIdx) => (
                           <button
                             key={`${key}-hop-${hIdx}`}
                             type="button"
                             disabled={!onInspectGraph}
                             onClick={() => onInspectGraph?.()}
-                            className={`inline-flex items-center gap-1 rounded-[5px] border border-line bg-surface px-1.5 py-0.5 font-mono text-[10px] text-secondary ${
+                            className={`inline-flex items-center gap-1 rounded-[6px] border border-line/70 bg-soft/50 px-2 py-0.5 text-[10.5px] text-secondary transition-colors ${
                               onInspectGraph
-                                ? "hover:border-mineral hover:text-ink cursor-pointer"
+                                ? "hover:border-mineral/50 hover:text-ink cursor-pointer"
                                 : "cursor-default"
                             }`}
                           >
-                            <span className="font-semibold text-mineral">{h.layer}</span>
                             <span>
                               {h.src_label} → {h.dst_label}
                             </span>
-                            {h.beta != null && Number.isFinite(h.beta) && (
-                              <span className="text-ink">β={h.beta.toFixed(2)}</span>
-                            )}
                           </button>
                         ))}
                       </div>
                     )}
 
                     {screenRows.length > 0 && (
-                      <div className="pt-0.5 flex flex-wrap gap-1">
+                      <div className="pt-0.5 flex flex-wrap gap-1.5">
                         {screenRows.slice(0, 5).map((r, rIdx) => (
                           <span
                             key={`${key}-scr-${r.ticker}-${rIdx}`}
-                            className="inline-flex items-center gap-1 rounded-[5px] border border-line bg-surface px-1.5 py-0.5 font-mono text-[10px] text-secondary"
+                            className="inline-flex items-center gap-1 rounded-[6px] border border-line/70 bg-soft/50 px-2 py-0.5 text-[10.5px] text-secondary"
                           >
-                            <strong className="text-ink">{r.ticker}</strong>
+                            <strong className="font-mono text-ink">{r.ticker}</strong>
                             {r.pe != null && <span>P/E {r.pe.toFixed(1)}x</span>}
                             {r.roe != null && <span>ROE {formatPct(r.roe)}</span>}
                           </span>

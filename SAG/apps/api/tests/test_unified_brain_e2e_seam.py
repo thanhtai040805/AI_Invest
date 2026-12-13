@@ -1,0 +1,240 @@
+"""End-to-End Seam Verification for `Unified Adaptive Brain v1.0` (`ARCH_U+`) via `ResearchChatOrchestrator.stream_chat`.
+
+Verifies real orchestrator integration:
+1. Default `research_brain_mode == "unified_adaptive"` emits `retrieval_mode="UNIFIED_ADAPTIVE_BRAIN"`.
+2. Post-Step-6 / Post-Stage-7 Verified Delivery (Decision #2): `delta` event arrives STRICTLY AFTER
+   Stage 7 `verification` completes (zero unverified draft streamed beforehand, zero raw `<think>`).
+3. `selected_excerpt` (`E4.3`) reaches the model prompt cleanly via `ResearchChatStreamRequest`.
+4. `EnterpriseUnderstandingWorkspace` (`eu_v1`) commits post-Stage-7 and survives Turn 1 -> Turn 2
+   via `story_workspace`, isolating refuted claims so they cannot resurrect.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from datetime import date
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from sag_agent.types import CancellationToken, ModelChunk, ModelRequest, ToolCall, Usage
+from sag_api.core.config import settings
+from sag_api.core.principal_assertion import VerifiedPrincipal
+from sag_api.research.chat_orchestrator import ResearchChatOrchestrator
+from sag_api.schemas.research_chat import (
+    ChatHistoryMessage,
+    ResearchChatStreamRequest,
+    SelectedExcerptInput,
+)
+
+
+class _E2EScriptedModel:
+    configured = True
+
+    def __init__(
+        self,
+        turns: list[tuple[str, tuple[ToolCall, ...]] | tuple[str, tuple[ToolCall, ...], str]],
+    ) -> None:
+        self._turns = list(turns)
+        self.requests: list[ModelRequest] = []
+
+    async def stream_turn(
+        self,
+        request: ModelRequest,
+        cancellation: CancellationToken,
+    ) -> AsyncIterator[ModelChunk]:
+        cancellation.raise_if_cancelled()
+        self.requests.append(request)
+        idx = min(len(self.requests) - 1, len(self._turns) - 1)
+        turn = self._turns[idx]
+        text = turn[0]
+        tool_calls = turn[1]
+        reasoning = turn[2] if len(turn) > 2 else ""
+        if reasoning:
+            yield ModelChunk(reasoning_delta=reasoning)
+        yield ModelChunk(
+            text_delta=text,
+            tool_calls=tool_calls,
+            finish_reason="tool_calls" if tool_calls else "stop",
+            usage=Usage(
+                requests=1,
+                input_tokens=420,
+                output_tokens=75,
+                cached_tokens=120,
+                reasoning_tokens=45 if reasoning else 0,
+            ),
+        )
+
+
+def _principal() -> VerifiedPrincipal:
+    return VerifiedPrincipal(
+        subject="e2e-user-1",
+        organization_id="aiinvest-default",
+        allowed_project_ids=frozenset({"*"}),
+        issuer="test-issuer",
+        key_id="kid-e2e",
+        token_id="tok-e2e",
+        issued_at=1_700_000_000,
+        expires_at=1_900_000_000,
+        tenant_id="aiinvest-default",
+        allowed_partition_ids=frozenset({"*"}),
+        conversation_scope="private",
+    )
+
+
+@pytest.mark.asyncio
+async def test_e2e_unified_adaptive_seam_post_stage7_delivery_and_eu_v1_persistence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert settings.research_brain_mode == "unified_adaptive"
+    # Keep unit E2E deterministic offline (live drex-max-v2 tested separately in live suite)
+    monkeypatch.setattr(settings, "decision_provider", "disabled")
+
+    # Turn 1: Excerpt follow-up activates Hybrid Interleaved Thinking, streams clean reasoning across tool rounds,
+    # preserves `reasoning_content` into Round 2, and emits verified `delta` STRICTLY AFTER Stage 7 completes.
+    model_t1 = _E2EScriptedModel(
+        turns=[
+            (
+                "",
+                (
+                    ToolCall(
+                        id="tc-calc-1",
+                        name="run_grounded_calc",
+                        arguments={
+                            "ticker": "HPG",
+                            "inputs": {
+                                "rev_export_q3_26": 16395.447,
+                                "rev_export_q3_25": 4588.849,
+                                "rev_total_q3_26": 62214.187,
+                                "rev_total_q3_25": 36407.416,
+                            },
+                            "steps": [
+                                {
+                                    "var": "export_contrib",
+                                    "formula": "safe_div(rev_export_q3_26 - rev_export_q3_25, rev_total_q3_26 - rev_total_q3_25)",
+                                    "description": "Đóng góp tăng trưởng xuất khẩu Q3/2026",
+                                    "format_style": "percent",
+                                }
+                            ],
+                        },
+                    ),
+                ),
+                "Tỷ trọng xuất khẩu chỉ 26,35% nhưng cần tính đóng góp tuyệt đối vào mức tăng doanh thu Q3/2026.",
+            ),
+            (
+                "Xuất khẩu đóng góp **45.75%** [CALC-1] vào mức tăng doanh thu Q3/2026 của HPG.\n\n"
+                "<FOLLOW_UPS>\n"
+                "- Biên gộp mảng xuất khẩu so với nội địa trong 9T/2026 chênh lệch ra sao?\n"
+                "- Tiến độ Dung Quất 2 và công suất 5,6 triệu tấn/năm ảnh hưởng gì tới khấu hao 2026?\n"
+                "</FOLLOW_UPS>",
+                (),
+                "Kết quả tính toán xác nhận xuất khẩu đóng góp gần một nửa mức tăng doanh thu quý này.",
+            ),
+        ]
+    )
+
+    orch = ResearchChatOrchestrator(
+        session=None,
+        llm=model_t1,
+        engine_manager=None,
+        brain_mode="unified_adaptive",
+    )
+    req_t1 = ResearchChatStreamRequest(
+        query="Tỷ trọng xuất khẩu HPG thấp (26,35%) thì xuất khẩu đóng góp bao nhiêu vào tăng trưởng doanh thu Q3/2026?",
+        session_id="sess-e2e-uab-1",
+        ticker="HPG",
+        as_of_date=date(2026, 12, 8),
+        memory_mode="incognito",
+        selected_excerpt=SelectedExcerptInput(
+            text="tỷ trọng xuất khẩu Q3/2026 chỉ đạt 26,35%",
+            source_message_id="msg-prior-1",
+            citation_ids=["C24"],
+            calc_ids=["CALC-2"],
+        ),
+    )
+
+    events: list[tuple[str, dict[str, Any]]] = []
+    async for ev_name, payload in orch.stream_chat(req_t1, principal=_principal()):
+        events.append((ev_name, payload))
+
+    # 1. Verify selected_excerpt reached Round 1 user prompt, Interleaved Thinking activated,
+    #    and Round 1 `reasoning_content` was preserved in Round 2's assistant tool-call message!
+    assert len(model_t1.requests) >= 2
+    assert model_t1.requests[0].metadata.get("enable_thinking") is True
+    assert model_t1.requests[0].metadata.get("thinking_budget") == 600
+    assert "<SELECTED_EXCERPT>" in str(model_t1.requests[0].messages[1].content)
+    assert "tỷ trọng xuất khẩu Q3/2026 chỉ đạt 26,35%" in str(model_t1.requests[0].messages[1].content)
+    assistant_tool_msgs = [
+        m for m in model_t1.requests[1].messages if m.role == "assistant" and m.tool_calls
+    ]
+    assert len(assistant_tool_msgs) == 1
+    assert "đóng góp tuyệt đối" in (assistant_tool_msgs[0].reasoning_content or "")
+    assert "reasoning_content" in assistant_tool_msgs[0].to_model_dict()
+
+    # 2. Post-Step-6 / Post-Stage-7 Verified Delivery invariant (Decision #2):
+    # `delta` MUST come AFTER `stage: verification (done)` and BEFORE `done`!
+    ver_done_idx = next(
+        i for i, (ev, p) in enumerate(events) if ev == "stage" and p.get("stage") == "verification" and p.get("status") == "done"
+    )
+    delta_indices = [i for i, (ev, _) in enumerate(events) if ev == "delta"]
+    done_idx = next(i for i, (ev, _) in enumerate(events) if ev == "done")
+    assert delta_indices, "Expected verified delta event"
+    assert all(di > ver_done_idx for di in delta_indices), "Draft delta must NEVER stream before Stage 7 completes"
+    assert all(di < done_idx for di in delta_indices)
+    # Layered Interleaved Thinking streamed cleanly as `thought(kind="reasoning")` and finalized to `status="done"`
+    reasoning_thoughts = [p for ev, p in events if ev == "thought" and p.get("kind") == "reasoning"]
+    assert any(p.get("id") == "thinking-round-1" and p.get("status") == "done" for p in reasoning_thoughts)
+    assert any(p.get("id") == "thinking-round-2" and p.get("status") == "done" for p in reasoning_thoughts)
+
+    # 3. Verify telemetry, structured `follow_up_suggestions` isolated from Stage 7, and eu_v1 story_workspace
+    done_payload = events[done_idx][1]
+    meta = done_payload["metadata"]
+    assert "<FOLLOW_UPS>" not in done_payload["answer"]
+    assert "5,6 triệu tấn" not in done_payload["answer"]
+    assert len(meta["follow_up_suggestions"]) == 2
+    assert "Biên gộp mảng xuất khẩu" in meta["follow_up_suggestions"][0]
+    assert meta["telemetry"]["unsupported_numeric_claims_count"] == 0
+    assert meta["telemetry"]["retrieval_mode"] == "UNIFIED_ADAPTIVE_BRAIN"
+    sw = meta["story_workspace"]
+    assert sw is not None
+    assert sw["schema_version"] == "eu_v1"
+    assert sw["ticker"] == "HPG"
+    assert any(c.get("formatted") == "45.75%" for c in sw["verified_facts_and_calcs"])
+
+    # 4. Turn 2 continuity: pass Turn 1's `story_workspace` in history -> model receives structured <ENTERPRISE_UNDERSTANDING>
+    model_t2 = _E2EScriptedModel(
+        turns=[
+            ("Đã đối chiếu từ kết quả lượt trước: xuất khẩu đóng góp 45.75% [CALC-1].", ()),
+        ]
+    )
+    orch_t2 = ResearchChatOrchestrator(
+        session=None,
+        llm=model_t2,
+        engine_manager=None,
+        brain_mode="unified_adaptive",
+    )
+    req_t2 = ResearchChatStreamRequest(
+        query="Nhắc lại tỷ lệ đóng góp tăng trưởng xuất khẩu Q3/2026 của HPG?",
+        session_id="sess-e2e-uab-1",
+        ticker="HPG",
+        as_of_date=date(2026, 12, 8),
+        memory_mode="incognito",
+        history=[
+            ChatHistoryMessage(role="user", content=req_t1.query, primary_ticker="HPG", turn_as_of_date=date(2026, 12, 8)),
+            ChatHistoryMessage(
+                role="assistant",
+                content=done_payload["answer"],
+                primary_ticker="HPG",
+                turn_as_of_date=date(2026, 12, 8),
+                story_workspace=sw,
+            ),
+        ],
+    )
+    t2_events = [ev async for ev in orch_t2.stream_chat(req_t2, principal=_principal())]
+    assert any(ev == "done" for ev, _ in t2_events)
+    assert model_t2.requests[0].metadata.get("enable_thinking") is False
+    assert not any(ev == "thought" and p.get("kind") == "reasoning" for ev, p in t2_events)
+    t2_prompt = str(model_t2.requests[0].messages[1].content)
+    assert '<ENTERPRISE_UNDERSTANDING ticker="HPG"' in t2_prompt
+    assert "45.75%" in t2_prompt
