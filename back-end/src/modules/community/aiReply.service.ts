@@ -319,7 +319,7 @@ export async function generateVerifiedMemberReply(params: {
       })),
       allowedSymbols: params.validSymbols,
       minWords: 20,
-      maxWords: 115,
+      maxWords: 135,
       requireSingleClosingQuestion: true,
       checkJudgmentalTone: true,
       dataCheckText: res.data.data_check,

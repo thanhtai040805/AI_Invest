@@ -332,6 +332,9 @@ export function CommentsSheetModal({
             {post.kind === "AI_DIGEST" ? (
               <DigestTableView
                 content={post.content}
+                periodLabel={post.periodLabel}
+                sourceNote={post.sourceNote}
+                digestType={post.digestType}
                 onSelectSymbol={(sym) => {
                   onSelectSymbol(sym)
                   onClose()

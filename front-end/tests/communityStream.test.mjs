@@ -49,7 +49,36 @@ test("parseDigestContent degrades safely when no table is present", () => {
   const parsed = parseDigestContent("Chỉ là đoạn văn bình thường.")
   assert.equal(parsed.intro, "Chỉ là đoạn văn bình thường.")
   assert.equal(parsed.table, null)
+  assert.deepEqual(parsed.sections, [])
   assert.equal(parsed.outro, "")
+})
+
+test("parseDigestContent parses multiple labeled sections and preserves first table", () => {
+  const md = [
+    "Mở đầu phân tích dòng tiền tuần.",
+    "",
+    "### Bảng Khối ngoại",
+    "| Mã | Ròng 5p | Tín hiệu |",
+    "|---|---:|---|",
+    "| $FPT | -320,5 | Nội hấp thụ (Phân kỳ) |",
+    "",
+    "### Xoay tua Nhóm ngành",
+    "| Nhóm ngành | Diễn biến 5p |",
+    "|---|---:|",
+    "| Ngân hàng | +3,2% |",
+    "",
+    "Theo anh chị, nhóm ngành nào sẽ dẫn sóng tuần tới?",
+  ].join("\n")
+
+  const parsed = parseDigestContent(md)
+  assert.equal(parsed.intro, "Mở đầu phân tích dòng tiền tuần.")
+  assert.equal(parsed.sections.length, 2)
+  assert.equal(parsed.sections[0].title, "Bảng Khối ngoại")
+  assert.equal(parsed.sections[0].table.rows[0][0], "$FPT")
+  assert.equal(parsed.sections[1].title, "Xoay tua Nhóm ngành")
+  assert.equal(parsed.sections[1].table.rows[0][0], "Ngân hàng")
+  assert.equal(parsed.table?.rows[0][0], "$FPT")
+  assert.equal(parsed.outro, "Theo anh chị, nhóm ngành nào sẽ dẫn sóng tuần tới?")
 })
 
 test("formatPointInTimeDelta formats positive/negative movement with Vietnamese commas and omits noise < 0.2%", () => {

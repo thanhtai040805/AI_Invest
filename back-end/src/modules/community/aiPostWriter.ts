@@ -238,9 +238,13 @@ export async function generateVerifiedAiPost(
     if (criticRes.ok) {
       tokensUsed += criticRes.usage.promptTokens + criticRes.usage.completionTokens;
       critic = criticRes.data;
-      criticAvg = Number(
-        ((critic.specificity + critic.debate + critic.human_tone) / 3).toFixed(2),
-      );
+      const scores = [
+        critic.specificity,
+        ...(typeof critic.analytical_depth === 'number' ? [critic.analytical_depth] : []),
+        critic.debate,
+        critic.human_tone,
+      ];
+      criticAvg = Number((scores.reduce((s, v) => s + v, 0) / scores.length).toFixed(2));
 
       // Single critic-guided rewrite if average < 3.5 and we haven't revised yet
       if (criticAvg < 3.5 && critic.fixes.length > 0 && revisionsUsed === 0) {
@@ -302,9 +306,13 @@ export async function generateVerifiedAiPost(
             if (reCritic.ok) {
               tokensUsed += reCritic.usage.promptTokens + reCritic.usage.completionTokens;
               critic = reCritic.data;
-              criticAvg = Number(
-                ((critic.specificity + critic.debate + critic.human_tone) / 3).toFixed(2),
-              );
+              const reScores = [
+                critic.specificity,
+                ...(typeof critic.analytical_depth === 'number' ? [critic.analytical_depth] : []),
+                critic.debate,
+                critic.human_tone,
+              ];
+              criticAvg = Number((reScores.reduce((s, v) => s + v, 0) / reScores.length).toFixed(2));
             }
           }
         }

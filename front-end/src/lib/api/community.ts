@@ -192,6 +192,8 @@ export interface StreamPostEntry {
   stanceTag: PostStanceTag | null
   format: string | null
   digestType: string | null
+  periodLabel?: string | null
+  sourceNote?: string | null
   headline: string | null
   coverImage?: string | null
   impactLean: string | null

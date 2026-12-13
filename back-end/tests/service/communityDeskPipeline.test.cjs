@@ -248,8 +248,11 @@ test('L2 Seam: L4 Digest Intro preserves code-rendered Markdown table untouched'
     recordUsage: async () => {},
     fetchImpl: async () =>
       makeChatCompletion({
+        key_pattern: 'Áp lực bán ròng nội bộ tập trung tại $PNJ với 233,3 tỷ đ [F3], đối lập lực mua từ lãnh đạo điều hành $SHB.',
+        counter_lens: 'Giao dịch của người liên quan thường phản ánh nhu cầu tài chính cá nhân hơn là thay đổi nội tại doanh nghiệp.',
         intro: 'Tuần này khối bán ròng nội bộ tập trung mạnh ở nhóm bán lẻ với tổng 233,3 tỷ đ [F3], trong khi ngân hàng ghi nhận giao dịch mua từ lãnh đạo điều hành.',
         question: 'Theo anh chị, giao dịch từ người có liên quan có nên được đánh giá ngang với giao dịch trực tiếp của lãnh đạo doanh nghiệp không?',
+        pollOptions: ['Đáng chú ý lực mua tại $SHB', 'Thận trọng áp lực bán ở $PNJ', 'Cần soi thêm BCTC quý tới'],
       }),
   });
 
@@ -257,6 +260,8 @@ test('L2 Seam: L4 Digest Intro preserves code-rendered Markdown table untouched'
   assert.equal(digest.ok, true, `Expected PASS, got: ${JSON.stringify(digest)}`);
   assert.ok(digest.displayContent.includes(table.markdownTable));
   assert.doesNotMatch(digest.intro, /\[F\d+\]/);
+  assert.equal(digest.pollOptions.length, 3);
+  assert.ok(digest.keyPattern.length > 10);
 });
 
 test('L2 Seam: real scheduler handler handleCommunityDeskJob rejects unknown types cleanly', async () => {

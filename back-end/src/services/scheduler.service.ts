@@ -239,17 +239,22 @@ async function scheduleRecurringJobs(): Promise<void> {
     removeOnFail: 5,
   });
   await communityDeskQueue.add('community-digest-foreign', { type: 'digest-foreign' }, {
-    repeat: { pattern: '30 15 * * 5', tz: 'Asia/Ho_Chi_Minh' },
+    repeat: { pattern: '0 16 * * 5', tz: 'Asia/Ho_Chi_Minh' },
     removeOnComplete: 3,
     removeOnFail: 5,
   });
   await communityDeskQueue.add('community-digest-insider', { type: 'digest-insider' }, {
-    repeat: { pattern: '0 9 * * 6', tz: 'Asia/Ho_Chi_Minh' },
+    repeat: { pattern: '30 9 * * 6', tz: 'Asia/Ho_Chi_Minh' },
     removeOnComplete: 3,
     removeOnFail: 5,
   });
   await communityDeskQueue.add('community-digest-dividend', { type: 'digest-dividend' }, {
     repeat: { pattern: '0 19 * * 0', tz: 'Asia/Ho_Chi_Minh' },
+    removeOnComplete: 3,
+    removeOnFail: 5,
+  });
+  await communityDeskQueue.add('community-digest-earnings', { type: 'digest-earnings' }, {
+    repeat: { pattern: '0 20 * * 3', tz: 'Asia/Ho_Chi_Minh' },
     removeOnComplete: 3,
     removeOnFail: 5,
   });
@@ -285,6 +290,9 @@ export async function handleCommunityDeskJob(type: string): Promise<unknown> {
   }
   if (type === 'digest-dividend') {
     return runDigestPublishPass('DIVIDEND_CALENDAR');
+  }
+  if (type === 'digest-earnings') {
+    return runDigestPublishPass('EARNINGS_RADAR');
   }
   if (type === 'retention') {
     return runCommunityRetention();

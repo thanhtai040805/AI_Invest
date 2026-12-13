@@ -213,6 +213,8 @@ export interface StreamPostEntry {
   stanceTag: PostStanceTag | null;
   format: string | null;
   digestType: string | null;
+  periodLabel: string | null;
+  sourceNote: string | null;
   headline: string | null;
   coverImage: string | null;
   impactLean: string | null;
@@ -734,6 +736,8 @@ export async function getCommunityStream(params: {
       stanceTag: (p.stanceTag as PostStanceTag | null) ?? null,
       format,
       digestType: typeof meta.digestType === 'string' ? meta.digestType : null,
+      periodLabel: typeof meta.periodLabel === 'string' ? meta.periodLabel : null,
+      sourceNote: typeof meta.sourceNote === 'string' ? meta.sourceNote : null,
       headline:
         typeof meta.hookTitle === 'string' && meta.hookTitle.trim()
           ? meta.hookTitle.trim()

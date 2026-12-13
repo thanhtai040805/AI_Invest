@@ -13,9 +13,15 @@ export interface ParsedDigestTable {
   rows: string[][]
 }
 
+export interface ParsedDigestSection {
+  title: string | null
+  table: ParsedDigestTable
+}
+
 export interface ParsedDigestContent {
   intro: string
   table: ParsedDigestTable | null
+  sections: ParsedDigestSection[]
   outro: string
 }
 
@@ -28,32 +34,12 @@ export function shouldRevealVoteDistribution(myVote: NewsReactionVoteType | stri
 }
 
 /**
- * Splits a Markdown-based L4 AI_DIGEST post into intro prose, a structured
- * Markdown table (if present), and closing question / commentary.
+ * Splits a Markdown-based L4 AI_DIGEST post into intro prose, one or more
+ * structured Markdown tables (with optional `### Title` subheadings), and
+ * closing question / commentary. Preserves `table` (first table) for compatibility.
  */
 export function parseDigestContent(raw: string): ParsedDigestContent {
   const lines = (raw || "").replace(/\r\n/g, "\n").split("\n")
-  let tableStart = -1
-  let tableEnd = -1
-
-  for (let i = 0; i < lines.length - 1; i++) {
-    const cur = lines[i].trim()
-    const next = lines[i + 1].trim()
-    if (cur.startsWith("|") && /^\|?[\s:-]+(?:\|[\s:-]+)+\|?$/.test(next)) {
-      tableStart = i
-      let j = i + 2
-      while (j < lines.length && lines[j].trim().startsWith("|")) {
-        j++
-      }
-      tableEnd = j
-      break
-    }
-  }
-
-  if (tableStart === -1 || tableEnd === -1) {
-    return { intro: raw.trim(), table: null, outro: "" }
-  }
-
   const splitRow = (line: string): string[] =>
     line
       .trim()
@@ -62,18 +48,61 @@ export function parseDigestContent(raw: string): ParsedDigestContent {
       .split("|")
       .map((cell) => cell.trim())
 
-  const headers = splitRow(lines[tableStart])
-  const rows = lines
-    .slice(tableStart + 2, tableEnd)
-    .map(splitRow)
-    .filter((cells) => cells.some((c) => c.length > 0))
+  const blocks: Array<{
+    headingStart: number
+    title: string | null
+    start: number
+    end: number
+    table: ParsedDigestTable
+  }> = []
 
-  const intro = lines.slice(0, tableStart).join("\n").trim()
-  const outro = lines.slice(tableEnd).join("\n").trim()
+  let i = 0
+  while (i < lines.length - 1) {
+    const cur = lines[i].trim()
+    const next = lines[i + 1].trim()
+    if (cur.startsWith("|") && /^\|?[\s:-]+(?:\|[\s:-]+)+\|?$/.test(next)) {
+      let j = i + 2
+      while (j < lines.length && lines[j].trim().startsWith("|")) {
+        j++
+      }
+      const headers = splitRow(lines[i])
+      const rows = lines
+        .slice(i + 2, j)
+        .map(splitRow)
+        .filter((cells) => cells.some((c) => c.length > 0))
+
+      if (headers.length > 0 && rows.length > 0) {
+        let headingStart = i
+        let title: string | null = null
+        let k = i - 1
+        while (k >= 0 && lines[k].trim() === "") k--
+        if (k >= 0 && /^#{2,4}\s+/.test(lines[k].trim())) {
+          title = lines[k].trim().replace(/^#{2,4}\s+/, "").trim()
+          headingStart = k
+        }
+        blocks.push({ headingStart, title, start: i, end: j, table: { headers, rows } })
+      }
+      i = j
+      continue
+    }
+    i++
+  }
+
+  if (blocks.length === 0) {
+    return { intro: raw.trim(), table: null, sections: [], outro: "" }
+  }
+
+  const intro = lines.slice(0, blocks[0].headingStart).join("\n").trim()
+  const outro = lines.slice(blocks[blocks.length - 1].end).join("\n").trim()
+  const sections: ParsedDigestSection[] = blocks.map((b) => ({
+    title: b.title,
+    table: b.table,
+  }))
 
   return {
     intro,
-    table: headers.length > 0 && rows.length > 0 ? { headers, rows } : null,
+    table: sections[0]?.table ?? null,
+    sections,
     outro,
   }
 }

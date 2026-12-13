@@ -595,6 +595,8 @@ export async function runDigestPublishPass(
   options: {
     modeOverride?: 'off' | 'shadow' | 'live';
     lookbackDays?: number;
+    allowStaleForEval?: boolean;
+    forceRepublishToday?: boolean;
     llmService?: XkiroCommunityLlmService;
   } = {},
 ): Promise<{
@@ -611,15 +613,20 @@ export async function runDigestPublishPass(
   const dayIct = getIctDayKey();
   const clusterKey = `digest:${kind}`;
 
-  const existing = await prisma.communityStory.findUnique({
-    where: { dayIct_clusterKey: { dayIct, clusterKey } },
-    select: { id: true, postId: true },
-  });
-  if (existing?.postId) {
-    return { ok: false, status: 'SKIPPED', skipReason: 'ALREADY_PUBLISHED_TODAY', tokensUsed: 0 };
+  if (!options.forceRepublishToday) {
+    const existing = await prisma.communityStory.findUnique({
+      where: { dayIct_clusterKey: { dayIct, clusterKey } },
+      select: { id: true, postId: true },
+    });
+    if (existing?.postId) {
+      return { ok: false, status: 'SKIPPED', skipReason: 'ALREADY_PUBLISHED_TODAY', tokensUsed: 0 };
+    }
   }
 
-  const table = await queryDigestTableFromDb(kind, options.lookbackDays);
+  const table = await queryDigestTableFromDb(kind, {
+    lookbackDays: options.lookbackDays,
+    allowStaleForEval: options.allowStaleForEval,
+  });
   if (!table) {
     return { ok: false, status: 'SKIPPED', skipReason: 'BELOW_DIGEST_THRESHOLD', tokensUsed: 0 };
   }
@@ -633,6 +640,13 @@ export async function runDigestPublishPass(
 
   const bot = await ensureResearchBotUser();
   const postStatus: 'PUBLISHED' | 'DRAFT' = mode === 'live' ? 'PUBLISHED' : 'DRAFT';
+  const digestPoll =
+    gen.pollOptions.length >= 2
+      ? {
+          options: gen.pollOptions.map((label, idx) => ({ id: `opt_${idx + 1}`, label })),
+          endsAt: new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString(),
+        }
+      : null;
 
   const post = await prisma.post.create({
     data: {
@@ -644,6 +658,13 @@ export async function runDigestPublishPass(
       metadata: {
         digestType: kind,
         headline: table.headline,
+        periodLabel: table.periodLabel ?? null,
+        sourceNote: table.sourceNote ?? null,
+        poll: digestPoll,
+        digestAnalysis: {
+          keyPattern: gen.keyPattern,
+          counterLens: gen.counterLens,
+        },
         rowCount: table.rowCount,
         factsUsed: gen.factsUsed,
         factsPacket: table.facts,

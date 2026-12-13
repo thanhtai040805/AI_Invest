@@ -68,6 +68,9 @@ const DEFAULT_BANNED_PHRASES: string[] = [
   'đột biến chưa từng có',
   'tương lai tươi sáng',
   'luận điểm tích cực dựa trên',
+  'nhìn chung',
+  'có thể thấy',
+  'đứng trước ngã rẽ',
 ];
 
 const ADVICE_LANGUAGE_PATTERNS: RegExp[] = [
@@ -171,11 +174,11 @@ function isStructuralNonMetricNumber(text: string, matchStart: number, matchEnd:
   if (/\[[FC]$/.test(before) && /^\]/.test(after)) return true;
   // Embedded digits inside market/indicator identifiers: MA50, MA 50, MA200, EMA20, VN30, VN100, HNX30, RSI14
   if (/(?:^|[\s(/\-,.])(?:MA|SMA|EMA|VN|HNX|RSI|S&P|TOP)\s*$/i.test(before)) return true;
-  // Calendar dates & quarters: 09/12, 30/09/2026, 2026-09-30 (where regex swallows leading '-'), Q3/2026, 2025-2026
+  // Calendar dates & quarters & session streaks: 09/12, 30/09/2026, 2026-09-30, Q3/2026, 5/5 phiên, 52T, 20p
   if (/^[/-]\d{1,4}/.test(after) || /\d{1,4}[/-]$/.test(before)) return true;
   if (/^-\d{1,4}$/.test(raw.trim()) && /\d$/.test(before)) return true;
-  if (/(?:quý|q|năm|tháng|ngày|đợt|số|lần|mẫu|phiên|kỳ|t\+|t-)\s*$/i.test(before)) return true;
-  if (/^\s*(?:quý|năm|tháng|ngày|phiên|nguồn|câu|đoạn|mã|công ty|ngân hàng|doanh nghiệp|phe|góc nhìn|kênh|nhóm|điểm|yếu tố|bài|người|lần|giờ|phút|tuần)/i.test(after)) {
+  if (/(?:quý|q|năm|tháng|ngày|đợt|số|lần|mẫu|phiên|kỳ|t\+|t-|đỉnh|đáy)\s*$/i.test(before)) return true;
+  if (/^\s*(?:quý|năm|tháng|ngày|phiên|nguồn|câu|đoạn|mã|công ty|ngân hàng|doanh nghiệp|phe|góc nhìn|kênh|nhóm|điểm|yếu tố|bài|người|lần|giờ|phút|tuần|t\b|p\b)/i.test(after)) {
     return true;
   }
   // Standalone 4-digit calendar year 2015..2035
@@ -279,10 +282,10 @@ export function verifyAiText(rawText: string, options: VerifyAiTextOptions): Ver
     const parsed = parseFlexibleNumber(rawNum);
     if (parsed === null) continue;
 
-    // Look ahead up to 24 chars for unit + tag (e.g. "21.000 đ [F1]" or "26,1%[F5]" or "8,3x [F2]")
-    const trailingWindow = text.slice(end, Math.min(text.length, end + 28));
-    // Stop scanning window at sentence end or next number
-    const boundedWindow = trailingWindow.split(/[.!?\n]/)[0] ?? '';
+    // Look ahead within the same clause for unit + tag (e.g. "21.000 đ [F1]" or "162,8 tỷ đ dù giá +2,5% [F9]")
+    const trailingWindow = text.slice(end, Math.min(text.length, end + 44));
+    // Stop scanning window at sentence/clause end
+    const boundedWindow = trailingWindow.split(/[.!?\n;]/)[0] ?? '';
     const tagMatch = boundedWindow.match(/\[([FC]\d+|A)\]/);
 
     if (!tagMatch) {

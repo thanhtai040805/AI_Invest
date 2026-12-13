@@ -46,9 +46,13 @@ const STANCE_META: Record<PostStanceTag, { label: string; dotClass: string; text
 }
 
 const DIGEST_LABELS: Record<string, string> = {
-  INSIDER_WEEKLY: "Tổng hợp Giao dịch Nội bộ",
-  DIVIDEND_WEEKLY: "Lịch Cổ tức tuần tới",
-  FOREIGN_FLOW_WEEKLY: "Dòng tiền Khối ngoại tuần",
+  FOREIGN_FLOW: "Dòng tiền & Sóng ngành tuần",
+  FOREIGN_FLOW_WEEKLY: "Dòng tiền & Sóng ngành tuần",
+  INSIDER_DIGEST: "Soi Giao dịch Nội bộ",
+  INSIDER_WEEKLY: "Soi Giao dịch Nội bộ",
+  DIVIDEND_CALENDAR: "Lịch Quyền & Lọc Cổ tức",
+  DIVIDEND_WEEKLY: "Lịch Quyền & Lọc Cổ tức",
+  EARNINGS_RADAR: "Radar Mùa BCTC Quý",
 }
 
 const DEFAULT_REACTION_SUMMARY = (total: number): PostReactionSummary => ({
@@ -479,7 +483,13 @@ export function SocialPostCard({
           )}
 
         {isDigest ? (
-          <DigestTableView content={entry.content} onSelectSymbol={onSelectSymbol} />
+          <DigestTableView
+            content={entry.content}
+            periodLabel={entry.periodLabel}
+            sourceNote={entry.sourceNote}
+            digestType={entry.digestType}
+            onSelectSymbol={onSelectSymbol}
+          />
         ) : (
           entry.content && (
             <div>
