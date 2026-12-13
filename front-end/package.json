@@ -7,6 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "test:community": "node --experimental-strip-types --test tests/communityEditorial.test.mjs tests/communityStream.test.mjs",
     "test:market": "node --experimental-strip-types --test tests/sectorWeights.test.cjs tests/ohlcvScale.test.cjs tests/sectorStrengthAndSession.test.cjs tests/scrollLock.test.cjs tests/tradeTerminal.test.cjs tests/portfolioAnalytics.test.cjs tests/warRoomAnalytics.test.cjs tests/researchAnalytics.test.cjs tests/clientCache.test.cjs tests/qrEncoder.test.cjs"
   },
   "dependencies": {

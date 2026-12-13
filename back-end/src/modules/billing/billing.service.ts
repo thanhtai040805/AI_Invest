@@ -616,6 +616,92 @@ export class BillingService implements ResearchChatBillingLifecycle {
   }
 
   /**
+   * Records billable Community Deep Analysis (F6) usage on a Pro/Premium user's WeeklyTokenWindow.
+   */
+  async recordCommunityDeepAnalysisUsage(params: {
+    userId: string;
+    ticker: string | null;
+    model: string;
+    promptTokens: number;
+    completionTokens: number;
+    latencyMs: number;
+    now?: Date;
+  }): Promise<TokenMeterSnapshot> {
+    const now = params.now ?? new Date();
+    const promptTokens = Math.max(0, Math.floor(params.promptTokens));
+    const completionTokens = Math.max(0, Math.floor(params.completionTokens));
+    const effectiveTokens = computeEffectiveTokens({
+      promptTokens,
+      cachedTokens: 0,
+      completionTokens,
+      reasoningTokens: 0,
+    });
+    const weekInfo = resolveIctWeekWindow(now);
+    const [plans, activeSub] = await Promise.all([
+      this.listActivePlans(now),
+      this.resolveActiveSubscriptionForUser(params.userId, now),
+    ]);
+    const activePlanCode = activeSub?.planCode?.toUpperCase() || 'FREE';
+    const planObj =
+      plans.find((p) => p.code.toUpperCase() === activePlanCode) ??
+      plans.find((p) => p.code === 'FREE') ??
+      DEFAULT_PLANS[0];
+
+    await this.db.$transaction([
+      this.db.aiUsageLedger.create({
+        data: {
+          userId: params.userId,
+          workflow: 'COMMUNITY_DEEP_ANALYSIS',
+          provider: 'xkiro',
+          model: params.model,
+          ticker: params.ticker ? params.ticker.slice(0, 16).toUpperCase() : null,
+          promptTokens,
+          cachedTokens: 0,
+          completionTokens,
+          reasoningTokens: 0,
+          ocrPages: 0,
+          effectiveTokens,
+          isBillableToUser: true,
+          wasteReason: null,
+          latencyMs: Math.max(0, Math.floor(params.latencyMs)),
+          estimatedCostUsd: new Prisma.Decimal(0),
+        },
+      }),
+      this.db.weeklyTokenWindow.upsert({
+        where: {
+          userId_weekKeyIct: {
+            userId: params.userId,
+            weekKeyIct: weekInfo.weekKeyIct,
+          },
+        },
+        create: {
+          userId: params.userId,
+          weekKeyIct: weekInfo.weekKeyIct,
+          planCodeSnapshot: planObj.code,
+          quotaSnapshotTokens: planObj.weeklyTokenQuota,
+          usedEffectiveTokens: effectiveTokens,
+          rawPromptTokens: promptTokens,
+          rawCachedTokens: 0,
+          rawCompletionTokens: completionTokens,
+          rawReasoningTokens: 0,
+          turnCount: 1,
+        },
+        update: {
+          planCodeSnapshot: planObj.code,
+          quotaSnapshotTokens: planObj.weeklyTokenQuota,
+          usedEffectiveTokens: { increment: effectiveTokens },
+          rawPromptTokens: { increment: promptTokens },
+          rawCompletionTokens: { increment: completionTokens },
+          turnCount: { increment: 1 },
+        },
+      }),
+    ]);
+
+    this.invalidateUserMeterCache(params.userId);
+    return this.getTokenMeterSnapshot(params.userId, now);
+  }
+
+  /**
    * Fair-Billing Failed Stream Waste Accounting:
    * Deducts 0% from user's WeeklyTokenWindow while recording any leaked upstream cost for Admin FinOps.
    */

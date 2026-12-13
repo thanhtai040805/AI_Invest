@@ -74,7 +74,7 @@ const nav: NavGroup[] = [
       { label: "AI War Room", route: "/agent", icon: Cpu },
       { label: "Hồ sơ Luận điểm", route: "/research", icon: BookOpenText },
       { label: "AI Doanh Nghiệp", route: "/research-chat", icon: MessageSquareText },
-      { label: "Cộng đồng & Tin AI", route: "/community", icon: Newspaper },
+      { label: "Cộng đồng", route: "/community", icon: Newspaper },
       { label: "Bộ lọc HOSE", route: "/discovery", icon: Compass },
       { label: "Dòng tiền Ngành", route: "/sectors", icon: Layers },
     ],

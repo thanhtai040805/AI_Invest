@@ -1,5 +1,6 @@
 import prisma from '../../config/database';
 import { redisService } from '../../services/redis.service';
+import { classifyIngest, isSkipNoiseOrWarrant } from './ingestGate';
 
 export type NewsEventCategory =
   | 'EARNINGS'
@@ -32,38 +33,6 @@ const ACRONYM_STOPWORDS = new Set([
   'GENERAL', 'MACRO', 'NEWS', 'PDF', 'HTML', 'XML', 'KCN', 'BĐS', 'BDS', 'XD',
   'CK', 'NH', 'TP', 'HCM', 'TPHCM', 'HN', 'VN', 'USA', 'US', 'UK', 'EU', 'JP',
 ]);
-
-const NON_INVESTMENT_NOISE_PATTERNS = [
-  /ngoại hạng anh/i,
-  /cúp c1/i,
-  /champions league/i,
-  /world cup/i,
-  /bóng đá/i,
-  /đặt cược/i,
-  /xổ số/i,
-  /vietlott/i,
-  /showbiz/i,
-  /hoa hậu/i,
-  /người mẫu/i,
-  /ca sĩ/i,
-  /diễn viên/i,
-  /tử vi/i,
-  /phong thủy/i,
-  /tai nạn giao thông/i,
-  /bắt cóc/i,
-  /thời tiết/i,
-  /bão số/i,
-];
-
-const DUPLICATE_OFFICIAL_DOC_TITLE_KEYWORDS = [
-  'nghị quyết đại hội',
-  'biên bản đại hội',
-  'báo cáo tài chính',
-  'báo cáo thường niên',
-  'báo cáo tình hình quản trị',
-  'điều lệ công ty',
-  'cáo bạch',
-];
 
 const VNECONOMY_TARGET_SECTIONS = new Set([
   'Chứng khoán',
@@ -108,12 +77,7 @@ export function isAllowedNewsUrl(rawUrl?: string | null): boolean {
 }
 
 export function isNonInvestmentNoise(title: string): boolean {
-  const clean = (title || '').trim();
-  if (!clean) return true;
-  if (NON_INVESTMENT_NOISE_PATTERNS.some((re) => re.test(clean))) return true;
-  const lower = clean.toLowerCase();
-  if (DUPLICATE_OFFICIAL_DOC_TITLE_KEYWORDS.some((kw) => lower.includes(kw))) return true;
-  return false;
+  return isSkipNoiseOrWarrant(title);
 }
 
 function matchCategoryInText(text: string): NewsEventCategory | null {
@@ -589,10 +553,22 @@ export async function syncLatestMarketNews(options: { force?: boolean } = {}): P
       // Non-fatal: CafeF source still populates live news
     }
 
-    // 3. Deduplicate by URL and persist to knowledge_documents (hydrating CafeF lead/image on new items)
-    const uniqueByUrl = new Map<string, DiscoveredNewsCandidate>();
+    // 3. Apply 0-token ingest gate (SKIP never stored; WIRE stays metadata-only; CANDIDATE hydrates body)
+    const uniqueByUrl = new Map<string, DiscoveredNewsCandidate & { tier: 'WIRE' | 'CANDIDATE' }>();
+    let skippedByGate = 0;
     for (const c of candidates) {
-      if (!uniqueByUrl.has(c.url)) uniqueByUrl.set(c.url, c);
+      if (uniqueByUrl.has(c.url)) continue;
+      const decision = classifyIngest(c.title);
+      if (decision.tier === 'SKIP') {
+        skippedByGate += 1;
+        continue;
+      }
+      uniqueByUrl.set(c.url, {
+        ...c,
+        tier: decision.tier,
+        // Never retain body/images for WIRE metadata-only disclosures
+        ...(decision.tier === 'WIRE' ? { bodyText: null, previewText: null, coverImage: null } : {}),
+      });
     }
 
     const urls = Array.from(uniqueByUrl.keys());
@@ -600,7 +576,15 @@ export async function syncLatestMarketNews(options: { force?: boolean } = {}): P
       urls.length > 0
         ? await prisma.knowledge_documents.findMany({
             where: { url: { in: urls } },
-            select: { id: true, url: true, symbol: true, article_content: true, article_images: true, event_type: true },
+            select: {
+              id: true,
+              url: true,
+              symbol: true,
+              article_content: true,
+              article_images: true,
+              event_type: true,
+              community_tier: true,
+            },
           })
         : [];
     const existingByUrl = new Map(alreadyInDb.filter((r) => r.url).map((r) => [r.url!, r]));
@@ -608,10 +592,10 @@ export async function syncLatestMarketNews(options: { force?: boolean } = {}): P
     let inserted = 0;
     let updated = 0;
 
-    // Hydrate CafeF articles that are new OR still have short/truncated body (< 900 chars)
+    // Hydrate ONLY CANDIDATE CafeF articles that are new OR still have short/truncated body (< 900 chars)
     const cafefToHydrate = Array.from(uniqueByUrl.values())
       .filter((c) => {
-        if (c.source !== 'cafef' || c.bodyText) return false;
+        if (c.tier !== 'CANDIDATE' || c.source !== 'cafef' || c.bodyText) return false;
         const ex = existingByUrl.get(c.url);
         return !ex || !ex.article_content || ex.article_content.length < 900;
       })
@@ -639,24 +623,26 @@ export async function syncLatestMarketNews(options: { force?: boolean } = {}): P
 
       if (existing) {
         const shouldReplaceBody =
+          item.tier === 'CANDIDATE' &&
           Boolean(item.bodyText) &&
           (!existing.article_content ||
             (existing.article_content.length < 900 && item.bodyText!.length > existing.article_content.length + 100));
         const shouldUpdateEvent = existing.event_type !== eventType;
-        const needsBackfill =
-          shouldReplaceBody ||
-          ((!existing.article_images || existing.article_images.length === 0) && item.coverImage) ||
-          shouldUpdateEvent;
+        const shouldUpdateTier = existing.community_tier !== item.tier;
+        const shouldAddCover =
+          item.tier === 'CANDIDATE' &&
+          Boolean(item.coverImage) &&
+          (!existing.article_images || existing.article_images.length === 0);
+        const needsBackfill = shouldReplaceBody || shouldAddCover || shouldUpdateEvent || shouldUpdateTier;
         if (needsBackfill) {
           await prisma.knowledge_documents
             .update({
               where: { id: existing.id },
               data: {
                 ...(shouldReplaceBody ? { article_content: item.bodyText, content_fetched_at: new Date() } : {}),
-                ...(item.coverImage && (!existing.article_images || existing.article_images.length === 0)
-                  ? { article_images: [item.coverImage] }
-                  : {}),
+                ...(shouldAddCover ? { article_images: [item.coverImage!] } : {}),
                 ...(shouldUpdateEvent ? { event_type: eventType } : {}),
+                ...(shouldUpdateTier ? { community_tier: item.tier } : {}),
               },
             })
             .catch(() => {});
@@ -674,16 +660,21 @@ export async function syncLatestMarketNews(options: { force?: boolean } = {}): P
             source: item.source,
             doc_type: 'news',
             published_date: item.publishedAt,
-            article_content: item.bodyText || item.previewText || null,
-            article_images: item.coverImage ? [item.coverImage] : [],
+            community_tier: item.tier,
+            article_content: item.tier === 'CANDIDATE' ? item.bodyText || item.previewText || null : null,
+            article_images: item.tier === 'CANDIDATE' && item.coverImage ? [item.coverImage] : [],
             event_type: eventType,
-            content_fetched_at: item.bodyText ? new Date() : null,
+            content_fetched_at: item.tier === 'CANDIDATE' && item.bodyText ? new Date() : null,
           },
         });
         inserted += 1;
       } catch {
         // Ignore unique constraint races
       }
+    }
+
+    if (skippedByGate > 0) {
+      console.log(`[CommunityDesk] ingestGate skipped=${skippedByGate} stored=${uniqueByUrl.size}`);
     }
 
     lastSyncFinishedAt = Date.now();
@@ -727,10 +718,14 @@ export async function syncLatestMarketNewsIfStale(maxAgeMinutes = 25): Promise<v
   }
 }
 
+const WIRE_BODY_CACHE_TTL_SEC = 24 * 60 * 60;
+
 export async function hydrateNewsArticleFromUrl(
   doc: {
     id: number;
     url?: string | null;
+    title?: string | null;
+    community_tier?: string | null;
     article_content?: string | null;
     article_images?: string[] | null;
   },
@@ -751,6 +746,31 @@ export async function hydrateNewsArticleFromUrl(
       bodyText: existingBody,
       previewText: existingBody.replace(/\s+/g, ' ').slice(0, 260),
     };
+  }
+
+  const effectiveTier =
+    doc.community_tier || (doc.title ? classifyIngest(doc.title).tier : 'CANDIDATE');
+  const isWireDoc = effectiveTier === 'WIRE';
+  const wireCacheKey = `news:body:${doc.id}`;
+
+  if (isWireDoc && redisService.isConnected()) {
+    try {
+      const cached = await redisService.getClient().get(wireCacheKey);
+      if (cached) {
+        const parsed = JSON.parse(cached) as {
+          coverImage?: string | null;
+          bodyText?: string | null;
+          previewText?: string | null;
+        };
+        return {
+          coverImage: parsed.coverImage ?? existingImg,
+          bodyText: parsed.bodyText ?? (existingBody || null),
+          previewText: parsed.previewText ?? null,
+        };
+      }
+    } catch {
+      // Fall through to live fetch on cache parse error
+    }
   }
 
   if (!isAllowedNewsUrl(doc.url)) {
@@ -790,7 +810,20 @@ export async function hydrateNewsArticleFromUrl(
     const preview =
       (extracted.ogDescription || nextBody || '').replace(/\s+/g, ' ').trim().slice(0, 260) || null;
 
-    if ((nextImg && !existingImg) || (nextBody && !hasGoodBody)) {
+    if (isWireDoc) {
+      // WIRE documents never write full body back to PostgreSQL; cache in Redis for 24h only.
+      if (redisService.isConnected() && nextBody) {
+        await redisService
+          .getClient()
+          .set(
+            wireCacheKey,
+            JSON.stringify({ coverImage: nextImg, bodyText: nextBody, previewText: preview }),
+            'EX',
+            WIRE_BODY_CACHE_TTL_SEC,
+          )
+          .catch(() => {});
+      }
+    } else if ((nextImg && !existingImg) || (nextBody && !hasGoodBody)) {
       await prisma.knowledge_documents
         .update({
           where: { id: doc.id },
