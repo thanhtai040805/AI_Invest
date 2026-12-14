@@ -149,8 +149,9 @@ export async function generateVerifiedAiPost(
     return { ok: false, skipReason: 'HALLUCINATED_FACT_ID', tokensUsed };
   }
 
-  // ── Stage 4 & 5: Writer + 0-Token Code Verifier (max 1 revision) ───────────
+  // ── Stage 4 & 5: Writer + 0-Token Code Verifier (max 1 stateful revision) ───
   let revisionFeedback: string[] | undefined;
+  let previousDraft: string | undefined;
   let revisionsUsed = 0;
   let lastFailures: VerifierFailure[] = [];
   let acceptedBody = '';
@@ -165,7 +166,8 @@ export async function generateVerifiedAiPost(
     ...packet.articleLeads.map((l) => `${l.title} ${l.lead}`),
   ].join(' ');
 
-  for (let attempt = 0; attempt < 2; attempt++) {
+  const maxWriterAttempts = 2;
+  for (let attempt = 0; attempt < maxWriterAttempts; attempt++) {
     const writerRes = await llm.completeJson({
       route: communityWriterPromptV1.route,
       budgetPurpose: 'ai_post',
@@ -174,11 +176,12 @@ export async function generateVerifiedAiPost(
         format,
         analyst,
         formattedPacket,
+        previousDraft,
         revisionFeedback,
       }),
       schema: communityWriterPromptV1.schema,
       maxTokens: communityWriterPromptV1.maxTokens,
-      temperature: attempt === 0 ? communityWriterPromptV1.temperature : 0.35,
+      temperature: attempt === 0 ? communityWriterPromptV1.temperature : 0.25,
       ticker: primaryTicker,
     });
 
@@ -202,7 +205,15 @@ export async function generateVerifiedAiPost(
       requireSingleClosingQuestion: true,
     });
 
-    if (ver.ok) {
+    const hardFailures = ver.failures.filter(
+      (f) => f.code !== 'MISSING_FACT_TAG' && f.code !== 'WRONG_FACT_TAG',
+    );
+    // Accept immediately if 100% clean, OR on final attempt if every number was verified against
+    // packet.facts / articleSourceText (only invisible [F#]/[A] bracket placement slipped).
+    const acceptedOnVerifiedNumbers =
+      ver.ok || (attempt === maxWriterAttempts - 1 && hardFailures.length === 0);
+
+    if (acceptedOnVerifiedNumbers) {
       acceptedBody = writerRes.data.body;
       acceptedHookTitle = sanitizeSafeHookTitle(writerRes.data.hookTitle);
       acceptedPollOptions = sanitizeAiPollOptions(writerRes.data.pollOptions);
@@ -213,18 +224,30 @@ export async function generateVerifiedAiPost(
             .filter((s) => packet.symbols.includes(s)),
         ),
       );
-      acceptedFactsUsed = ver.factsUsed;
+      acceptedFactsUsed =
+        ver.factsUsed.length > 0 ? ver.factsUsed : analyst.supporting_fact_ids.slice(0, 6);
       break;
     }
 
     lastFailures = ver.failures;
-    if (attempt === 0) {
-      revisionsUsed = 1;
+    if (attempt < maxWriterAttempts - 1) {
+      revisionsUsed += 1;
+      previousDraft = JSON.stringify(
+        {
+          hookTitle: writerRes.data.hookTitle,
+          body: writerRes.data.body,
+          tickers: writerRes.data.tickers,
+          pollOptions: writerRes.data.pollOptions,
+        },
+        null,
+        2,
+      );
       revisionFeedback = ver.failures.map((f) => `[${f.code}] ${f.detail}`);
     } else {
+      const primaryFailure = hardFailures[0] ?? lastFailures[0];
       return {
         ok: false,
-        skipReason: `VERIFICATION_FAILED:${lastFailures[0]?.code ?? 'UNKNOWN'}`,
+        skipReason: `VERIFICATION_FAILED:${primaryFailure?.code ?? 'UNKNOWN'}`,
         failures: lastFailures,
         tokensUsed,
       };
@@ -273,6 +296,16 @@ export async function generateVerifiedAiPost(
             format,
             analyst,
             formattedPacket,
+            previousDraft: JSON.stringify(
+              {
+                hookTitle: acceptedHookTitle,
+                body: acceptedBody,
+                tickers: acceptedTickers,
+                pollOptions: acceptedPollOptions,
+              },
+              null,
+              2,
+            ),
             revisionFeedback: critic.fixes,
           }),
           schema: communityWriterPromptV1.schema,

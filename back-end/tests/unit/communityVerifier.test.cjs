@@ -129,3 +129,31 @@ test('L1: verifyAiText catches Vietnamese diacritic advice and judgmental phrase
   });
   assert.ok(voLy.failures.some((f) => f.code === 'JUDGMENTAL_TONE'), 'Must catch "vô lý"');
 });
+
+test('L1: verifyAiText handles Vietnamese en-dash time ranges and distinguishes missing [A] tag from hallucination', () => {
+  const res = verifyAiText(
+    'Tâm lý ngắn hạn 1–4 tuần và nội tại 2–4 quý của $TCB đặt cạnh P/E 8,3x [F2] cùng thương vụ 40 tàu bay và 80 chiếc [A]. Anh chị nghĩ sao?',
+    {
+      facts: SAMPLE_FACTS,
+      allowedSymbols: ['TCB'],
+      allowArticleTag: true,
+      articleSourceText: 'Thương vụ đặt mua 40 tàu bay và nâng tổng lên 80 chiếc.',
+      requireSingleClosingQuestion: true,
+    },
+  );
+  assert.equal(res.ok, true, `Expected PASS, got: ${JSON.stringify(res.failures)}`);
+
+  const missingA = verifyAiText(
+    'Thương vụ đặt mua 40 tàu bay được công bố hôm nay. P/E của $TCB là 8,3x [F2]. Anh chị nghĩ sao?',
+    {
+      facts: SAMPLE_FACTS,
+      allowedSymbols: ['TCB'],
+      allowArticleTag: true,
+      articleSourceText: 'Thương vụ đặt mua 40 tàu bay.',
+      requireSingleClosingQuestion: true,
+    },
+  );
+  assert.equal(missingA.ok, false);
+  assert.equal(missingA.failures[0].code, 'MISSING_FACT_TAG');
+  assert.match(missingA.failures[0].detail, /\[A\]/);
+});

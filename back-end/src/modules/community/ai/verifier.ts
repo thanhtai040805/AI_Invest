@@ -175,11 +175,19 @@ function isStructuralNonMetricNumber(text: string, matchStart: number, matchEnd:
   if (/\[[FC]$/.test(before) && /^\]/.test(after)) return true;
   // Embedded digits inside market/indicator identifiers: MA50, MA 50, MA200, EMA20, VN30, VN100, HNX30, RSI14
   if (/(?:^|[\s(/\-,.])(?:MA|SMA|EMA|VN|HNX|RSI|S&P|TOP)\s*$/i.test(before)) return true;
-  // Calendar dates & quarters & session streaks: 09/12, 30/09/2026, 2026-09-30, Q3/2026, 5/5 phiên, 52T, 20p
+  // Calendar dates, quarters, session streaks & Vietnamese en-dash ranges: 09/12, 1–4 tuần, 2–4 quý, 3-5 năm
   if (/^[/-]\d{1,4}/.test(after) || /\d{1,4}[/-]$/.test(before)) return true;
+  if (/^[\s]*[–—-]\s*\d{1,3}\s*(?:quý|năm|tháng|ngày|tuần|phiên|giờ|phút)/i.test(after)) return true;
+  if (/\d{1,3}\s*[–—-]\s*$/.test(before) && /^\s*(?:quý|năm|tháng|ngày|tuần|phiên|giờ|phút)/i.test(after)) {
+    return true;
+  }
   if (/^-\d{1,4}$/.test(raw.trim()) && /\d$/.test(before)) return true;
   if (/(?:quý|q|năm|tháng|ngày|đợt|số|lần|mẫu|phiên|kỳ|t\+|t-|đỉnh|đáy)\s*$/i.test(before)) return true;
-  if (/^\s*(?:quý|năm|tháng|ngày|phiên|nguồn|câu|đoạn|mã|công ty|ngân hàng|doanh nghiệp|phe|góc nhìn|kênh|nhóm|điểm|yếu tố|bài|người|lần|giờ|phút|tuần|t\b|p\b)/i.test(after)) {
+  if (
+    /^\s*(?:quý|năm|tháng|ngày|phiên|nguồn|câu|đoạn|mã|công ty|ngân hàng|doanh nghiệp|phe|góc nhìn|kênh|nhóm|điểm|yếu tố|bài|người|lần|giờ|phút|tuần|t(?![\p{L}\p{N}_])|p(?![\p{L}\p{N}_]))/iu.test(
+      after,
+    )
+  ) {
     return true;
   }
   // Standalone 4-digit calendar year 2015..2035
@@ -283,26 +291,33 @@ export function verifyAiText(rawText: string, options: VerifyAiTextOptions): Ver
     const parsed = parseFlexibleNumber(rawNum);
     if (parsed === null) continue;
 
-    // Look ahead within the same clause for unit + tag (e.g. "21.000 đ [F1]" or "162,8 tỷ đ dù giá +2,5% [F9]")
-    const trailingWindow = text.slice(end, Math.min(text.length, end + 44));
+    // Look ahead within the same clause for unit + tag (e.g. "21.000 đ [F1]" or "40 tàu bay và 80 chiếc [A]")
+    const trailingWindow = text.slice(end, Math.min(text.length, end + 56));
     // Stop scanning window at sentence/clause end
     const boundedWindow = trailingWindow.split(/[.!?\n;]/)[0] ?? '';
     const tagMatch = boundedWindow.match(/\[([FC]\d+|A)\]/);
 
     if (!tagMatch) {
-      // Check if number is even supported anywhere in facts; report MISSING_FACT_TAG vs UNSUPPORTED_NUMBER
-      let matchedAny = false;
+      // Check if number is supported in DB facts or (when permitted) article source text
+      let matchedFact = false;
       for (const expectedList of factMap.values()) {
         if (expectedList.some((exp) => numbersMatchWithinTolerance(parsed, exp))) {
-          matchedAny = true;
+          matchedFact = true;
           break;
         }
       }
+      const matchedArticle =
+        !matchedFact &&
+        Boolean(options.allowArticleTag && options.articleSourceText) &&
+        articleSourceNums.some((exp) => numbersMatchWithinTolerance(parsed, exp));
+
       failures.push({
-        code: matchedAny ? 'MISSING_FACT_TAG' : 'UNSUPPORTED_NUMBER',
-        detail: matchedAny
-          ? `Con số "${rawNum}" thiếu thẻ [F#].`
-          : `Con số "${rawNum}" không có trong gói dữ kiện.`,
+        code: matchedFact || matchedArticle ? 'MISSING_FACT_TAG' : 'UNSUPPORTED_NUMBER',
+        detail: matchedFact
+          ? `Con số "${rawNum}" thiếu thẻ [F#] ngay sau.`
+          : matchedArticle
+            ? `Con số "${rawNum}" trích từ bài báo gốc nhưng thiếu thẻ [A] ngay sau.`
+            : `Con số "${rawNum}" không có trong gói dữ kiện.`,
       });
       continue;
     }
@@ -326,7 +341,7 @@ export function verifyAiText(rawText: string, options: VerifyAiTextOptions): Ver
 
     const matchesTaggedFact = expectedNums.some((exp) => numbersMatchWithinTolerance(parsed, exp));
     if (!matchesTaggedFact) {
-      // Distinguish WRONG_FACT_TAG (exists in another fact) vs UNSUPPORTED_NUMBER
+      // Distinguish WRONG_FACT_TAG (exists in another fact or article source) vs UNSUPPORTED_NUMBER
       let existsElsewhere = false;
       for (const [otherId, otherNums] of factMap.entries()) {
         if (otherId === tagId) continue;
@@ -334,6 +349,14 @@ export function verifyAiText(rawText: string, options: VerifyAiTextOptions): Ver
           existsElsewhere = true;
           break;
         }
+      }
+      if (
+        !existsElsewhere &&
+        options.allowArticleTag &&
+        options.articleSourceText &&
+        articleSourceNums.some((exp) => numbersMatchWithinTolerance(parsed, exp))
+      ) {
+        existsElsewhere = true;
       }
       failures.push({
         code: existsElsewhere ? 'WRONG_FACT_TAG' : 'UNSUPPORTED_NUMBER',
