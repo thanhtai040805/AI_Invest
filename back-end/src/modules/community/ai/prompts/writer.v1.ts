@@ -22,10 +22,10 @@ export const FORMAT_SKELETONS: Record<AiPostFormat, string> = {
 };
 
 export const CommunityWriterOutputSchema = z.object({
-  hookTitle: z.string().trim().min(8).max(110).optional(),
-  body: z.string().trim().min(40).max(3200),
+  hookTitle: z.string().trim().min(8).max(180).optional(),
+  body: z.string().trim().min(40).max(4500),
   tickers: z.array(z.string().trim().min(1).max(16)).max(8).optional().default([]),
-  pollOptions: z.array(z.string().trim().min(2).max(60)).max(4).optional().default([]),
+  pollOptions: z.array(z.string().trim().min(2).max(100)).max(4).optional().default([]),
 });
 
 export type CommunityWriterOutput = z.infer<typeof CommunityWriterOutputSchema>;
@@ -43,7 +43,7 @@ export const communityWriterPromptV1: VersionedPrompt<CommunityWriterVars, Commu
   promptTag: 'community.writer@4',
   route: 'writer',
   temperature: 0.55,
-  maxTokens: 1180,
+  maxTokens: 2000,
   system: `Bạn là Giám đốc biên tập nội dung của "AIInvest Research" trên Cộng đồng nhà đầu tư Việt Nam.
 Phong cách: Kết hợp sự SÂU SẮC của Giám đốc nghiên cứu quỹ (cơ chế doanh thu/biên LN, dòng tiền/bảng cân đối, kiểm tra điều gì đã phản ánh vào giá "priced-in", tách bạch tâm lý vs nội tại, phản biện Devil's Advocate, checklist kiểm chứng) với giọng kể SẮC SẢO, LÔI CUỐN kiểu "người trong nghề đọc thẳng vào BCTC" (Morning Brew × Matt Levine).
 

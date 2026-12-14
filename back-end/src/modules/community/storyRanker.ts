@@ -42,7 +42,7 @@ function materialityWeight(level: 'HIGH' | 'MEDIUM' | 'LOW'): number {
   return 0.2;
 }
 
-export function computeFreshness(ageHours: number, halfLifeHours = 10): number {
+export function computeFreshness(ageHours: number, halfLifeHours = 14): number {
   const safeAge = Math.max(0, ageHours);
   return Math.pow(0.5, safeAge / halfLifeHours);
 }
@@ -53,7 +53,7 @@ export function computeStoryScore(
   nowMs: number = Date.now(),
 ): ScoredStory {
   const ageHours = Math.max(0, (nowMs - story.publishedAt.getTime()) / (60 * 60 * 1000));
-  const freshness = computeFreshness(ageHours, 10);
+  const freshness = computeFreshness(ageHours, 14);
   const baseCred = SOURCE_CREDIBILITY[story.primarySource.toLowerCase()] ?? 0.85;
   const credibility = Math.min(1.0, baseCred + (story.sourceCount >= 2 ? 0.06 : 0));
 
@@ -116,7 +116,7 @@ export function selectStoriesWithDiversity(
   scored: ScoredStory[],
   options: DiversitySelectionOptions = {},
 ): ScoredStory[] {
-  const minScore = options.minScore ?? 0.55;
+  const minScore = options.minScore ?? 0.5;
   const maxPerTicker = options.maxPerTicker ?? 1;
   const maxPerIndustry = options.maxPerIndustry ?? 2;
   const maxTotal = options.maxTotal ?? 5;

@@ -6,7 +6,7 @@ export const CommunityCriticOutputSchema = z.object({
   analytical_depth: z.coerce.number().min(1).max(5).optional(),
   debate: z.coerce.number().min(1).max(5).catch(3),
   human_tone: z.coerce.number().min(1).max(5).catch(3),
-  fixes: z.array(z.string().trim().min(1).max(200)).max(2).optional().default([]),
+  fixes: z.array(z.string().trim().min(1).max(400)).max(3).optional().default([]),
 });
 
 export type CommunityCriticOutput = z.infer<typeof CommunityCriticOutputSchema>;
@@ -22,7 +22,7 @@ export const communityCriticPromptV1: VersionedPrompt<CommunityCriticVars, Commu
   promptTag: 'community.critic@3',
   route: 'critic',
   temperature: 0,
-  maxTokens: 240,
+  maxTokens: 600,
   system: `Chấm bài viết nghiên cứu cho cộng đồng nhà đầu tư theo 4 tiêu chí, mỗi tiêu chí từ 1 đến 5 (chấm nghiêm khắc, không hào phóng):
 - specificity: có dữ kiện tài chính & chi tiết sự kiện sắc nét, không chung chung (5 = rất cụ thể).
 - analytical_depth: có mổ xẻ cơ chế tài chính (doanh thu/biên LN/dòng tiền/đã phản ánh vào giá chưa) + phản biện Devil's Advocate & mốc kiểm chứng thực chất không (5 = chiều sâu như nghiên cứu quỹ; 2 = chỉ tóm tắt lại tin báo).

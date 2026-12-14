@@ -232,7 +232,7 @@ export async function runStoryRankingPass(
   });
 
   const selected = selectStoriesWithDiversity(scored, {
-    minScore: options.minScore ?? 0.55,
+    minScore: options.minScore ?? 0.5,
     maxPerTicker: 1,
     maxPerIndustry: 2,
     maxTotal: 10,
@@ -357,7 +357,7 @@ export async function runEditorialPublishPass(
   const dayIct = getIctDayKey(now);
   const startOfDayUtc = new Date(`${dayIct}T00:00:00+07:00`);
 
-  const [todayPosts, selectedStories] = await Promise.all([
+  const [todayPosts, selectedStories, vniRows] = await Promise.all([
     prisma.post.findMany({
       where: {
         postKind: 'AI_BRIEF',
@@ -376,7 +376,26 @@ export async function runEditorialPublishPass(
       orderBy: { score: 'desc' },
       take: 8,
     }),
+    typeof prisma.$queryRaw === 'function'
+      ? prisma
+          .$queryRaw<Array<{ close_adj: number | null }>>`
+            SELECT close_adj::float8 AS close_adj
+            FROM market_data_daily
+            WHERE ticker = 'VNINDEX'
+            ORDER BY date DESC
+            LIMIT 2
+          `
+          .catch(() => [])
+      : Promise.resolve([]),
   ]);
+
+  const vniAbsChangePct =
+    vniRows.length >= 2 &&
+    vniRows[0]?.close_adj != null &&
+    vniRows[1]?.close_adj != null &&
+    Number(vniRows[1].close_adj) > 0
+      ? Math.abs(((Number(vniRows[0].close_adj) - Number(vniRows[1].close_adj)) / Number(vniRows[1].close_adj)) * 100)
+      : null;
 
   if (selectedStories.length === 0) {
     return {
@@ -417,6 +436,7 @@ export async function runEditorialPublishPass(
         topStoryMateriality:
           (topTriage.materiality as 'HIGH' | 'MEDIUM' | 'LOW' | undefined) ?? 'MEDIUM',
         topStoryAgeHours: topAgeHours,
+        vniAbsChangePct,
       });
 
   if (!cadence.allow) {
@@ -434,15 +454,19 @@ export async function runEditorialPublishPass(
 
   const bot = await ensureResearchBotUser();
   const maxToPublish = Math.min(options.maxToPublish ?? 1, selectedStories.length);
+  const maxAttempts = Math.min(selectedStories.length, maxToPublish + 2);
   const outcomes: PublishPassSummary['outcomes'] = [];
   let published = 0;
   let drafted = 0;
   let skipped = 0;
+  let attemptsCount = 0;
   let tokensUsed = 0;
   let rollingLastFormat: AiPostFormat | null = lastFormat;
   let rollingCounterCount = counterViewCountToday;
 
-  for (const row of selectedStories.slice(0, maxToPublish)) {
+  for (const row of selectedStories) {
+    if (published + drafted >= maxToPublish || attemptsCount >= maxAttempts) break;
+    attemptsCount += 1;
     const tr = (row.triage ?? {}) as Record<string, unknown>;
     const storyObj: ClusteredStory = {
       clusterKey: row.clusterKey,
@@ -486,6 +510,9 @@ export async function runEditorialPublishPass(
     tokensUsed += gen.tokensUsed;
 
     if (!gen.ok) {
+      console.warn(
+        `[CommunityDesk] story_skip id=${row.id} format=${format} reason=${gen.skipReason} headline=${row.headline.slice(0, 70)}`,
+      );
       await prisma.communityStory.update({
         where: { id: row.id },
         data: { status: 'SKIPPED', skipReason: gen.skipReason.slice(0, 64) },

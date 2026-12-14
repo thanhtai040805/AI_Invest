@@ -83,7 +83,7 @@ function sanitizeAiPollOptions(raw: string[] | undefined): string[] {
 }
 
 function sanitizeSafeHookTitle(raw: string | undefined): string | null {
-  const trimmed = raw?.trim() || '';
+  const trimmed = (raw?.trim() || '').slice(0, 120).trim();
   if (!trimmed) return null;
   const check = verifyAiText(trimmed, { facts: [], allowedSymbols: [], allowArticleTag: true });
   if (check.failures.some((f) => f.code === 'ADVICE_LANGUAGE')) return null;
@@ -128,6 +128,9 @@ export async function generateVerifiedAiPost(
   });
 
   if (!analystRes.ok) {
+    console.warn(
+      `[CommunityWriter] Analyst failed reason=${analystRes.reason} attempts=${analystRes.attempts} lastError=${(analystRes.lastError ?? '').slice(0, 220)}`,
+    );
     return {
       ok: false,
       skipReason: `ANALYST_${analystRes.reason}`,
@@ -180,6 +183,9 @@ export async function generateVerifiedAiPost(
     });
 
     if (!writerRes.ok) {
+      console.warn(
+        `[CommunityWriter] Writer failed attempt=${attempt} reason=${writerRes.reason} lastError=${(writerRes.lastError ?? '').slice(0, 220)}`,
+      );
       return { ok: false, skipReason: `WRITER_${writerRes.reason}`, tokensUsed };
     }
     tokensUsed += writerRes.usage.promptTokens + writerRes.usage.completionTokens;

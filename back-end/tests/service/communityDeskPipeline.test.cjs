@@ -268,3 +268,54 @@ test('L2 Seam: real scheduler handler handleCommunityDeskJob rejects unknown typ
   const res = await handleCommunityDeskJob('nonexistent-type');
   assert.deepEqual(res, { skipped: 'UNKNOWN_JOB_TYPE:nonexistent-type' });
 });
+
+test('L2 Regression: Analyst@3 schema accepts deep Vietnamese output & Cohere gets +1200 max_tokens padding', async () => {
+  const { communityAnalystPromptV1 } = require('../../dist/modules/community/ai/prompts/analyst.v1');
+  const parsed = communityAnalystPromptV1.schema.parse({
+    article_key_facts: ['Thương vụ quy mô gần 20 tỷ USD được ký kết giữa đối tác Việt Nam và Boeing.'],
+    core_claim: 'A'.repeat(420),
+    mechanism: 'B'.repeat(560),
+    financial_transmission: {
+      revenue_margin: 'C'.repeat(420),
+      cashflow_balance: 'D'.repeat(420),
+      sentiment_vs_fundamental: 'E'.repeat(420),
+    },
+    supporting_fact_ids: ['[F1]', 'A', 'f2'],
+    priced_in_check: 'P'.repeat(410),
+    strongest_counter: 'S'.repeat(480),
+    counter_fact_ids: [],
+    falsifier: 'F'.repeat(380),
+    verification_checklist: ['V'.repeat(280)],
+    open_question: 'Q'.repeat(280) + '?',
+    impact_lean: 'MIXED',
+    confidence: 'HIGH',
+  });
+  assert.deepEqual(parsed.supporting_fact_ids, ['F1', 'F2']);
+  assert.ok(communityAnalystPromptV1.maxTokens >= 2400);
+
+  let sentMaxTokens = 0;
+  const llm = new XkiroCommunityLlmService({
+    apiKeys: ['sk-test-key-6666'],
+    baseUrl: 'https://mock.xkiro.local/v1',
+    models: ['cohere/command-a-plus'],
+    tokenBudget: makeMemBudget(),
+    redisAdapter: { isConnected: () => false, incr: async () => 1, get: async () => null, setEx: async () => {} },
+    recordUsage: async () => {},
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      sentMaxTokens = body.max_tokens;
+      return makeChatCompletion({ ok: true });
+    },
+  });
+  const { z } = require('zod');
+  const res = await llm.completeJson({
+    route: 'triage',
+    system: 'test',
+    user: 'test',
+    schema: z.object({ ok: z.boolean() }),
+    maxTokens: 1000,
+    temperature: 0,
+  });
+  assert.equal(res.ok, true);
+  assert.equal(sentMaxTokens, 2200, 'cohere/* models must receive +1200 reasoning headroom');
+});

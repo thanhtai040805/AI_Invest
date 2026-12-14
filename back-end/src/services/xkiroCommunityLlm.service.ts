@@ -200,7 +200,7 @@ export interface XkiroPoolDeps {
 const KEY_ACCOUNT_COOLDOWN_SEC = 15 * 60;
 const KEY_AUTH_QUARANTINE_SEC = 6 * 60 * 60;
 const SLOT_MODEL_COOLDOWN_SEC = 60;
-const DEFAULT_TIMEOUT_MS = 40_000;
+const DEFAULT_TIMEOUT_MS = 65_000;
 
 /**
  * Institutional Equity & Macro Analysis Prompt:
@@ -516,6 +516,10 @@ export class XkiroCommunityLlmService {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), this.timeoutMs);
 
+        const effectiveMaxTokens = model.startsWith('cohere/')
+          ? req.maxTokens + 1200
+          : req.maxTokens;
+
         try {
           const response = await this.fetchImpl(`${this.baseUrl}/chat/completions`, {
             method: 'POST',
@@ -526,7 +530,7 @@ export class XkiroCommunityLlmService {
             body: JSON.stringify({
               model,
               temperature: req.temperature,
-              max_tokens: req.maxTokens,
+              max_tokens: effectiveMaxTokens,
               messages: [
                 { role: 'system', content: req.system },
                 { role: 'user', content: req.user },
@@ -580,7 +584,7 @@ export class XkiroCommunityLlmService {
             // Single JSON repair attempt on same healthy slot/model before failing over
             const repairMsg = parseErr instanceof Error ? parseErr.message : String(parseErr);
             const repairController = new AbortController();
-            const repairTimer = setTimeout(() => repairController.abort(), Math.min(this.timeoutMs, 20_000));
+            const repairTimer = setTimeout(() => repairController.abort(), Math.min(this.timeoutMs, 45_000));
             try {
               const repairResp = await this.fetchImpl(`${this.baseUrl}/chat/completions`, {
                 method: 'POST',
@@ -591,7 +595,7 @@ export class XkiroCommunityLlmService {
                 body: JSON.stringify({
                   model,
                   temperature: 0,
-                  max_tokens: req.maxTokens,
+                  max_tokens: effectiveMaxTokens,
                   messages: [
                     {
                       role: 'system',
@@ -600,7 +604,7 @@ export class XkiroCommunityLlmService {
                     },
                     {
                       role: 'user',
-                      content: `Validation error: ${repairMsg.slice(0, 400)}\n\nOriginal output:\n${rawContent.slice(0, 3500)}`,
+                      content: `Validation error: ${repairMsg.slice(0, 600)}\n\nOriginal output:\n${rawContent.slice(0, 4500)}`,
                     },
                   ],
                 }),
@@ -662,6 +666,7 @@ export class XkiroCommunityLlmService {
           clearTimeout(timer);
           const msg = err instanceof Error ? err.message : String(err);
           lastError = `${slot}/${model}: ${msg}`;
+          console.warn(`[XkiroCommunityLlm] route=${req.route} failed: ${lastError.slice(0, 260)}`);
           await this.setCooldown(pairCooldownTag, SLOT_MODEL_COOLDOWN_SEC);
         }
       }
