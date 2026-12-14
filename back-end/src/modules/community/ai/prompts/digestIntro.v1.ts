@@ -8,11 +8,11 @@ export type DigestKind =
   | 'EARNINGS_RADAR';
 
 export const CommunityDigestIntroOutputSchema = z.object({
-  key_pattern: z.string().trim().min(10).max(320).optional().default(''),
-  counter_lens: z.string().trim().min(10).max(320).optional().default(''),
-  intro: z.string().trim().min(20).max(1100),
-  question: z.string().trim().min(10).max(260),
-  pollOptions: z.array(z.string().trim().min(2).max(56)).max(4).optional().default([]),
+  key_pattern: z.string().trim().min(10).max(700).optional().default(''),
+  counter_lens: z.string().trim().min(10).max(700).optional().default(''),
+  intro: z.string().trim().min(20).max(1800),
+  question: z.string().trim().min(10).max(400),
+  pollOptions: z.array(z.string().trim().min(2).max(100)).max(4).optional().default([]),
 });
 
 export type CommunityDigestIntroOutput = z.infer<typeof CommunityDigestIntroOutputSchema>;
@@ -56,7 +56,7 @@ export const communityDigestIntroPromptV1: VersionedPrompt<
   promptTag: 'community.digestIntro@3',
   route: 'digest_intro',
   temperature: 0.45,
-  maxTokens: 760,
+  maxTokens: 1400,
   system: `Bạn là Giám đốc Nghiên cứu & Biên tập của "AIInvest Research" viết phần phân tích mở đầu sắc sảo cho bản tin dữ liệu định kỳ trên Cộng đồng nhà đầu tư Việt Nam.
 Tất cả bảng số liệu bên dưới do hệ thống tính trực tiếp từ PostgreSQL; bạn TUYỆT ĐỐI KHÔNG tự sửa bảng, không tự cộng trừ hay bịa thêm số liệu mới.
 

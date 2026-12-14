@@ -131,28 +131,28 @@ export function evaluateCadence(state: CadenceState): CadenceDecision {
   const tradingDay = isVnTradingDay(state.now);
 
   if (tradingDay) {
-    // 08:00..08:45 PRE_OPEN window (target 08:15)
-    if (clock.totalMinutes >= 8 * 60 && clock.totalMinutes <= 8 * 60 + 45) {
-      if (score >= 0.55) {
+    // 07:45..09:15 PRE_OPEN window (target 08:15)
+    if (clock.totalMinutes >= 7 * 60 + 45 && clock.totalMinutes <= 9 * 60 + 15) {
+      if (score >= 0.5) {
         return { allow: true, slot: 'PRE_OPEN', forceSessionBrief: true, reason: 'PRE_OPEN_WINDOW' };
       }
       return { allow: false, slot: 'PRE_OPEN', forceSessionBrief: false, reason: 'NO_QUALIFYING_STORY' };
     }
 
-    // 11:25..12:05 MID_SESSION conditional window (target 11:40)
-    if (clock.totalMinutes >= 11 * 60 + 25 && clock.totalMinutes <= 12 * 60 + 5) {
+    // 11:15..13:15 MID_SESSION conditional window (target 11:40..13:00)
+    if (clock.totalMinutes >= 11 * 60 + 15 && clock.totalMinutes <= 13 * 60 + 15) {
       const marketTrigger =
         (state.vniAbsChangePct != null && Math.abs(state.vniAbsChangePct) >= 1.0) ||
         Boolean(state.abnormalForeignFlow);
-      if ((score >= 0.7 && freshEnough) || (marketTrigger && score >= 0.55)) {
+      if ((score >= 0.65 && freshEnough) || (marketTrigger && score >= 0.5)) {
         return { allow: true, slot: 'MID_SESSION', forceSessionBrief: false, reason: 'MID_SESSION_TRIGGERED' };
       }
       return { allow: false, slot: 'MID_SESSION', forceSessionBrief: false, reason: 'MID_SESSION_QUIET' };
     }
 
-    // 15:05..15:50 POST_SESSION window (target 15:20)
-    if (clock.totalMinutes >= 15 * 60 + 5 && clock.totalMinutes <= 15 * 60 + 50) {
-      if (score >= 0.55) {
+    // 15:00..16:30 POST_SESSION window (target 15:20)
+    if (clock.totalMinutes >= 15 * 60 && clock.totalMinutes <= 16 * 60 + 30) {
+      if (score >= 0.5) {
         return { allow: true, slot: 'POST_SESSION', forceSessionBrief: true, reason: 'POST_SESSION_WINDOW' };
       }
       return { allow: false, slot: 'POST_SESSION', forceSessionBrief: false, reason: 'NO_QUALIFYING_STORY' };
