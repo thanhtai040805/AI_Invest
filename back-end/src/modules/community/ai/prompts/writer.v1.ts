@@ -34,6 +34,7 @@ export interface CommunityWriterVars {
   format: AiPostFormat;
   analyst: CommunityAnalystOutput;
   formattedPacket: string;
+  previousDraft?: string;
   revisionFeedback?: string[];
 }
 
@@ -73,9 +74,16 @@ Chỉ trả duy nhất 1 JSON object hợp lệ (không markdown):
       `BẢNG DỮ KIỆN & BÀI BÁO GỐC (giữ nguyên số liệu, gắn [F#] cho số từ bảng dữ kiện và [A] cho số trích từ bài báo):\n${vars.formattedPacket}`,
     ];
     if (vars.revisionFeedback && vars.revisionFeedback.length > 0) {
+      if (vars.previousDraft) {
+        parts.push(
+          '',
+          'BẢN NHÁP TRƯỚC (hãy CHỈNH SỬA TRỰC TIẾP trên bản nháp này, giữ nguyên các phần đã tốt và chỉ sửa dứt điểm các lỗi bên dưới):',
+          vars.previousDraft,
+        );
+      }
       parts.push(
         '',
-        'LỖI CẦN SỬA Ở BẢN NHÁP TRƯỚC (bắt buộc khắc phục toàn bộ):',
+        'LỖI CẦN SỬA Ở BẢN NHÁP TRƯỚC (bắt buộc khắc phục 100%, không tạo thêm lỗi mới):',
         ...vars.revisionFeedback.map((f, i) => `${i + 1}. ${f}`),
       );
     }

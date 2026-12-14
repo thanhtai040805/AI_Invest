@@ -319,3 +319,47 @@ test('L2 Regression: Analyst@3 schema accepts deep Vietnamese output & Cohere ge
   assert.equal(res.ok, true);
   assert.equal(sentMaxTokens, 2200, 'cohere/* models must receive +1200 reasoning headroom');
 });
+
+test('L2 Regression: Writer revision injects previousDraft and accepts final draft when all numbers are verified', async () => {
+  // Missing [F2] tag on 8,3x, though 8,3x is genuinely in packet.facts F2
+  const untaggedValidBody =
+    'Cổ phiếu $TCB đang giao dịch quanh 21.000 đ [F1] với P/E 8,3x, dù LNST quý 3/2026 tăng 26,1% [F3] và ROE đạt 15,2% [F4].\n\n' +
+    'Luận điểm tích cực cho rằng tốc độ mở rộng lợi nhuận tạo vùng đệm định giá đáng kể cho chu kỳ mới. Ngược lại, góc nhìn thận trọng lưu ý định giá thấp kéo dài thường đi kèm lo ngại về áp lực chi phí vốn và chất lượng tín dụng nếu tăng trưởng chậm lại ở hai quý tới.\n\n' +
+    'Theo anh chị, đà tăng lợi nhuận của $TCB đang dựa vào tăng trưởng tín dụng lõi hay giảm chi phí dự phòng?';
+
+  const writerPrompts = [];
+  let callIdx = 0;
+  const responses = [
+    makeChatCompletion(VALID_ANALYST),
+    makeChatCompletion({ hookTitle: 'TCB lãi tăng 26,1%: Rẻ thật hay bẫy?', body: untaggedValidBody, tickers: ['TCB'] }),
+    makeChatCompletion({ hookTitle: 'TCB lãi tăng 26,1%: Rẻ thật hay bẫy?', body: untaggedValidBody, tickers: ['TCB'] }),
+    makeChatCompletion({ specificity: 4, analytical_depth: 4, debate: 4, human_tone: 4, fixes: [] }),
+  ];
+
+  const llm = new XkiroCommunityLlmService({
+    apiKeys: ['sk-test-key-7777'],
+    baseUrl: 'https://mock.xkiro.local/v1',
+    tokenBudget: makeMemBudget(),
+    redisAdapter: { isConnected: () => false, incr: async () => 1, get: async () => null, setEx: async () => {} },
+    recordUsage: async () => {},
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      writerPrompts.push(body.messages[1].content);
+      return responses[callIdx++];
+    },
+  });
+
+  const res = await generateVerifiedAiPost(
+    SAMPLE_PACKET,
+    'BCTC_QUICK_READ',
+    'Đà tăng trưởng đến từ đâu?',
+    { llmService: llm, runCritic: true },
+  );
+
+  assert.equal(res.ok, true, `Expected final pass on verified numbers, got: ${JSON.stringify(res)}`);
+  assert.equal(res.revisionsUsed, 1);
+  assert.match(writerPrompts[2], /BẢN NHÁP TRƯỚC/, 'Revision prompt must include previousDraft');
+  assert.match(writerPrompts[2], /WRONG_FACT_TAG|MISSING_FACT_TAG/);
+  assert.doesNotMatch(res.displayContent, /\[F\d+\]|\[A\]/);
+  assert.equal(res.requiresAdminReview, false);
+});
