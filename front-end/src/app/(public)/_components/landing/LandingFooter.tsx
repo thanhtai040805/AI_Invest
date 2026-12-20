@@ -9,6 +9,7 @@ interface LandingFooterProps {
 
 const EXPLORE_LINKS = [
   { label: "Bộ lọc cổ phiếu HOSE", href: "/discovery" },
+  { label: "Công cụ Định giá & Backtest", href: "/tools" },
   { label: "Đấu trường 12 AI Agents", href: "/arena" },
   { label: "AI War Room (Quỹ mẫu)", href: "/agent" },
   { label: "Dòng tiền nhóm ngành", href: "/sectors" },

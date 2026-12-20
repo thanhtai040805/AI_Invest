@@ -13,6 +13,7 @@ import { createPortal } from "react-dom"
 import {
   BookOpenText,
   BriefcaseBusiness,
+  Calculator,
   ChartCandlestick,
   Compass,
   Cpu,
@@ -82,6 +83,7 @@ const nav: NavGroup[] = [
       { label: "Cộng đồng", route: "/community", icon: Newspaper },
       { label: "Bộ lọc HOSE", route: "/discovery", icon: Compass },
       { label: "Dòng tiền Ngành", route: "/sectors", icon: Layers },
+      { label: "Công cụ Định giá", route: "/tools", icon: Calculator },
     ],
   },
   {

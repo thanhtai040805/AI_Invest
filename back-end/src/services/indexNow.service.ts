@@ -38,6 +38,10 @@ export async function buildIndexNowUrlList(): Promise<string[]> {
     `${siteUrl}/sectors`,
     `${siteUrl}/research`,
     `${siteUrl}/community`,
+    `${siteUrl}/tools`,
+    `${siteUrl}/tools/valuation`,
+    `${siteUrl}/tools/backtest-compare`,
+    `${siteUrl}/tools/top-factors`,
   ];
 
   try {

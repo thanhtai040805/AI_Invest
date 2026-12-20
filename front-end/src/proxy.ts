@@ -39,6 +39,7 @@ export const config = {
   matcher: [
     "/",
     "/stock/:path*",
+    "/tools/:path*",
     "/arena/:path*",
     "/agent/:path*",
     "/discovery/:path*",

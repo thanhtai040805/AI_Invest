@@ -2,7 +2,7 @@ import type { MetadataRoute } from "next"
 import { SITE_URL } from "@/lib/seo/site"
 import { fetchStockUniverse, isIndexableStock } from "@/lib/seo/stock-data"
 
-export const revalidate = 1800
+export const dynamic = "force-dynamic"
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const universe = await fetchStockUniverse()
@@ -51,6 +51,30 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       lastModified: safeLastMod,
       changeFrequency: "daily",
       priority: 0.75,
+    },
+    {
+      url: `${SITE_URL}/tools`,
+      lastModified: safeLastMod,
+      changeFrequency: "weekly",
+      priority: 0.85,
+    },
+    {
+      url: `${SITE_URL}/tools/valuation`,
+      lastModified: safeLastMod,
+      changeFrequency: "daily",
+      priority: 0.85,
+    },
+    {
+      url: `${SITE_URL}/tools/backtest-compare`,
+      lastModified: safeLastMod,
+      changeFrequency: "daily",
+      priority: 0.85,
+    },
+    {
+      url: `${SITE_URL}/tools/top-factors`,
+      lastModified: safeLastMod,
+      changeFrequency: "daily",
+      priority: 0.85,
     },
   ]
 

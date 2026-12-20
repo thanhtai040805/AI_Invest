@@ -108,6 +108,7 @@ const ALLOWED_BEACON_ROUTES = new Set([
   '/agent',
   '/arena',
   '/stock',
+  '/tools',
   '/research',
   '/research-chat',
   '/discovery',
