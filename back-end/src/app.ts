@@ -1,14 +1,15 @@
+import './observability/bootstrap';
 import express from 'express';
 import http from 'http';
 import cors from 'cors';
 import helmet from 'helmet';
-import morgan from 'morgan';
 import compression from 'compression';
 
 (BigInt.prototype as any).toJSON = function () {
   return Number(this);
 };
 import { config } from './config';
+import prisma from './config/database';
 import { errorHandler } from './middleware/errorHandler';
 import {
   aiLimiter,
@@ -24,6 +25,18 @@ import { initScheduler, shutdownScheduler } from './services/scheduler.service';
 import { dnseRelayService } from './services/dnseRelay.service';
 import { aiEngineService } from './services/aiEngine.service';
 import { autoBackfillIfNeeded } from './services/backfill.service';
+import {
+  createGracefulDrainMiddleware,
+  createReadinessHandler,
+  readinessState,
+} from './services/readiness.service';
+import {
+  createHttpAccessLogMiddleware,
+  createTraceContextMiddleware,
+  getTelemetryStatus,
+  resolveLogFormat,
+  shutdownTelemetry,
+} from './observability/telemetry';
 
 
 // Route modules
@@ -48,6 +61,8 @@ import { ipBlockService } from './modules/admin/ipBlock.service';
 
 const app = express();
 app.set('trust proxy', 1);
+app.use(createGracefulDrainMiddleware(readinessState));
+app.use(createTraceContextMiddleware());
 const server = http.createServer(app);
 
 // ── Security Middleware ────────────────────────────────
@@ -80,7 +95,7 @@ app.use(cors({
   origin: corsOrigins,
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
-  exposedHeaders: ['RateLimit', 'RateLimit-Policy', 'Retry-After'],
+  exposedHeaders: ['RateLimit', 'RateLimit-Policy', 'Retry-After', 'X-Request-Id', 'X-Trace-Id'],
   maxAge: 86400,
 }));
 
@@ -105,22 +120,42 @@ app.use(
     },
   }),
 );
-app.use(morgan(isProduction ? 'combined' : 'dev'));
+app.use(
+  createHttpAccessLogMiddleware({
+    format: resolveLogFormat(),
+    isProduction,
+  }),
+);
 app.use(adminTelemetryCollector.middleware);
 app.use(trafficRadarService.middleware);
 app.use(ipBlockService.middleware);
 
-// ── Health Check ──────────────────────────────────────
+// ── Liveness & Readiness Probes ───────────────────────
+// Liveness (/api/health): confirms Node.js event loop is responsive.
 app.get('/api/health', (_req, res) => {
   res.json({
     status: 'ok',
     timestamp: new Date().toISOString(),
+    uptimeSeconds: Math.round(process.uptime()),
     dataProvider: config.dnse.enabled ? 'dnse' : 'legacy-poll',
     dnseRelay: config.dnse.enabled,
     aiEngine: aiEngineService.circuitBreakerStats,
     socketClients: socketService.getActiveConnections(),
   });
 });
+
+// Readiness (/api/ready): returns 503 immediately during SIGTERM graceful drain
+// or when PostgreSQL cannot answer a lightweight ping. Used by Docker & rolling surge.
+app.get(
+  '/api/ready',
+  createReadinessHandler({
+    checkPostgres: async () => {
+      await prisma.$queryRaw`SELECT 1`;
+    },
+    isRedisConnected: () => redisService.isConnected(),
+    state: readinessState,
+  }),
+);
 
 app.get('/api/health/detailed', async (_req, res) => {
   try {
@@ -137,6 +172,7 @@ app.get('/api/health/detailed', async (_req, res) => {
       socket: {
         activeConnections: socketService.getActiveConnections(),
       },
+      telemetry: getTelemetryStatus(),
     });
   } catch {
     res.json({
@@ -208,19 +244,72 @@ bootstrap().catch((err) => {
   process.exit(1);
 });
 
-// Graceful shutdown
-async function shutdown(): Promise<void> {
-  console.log('Shutting down...');
-  shutdownScheduler();
-  billingService.shutdown();
-  await trafficRadarService.shutdown();
-  await dnseRelayService.stop();
-  socketService.shutdown();
-  await redisService.disconnect();
-  server.close(() => process.exit(0));
+// Graceful shutdown with zero-drop connection draining
+let shutdownPromise: Promise<void> | null = null;
+
+function resolveDrainDelayMs(): number {
+  const raw = process.env.SHUTDOWN_DRAIN_DELAY_MS;
+  if (raw !== undefined && raw.trim() !== '') {
+    const parsed = Number.parseInt(raw, 10);
+    if (Number.isFinite(parsed) && parsed >= 0) return Math.min(parsed, 15_000);
+  }
+  return isProduction ? 2_000 : 0;
 }
 
-process.on('SIGTERM', () => void shutdown());
-process.on('SIGINT', () => void shutdown());
+async function shutdown(signal: string): Promise<void> {
+  if (shutdownPromise) return shutdownPromise;
+
+  shutdownPromise = (async () => {
+    console.log(`[Shutdown] Received ${signal} — entering readiness drain state...`);
+    readinessState.beginDrain();
+
+    // Hard safety guard below Docker stop_grace_period (30s)
+    const hardExitTimer = setTimeout(() => {
+      console.error('[Shutdown] Graceful drain exceeded 20s deadline — forcing exit');
+      process.exit(1);
+    }, 20_000);
+    hardExitTimer.unref?.();
+
+    const drainDelayMs = resolveDrainDelayMs();
+    if (drainDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, drainDelayMs));
+    }
+
+    // Stop background job producers before closing HTTP/DB connections
+    shutdownScheduler();
+    billingService.shutdown();
+    await trafficRadarService.shutdown().catch((err) => console.warn('[Shutdown] trafficRadar error:', err));
+    await dnseRelayService.stop().catch((err) => console.warn('[Shutdown] dnseRelay error:', err));
+
+    // Close active HTTP listener while allowing in-flight requests to complete
+    const httpClosePromise = new Promise<void>((resolve) => {
+      if (!server.listening) {
+        resolve();
+        return;
+      }
+      server.close(() => resolve());
+      if (typeof server.closeIdleConnections === 'function') {
+        server.closeIdleConnections();
+      }
+    });
+
+    // Close WebSockets so clients reconnect cleanly to the new replica behind Nginx
+    socketService.shutdown();
+    await httpClosePromise;
+
+    await shutdownTelemetry();
+    await redisService.disconnect().catch((err) => console.warn('[Shutdown] Redis disconnect error:', err));
+    await prisma.$disconnect().catch((err) => console.warn('[Shutdown] Prisma disconnect error:', err));
+
+    clearTimeout(hardExitTimer);
+    console.log('[Shutdown] Clean exit complete');
+    process.exit(0);
+  })();
+
+  return shutdownPromise;
+}
+
+process.on('SIGTERM', () => void shutdown('SIGTERM'));
+process.on('SIGINT', () => void shutdown('SIGINT'));
 
 export default app;

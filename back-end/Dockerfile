@@ -35,8 +35,8 @@ RUN chmod +x docker-entrypoint.sh
 
 EXPOSE 3001
 
-HEALTHCHECK --interval=20s --timeout=5s --start-period=30s --retries=3 \
-  CMD curl -fsS http://localhost:3001/api/health || exit 1
+HEALTHCHECK --interval=10s --timeout=3s --start-period=25s --retries=3 \
+  CMD curl -fsS http://localhost:3001/api/ready || exit 1
 
 ENTRYPOINT ["./docker-entrypoint.sh"]
 CMD ["node", "dist/app.js"]

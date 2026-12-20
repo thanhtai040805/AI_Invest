@@ -1,0 +1,111 @@
+# ==============================================================================
+# AIInvest — Lean Rust & Go Observability Stack (Opt-In Profile: `observability`)
+# ==============================================================================
+# Designed for a single 5.8 GiB RAM VPS (~180–300 MiB active RAM, strict 7-day
+# retention, ZERO public ports — every UI binds strictly to 127.0.0.1 and is
+# accessed over an SSH tunnel).
+#
+# Start alongside production stack:
+#   docker compose --env-file .env --profile research --profile observability \
+#     -f docker-compose.yml -f docker-compose.prod-vps.yml -f docker-compose.observability.yml \
+#     up -d openobserve vector beszel beszel-agent
+#
+# Access locally via SSH port-forwarding:
+#   ssh -N -L 5080:127.0.0.1:5080 -L 8090:127.0.0.1:8090 root@<VPS_IP>
+#   -> OpenObserve (Logs + Metrics + Traces): http://127.0.0.1:5080
+#   -> Beszel (Host + Docker Containers):     http://127.0.0.1:8090
+# ==============================================================================
+
+services:
+  # ── 1. OpenObserve (Rust — Unified Logs + Metrics + OTLP Traces + Alerts) ──
+  openobserve:
+    profiles: ["observability"]
+    image: openobserve/openobserve:v1.2.0
+    mem_limit: 512m
+    ports:
+      - "127.0.0.1:${OPENOBSERVE_PORT:-5080}:5080"
+    environment:
+      ZO_DATA_DIR: /data
+      ZO_ROOT_USER_EMAIL: ${OPENOBSERVE_ROOT_EMAIL:-admin@aiinvest.local}
+      ZO_ROOT_USER_PASSWORD: ${OPENOBSERVE_ROOT_PASSWORD:?Set OPENOBSERVE_ROOT_PASSWORD in .env}
+      ZO_COMPACT_DATA_RETENTION_DAYS: ${OPENOBSERVE_RETENTION_DAYS:-7}
+      ZO_MEMORY_CACHE_ENABLED: "true"
+      ZO_MEMORY_CACHE_MAX_SIZE: "64"
+      ZO_MEMORY_CACHE_DATAFUSION_MAX_SIZE: "128"
+      ZO_MEM_TABLE_MAX_SIZE: "32"
+      ZO_TELEMETRY: "false"
+    volumes:
+      - openobserve_data:/data
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+
+  # ── 2. Vector (Rust — Docker Log Collector, VRL JSON Parser & Shipper) ─────
+  vector:
+    profiles: ["observability"]
+    image: timberio/vector:0.64.0-alpine
+    mem_limit: 128m
+    environment:
+      OPENOBSERVE_ORG: ${OPENOBSERVE_ORG:-default}
+      OPENOBSERVE_ROOT_EMAIL: ${OPENOBSERVE_ROOT_EMAIL:-admin@aiinvest.local}
+      OPENOBSERVE_ROOT_PASSWORD: ${OPENOBSERVE_ROOT_PASSWORD:?Set OPENOBSERVE_ROOT_PASSWORD in .env}
+      VECTOR_DATA_DIR: /var/lib/vector
+    volumes:
+      - ./observability/vector/vector.toml:/etc/vector/vector.toml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - vector_data:/var/lib/vector
+    depends_on:
+      - openobserve
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+
+  # ── 3. Beszel Hub (Go — Real-Time Host & Container Dashboard + Alerts) ─────
+  beszel:
+    profiles: ["observability"]
+    image: henrygd/beszel:0.21.2
+    mem_limit: 64m
+    ports:
+      - "127.0.0.1:${BESZEL_PORT:-8090}:8090"
+    volumes:
+      - beszel_data:/beszel_data
+      - beszel_socket:/beszel_socket
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+
+  # ── 4. Beszel Agent (Go — Zero-Port Unix-Socket Host & Docker Collector) ───
+  beszel-agent:
+    profiles: ["observability"]
+    image: henrygd/beszel-agent:0.21.2
+    mem_limit: 48m
+    network_mode: host
+    environment:
+      LISTEN: /beszel_socket/beszel.sock
+      KEY: ${BESZEL_AGENT_KEY:-}
+    volumes:
+      - beszel_socket:/beszel_socket
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on:
+      - beszel
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+
+volumes:
+  openobserve_data:
+  vector_data:
+  beszel_data:
+  beszel_socket:
