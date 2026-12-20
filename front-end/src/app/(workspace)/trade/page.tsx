@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { ChevronDown, ChevronUp, Search, X } from "lucide-react"
 import { marketApi, portfolioApi, stockApi } from "@/lib/api"
+import { WatchlistPanel } from "@/components/WatchlistPanel"
 import { getSocket, retainOhlc } from "@/lib/socket"
 import { useRealtimeMarket, useRealtimeStock } from "@/lib/use-realtime"
 import {
@@ -654,8 +655,8 @@ export default function TradePage() {
     orderId?: string
   } | null>(null)
 
-  // Primary Left Workspace View ("chart" | "orders") — zero chart/blotter vertical squishing
-  const [workspaceView, setWorkspaceView] = useState<"chart" | "orders">("chart")
+  // Primary Left Workspace View ("chart" | "orders" | "watchlist") — zero chart/blotter vertical squishing
+  const [workspaceView, setWorkspaceView] = useState<"chart" | "orders" | "watchlist">("chart")
   const [ledgerFilter, setLedgerFilter] = useState<"ALL" | "OPEN" | "SYMBOL" | "BUY" | "SELL">("ALL")
   const [ledgerSearch, setLedgerSearch] = useState("")
   const [visibleOrderLimit, setVisibleOrderLimit] = useState(LEDGER_PAGE_STEP)
@@ -1704,6 +1705,17 @@ export default function TradePage() {
                 </span>
               )}
             </button>
+            <button
+              type="button"
+              onClick={() => setWorkspaceView("watchlist")}
+              className={`relative h-full inline-flex items-center text-[12.5px] whitespace-nowrap transition-colors ${
+                workspaceView === "watchlist"
+                  ? "font-semibold text-[var(--color-ink)] after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-[var(--color-ink)]"
+                  : "font-medium text-[var(--color-muted)] hover:text-[var(--color-ink)]"
+              }`}
+            >
+              Theo dõi
+            </button>
           </nav>
         </div>
       </header>
@@ -1819,6 +1831,15 @@ export default function TradePage() {
                 </div>
               )}
             </>
+          ) : workspaceView === "watchlist" ? (
+            <WatchlistPanel
+              activeSymbol={symbol}
+              compact
+              onSelectSymbol={(nextSym) => {
+                selectSymbol(nextSym)
+                setWorkspaceView("chart")
+              }}
+            />
           ) : (
             /* FULL-HEIGHT EDITORIAL SỔ LỆNH VIEW */
             <section

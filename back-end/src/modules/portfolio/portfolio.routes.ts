@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { authMiddleware, AuthRequest } from '../../middleware/auth';
 import { orderWriteLimiter } from '../../middleware/rateLimiter';
 import * as portfolioService from '../../services/portfolio.service';
+import * as portfolioPractice from './portfolioPractice.service';
 
 const router = Router();
 router.use(authMiddleware);
@@ -117,6 +118,78 @@ router.get('/performance', async (req: AuthRequest, res: Response, next: NextFun
 router.get('/risk-metrics', async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     res.json(await portfolioService.getRiskMetrics(req.userId!));
+  } catch (err) {
+    next(err);
+  }
+});
+
+const charterSchema = z.object({
+  styleTarget: z.enum(['T_PLUS', 'SWING', 'POSITION']),
+  favoriteSectors: z.array(z.string().trim().min(1).max(40)).max(3),
+  maxPosWeightPct: z.coerce.number().int().min(5).max(100),
+  maxStopLossPct: z.coerce.number().int().min(2).max(35),
+});
+
+const resetAccountSchema = z.object({
+  label: z.string().trim().max(80).optional(),
+});
+
+router.get('/charter', async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    res.json(await portfolioPractice.getPersonalCharter(req.userId!));
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.put('/charter', async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const body = charterSchema.parse(req.body ?? {});
+    const charter = await portfolioPractice.savePersonalCharter(req.userId!, body);
+    res.json({ charter, isCustom: true });
+  } catch (err) {
+    if (err instanceof z.ZodError) {
+      res.status(400).json({ error: err.issues[0]?.message || 'Kỷ luật rủi ro không hợp lệ.' });
+      return;
+    }
+    next(err);
+  }
+});
+
+router.get('/archives', async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    res.json({ archives: await portfolioPractice.listResetArchives(req.userId!) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/reset', orderWriteLimiter, async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const body = resetAccountSchema.parse(req.body ?? {});
+    const result = await portfolioPractice.resetVirtualAccount(req.userId!, body);
+    res.status(201).json(result);
+  } catch (err) {
+    if (err instanceof z.ZodError) {
+      res.status(400).json({ error: err.issues[0]?.message || 'Tham số làm mới tài khoản không hợp lệ.' });
+      return;
+    }
+    next(err);
+  }
+});
+
+router.get('/dividends', async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    res.json(await portfolioPractice.listDividendPayouts(req.userId!));
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/dividends/sync', orderWriteLimiter, async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const result = await portfolioPractice.syncPendingDividendsForUser(req.userId!);
+    res.json(result);
   } catch (err) {
     next(err);
   }

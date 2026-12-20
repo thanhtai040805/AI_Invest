@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { ArrowUpDown, RefreshCw, SlidersHorizontal } from "lucide-react"
+import { ArrowUpDown, RefreshCw, RotateCcw, SlidersHorizontal } from "lucide-react"
 import { Link } from "@/lib/router"
 import { portfolioApi, workspaceApi } from "@/lib/api"
 import { useResource } from "@/lib/api/use-resource"
@@ -41,6 +41,10 @@ const StockTradeAuditDrawer = dynamic(
 )
 const PersonalCharterModal = dynamic(
   () => import("./_components/PersonalCharterModal").then((m) => m.PersonalCharterModal),
+  { ssr: false }
+)
+const VirtualAccountModal = dynamic(
+  () => import("./_components/VirtualAccountModal").then((m) => m.VirtualAccountModal),
   { ssr: false }
 )
 
@@ -100,6 +104,7 @@ export default function Portfolio() {
   const [selectedSector, setSelectedSector] = useState<string | null>(null)
   const [selectedTradeForAudit, setSelectedTradeForAudit] = useState<ClosedStockTrade | null>(null)
   const [charterModalOpen, setCharterModalOpen] = useState(false)
+  const [virtualAccountModalOpen, setVirtualAccountModalOpen] = useState(false)
   const [charterOverride, setCharterOverride] = useState<PersonalCharter | null>(null)
   const [posSortKey, setPosSortKey] = useState<PositionSortKey>("marketValue")
   const [posSortDir, setPosSortDir] = useState<"asc" | "desc">("desc")
@@ -121,6 +126,58 @@ export default function Portfolio() {
   }, [])
 
   const accountId = summary?.accountId || "default"
+
+  // Hydrate PersonalCharter from Cloud DB (migrating localStorage if DB is still default)
+  useEffect(() => {
+    let cancelled = false
+    portfolioApi
+      .getCharter()
+      .then((res) => {
+        if (cancelled || !res?.charter) return
+        if (res.isCustom) {
+          const normalized: PersonalCharter = {
+            styleTarget: res.charter.styleTarget,
+            favoriteSectors: Array.from(
+              new Set(res.charter.favoriteSectors.map((s) => normalizeCharterSectorCode(String(s)))),
+            ).slice(0, 3),
+            maxPosWeightPct: Number(res.charter.maxPosWeightPct) || DEFAULT_CHARTER.maxPosWeightPct,
+            maxStopLossPct: Number(res.charter.maxStopLossPct) || DEFAULT_CHARTER.maxStopLossPct,
+          }
+          setCharterOverride(normalized)
+          try {
+            window.localStorage.setItem(`aiinvest:charter:${accountId}`, JSON.stringify(normalized))
+          } catch {
+            // ignore
+          }
+        } else if (typeof window !== "undefined") {
+          try {
+            const localRaw = window.localStorage.getItem(`aiinvest:charter:${accountId}`)
+            if (localRaw) {
+              const parsed = JSON.parse(localRaw) as Partial<PersonalCharter>
+              if (parsed.styleTarget && parsed.maxPosWeightPct && parsed.maxStopLossPct) {
+                void portfolioApi
+                  .saveCharter({
+                    styleTarget: parsed.styleTarget,
+                    favoriteSectors: Array.isArray(parsed.favoriteSectors)
+                      ? parsed.favoriteSectors.slice(0, 3)
+                      : DEFAULT_CHARTER.favoriteSectors,
+                    maxPosWeightPct: Number(parsed.maxPosWeightPct),
+                    maxStopLossPct: Number(parsed.maxStopLossPct),
+                  })
+                  .catch(() => {})
+              }
+            }
+          } catch {
+            // ignore
+          }
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [accountId])
+
   const charter = useMemo<PersonalCharter>(() => {
     if (charterOverride) return charterOverride
     if (typeof window === "undefined") return DEFAULT_CHARTER
@@ -158,9 +215,18 @@ export default function Portfolio() {
     } catch {
       // Ignore browser storage access errors
     }
-    showToast(
-      `Đã lưu kỷ luật rủi ro (Tỷ trọng tối đa ${next.maxPosWeightPct}% · Cắt lỗ −${next.maxStopLossPct}%).`
-    )
+    void portfolioApi
+      .saveCharter(next)
+      .then(() => {
+        showToast(
+          `Đã lưu & đồng bộ kỷ luật rủi ro (Tỷ trọng tối đa ${next.maxPosWeightPct}% · Cắt lỗ −${next.maxStopLossPct}%).`
+        )
+      })
+      .catch(() => {
+        showToast(
+          `Đã lưu kỷ luật rủi ro cục bộ (Tỷ trọng tối đa ${next.maxPosWeightPct}% · Cắt lỗ −${next.maxStopLossPct}%).`
+        )
+      })
   }
 
   const rawOrders = useMemo(() => snapshot?.orders ?? [], [snapshot?.orders])
@@ -469,6 +535,16 @@ export default function Portfolio() {
                 className="h-1.5 w-1.5 rounded-full bg-[var(--color-loss)]"
               />
             )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setVirtualAccountModalOpen(true)}
+            title="Cổ tức tự động, lịch sử mùa thực tập & làm mới vốn ảo về 1 tỷ ₫"
+            className="inline-flex h-7.5 items-center gap-1.5 rounded-[6px] border border-[var(--color-line)] px-2.5 text-[12px] font-medium text-[var(--color-ink-2)] hover:border-[var(--color-ink)] hover:text-[var(--color-ink)] transition-colors"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Tài khoản ảo</span>
           </button>
 
           <button
@@ -1215,6 +1291,17 @@ export default function Portfolio() {
           charter={charter}
           onSave={handleSaveCharter}
           onClose={() => setCharterModalOpen(false)}
+        />
+      )}
+
+      {virtualAccountModalOpen && (
+        <VirtualAccountModal
+          isOpen={virtualAccountModalOpen}
+          onClose={() => setVirtualAccountModalOpen(false)}
+          onPortfolioChanged={(msg) => {
+            showToast(msg)
+            void snapshotResource.reload()
+          }}
         />
       )}
 

@@ -20,6 +20,8 @@ model User {
   createdAt            DateTime               @default(now()) @map("created_at")
   cashBalance          Decimal                @default(1000000000) @map("cash_balance") @db.Decimal(18, 2)
   winRate              Float?                 @default(0) @map("win_rate")
+  personalCharter      Json?                  @map("personal_charter") @db.JsonB
+  arenaPublic          Boolean                @default(true) @map("arena_public")
   alerts               Alert[]
   chartDrawings        ChartDrawing[]
   chatSessions         ChatSession[]
@@ -47,6 +49,9 @@ model User {
   couponRedemptions       BillingCouponRedemption[]
   billingFunnelEvents     BillingFunnelEvent[]
   notifications           Notification[]
+  portfolioResetArchives  PortfolioResetArchive[]
+  portfolioDividendPayouts PortfolioDividendPayout[]
+  marketReplayRuns        MarketReplayRun[]
 
   @@index([role, status], map: "idx_users_role_status")
   @@index([createdAt(sort: Desc), id(sort: Desc)], map: "idx_users_created_keyset")
@@ -1660,4 +1665,68 @@ model Notification {
   @@index([userId, createdAt(sort: Desc)], map: "idx_notifications_user_created")
   @@index([userId, readAt, createdAt(sort: Desc)], map: "idx_notifications_user_unread")
   @@map("notifications")
+}
+
+model PortfolioResetArchive {
+  id                String   @id @default(uuid())
+  userId            String   @map("user_id")
+  seasonNumber      Int      @map("season_number")
+  label             String   @db.VarChar(80)
+  startingCash      Decimal  @default(1000000000) @map("starting_cash") @db.Decimal(18, 2)
+  endingNav         Decimal  @map("ending_nav") @db.Decimal(18, 2)
+  endingCash        Decimal  @map("ending_cash") @db.Decimal(18, 2)
+  totalReturnPct    Float    @map("total_return_pct")
+  totalTrades       Int      @default(0) @map("total_trades")
+  winRate           Float?   @map("win_rate")
+  positionsSnapshot Json     @default("[]") @map("positions_snapshot") @db.JsonB
+  startedAt         DateTime @map("started_at") @db.Timestamptz(6)
+  endedAt           DateTime @default(now()) @map("ended_at") @db.Timestamptz(6)
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, seasonNumber(sort: Desc)], map: "idx_portfolio_reset_user_season")
+  @@map("portfolio_reset_archives")
+}
+
+model PortfolioDividendPayout {
+  id            String   @id @default(uuid())
+  userId        String   @map("user_id")
+  symbol        String   @db.VarChar(16)
+  actionDate    DateTime @map("action_date") @db.Date
+  actionType    String   @map("action_type") @db.VarChar(48)
+  sharesHeld    Int      @map("shares_held")
+  cashAmountVnd Decimal  @default(0) @map("cash_amount_vnd") @db.Decimal(18, 2)
+  bonusShares   Int      @default(0) @map("bonus_shares")
+  note          String?  @db.VarChar(240)
+  paidAt        DateTime @default(now()) @map("paid_at") @db.Timestamptz(6)
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, symbol, actionDate, actionType], map: "uq_portfolio_dividend_payout")
+  @@index([userId, paidAt(sort: Desc)], map: "idx_portfolio_dividend_user_paid")
+  @@map("portfolio_dividend_payouts")
+}
+
+model MarketReplayRun {
+  id             String   @id @default(uuid())
+  userId         String   @map("user_id")
+  symbol         String   @db.VarChar(16)
+  startDate      DateTime @map("start_date") @db.Date
+  endDate        DateTime @map("end_date") @db.Date
+  barsPlayed     Int      @map("bars_played")
+  startingCash   Decimal  @default(1000000000) @map("starting_cash") @db.Decimal(18, 2)
+  endingNav      Decimal  @map("ending_nav") @db.Decimal(18, 2)
+  returnPct      Float    @map("return_pct")
+  buyHoldPct     Float    @map("buy_hold_pct")
+  alphaPct       Float    @map("alpha_pct")
+  maxDrawdownPct Float    @map("max_drawdown_pct")
+  totalTrades    Int      @default(0) @map("total_trades")
+  winRate        Float?   @map("win_rate")
+  difficulty     String   @default("RANDOM") @db.VarChar(24)
+  grade          String   @default("B") @db.VarChar(8)
+  tradesLog      Json     @default("[]") @map("trades_log") @db.JsonB
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt(sort: Desc)], map: "idx_market_replay_user_created")
+  @@index([returnPct(sort: Desc)], map: "idx_market_replay_return_desc")
+  @@map("market_replay_runs")
 }

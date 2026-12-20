@@ -11,6 +11,8 @@ import {
   toVndPrice,
   type RawInputCandle,
 } from "../adapters/aiinvest-datafeed"
+import { workspaceApi } from "@/lib/api"
+import { tokenStore } from "@/lib/api/client"
 import { hitTestDrawing } from "../drawings/drawing-renderer"
 import { TV_DRAWING_TOOL_MAP } from "../drawings/tool-groups"
 import {
@@ -637,13 +639,70 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
     }
   }, [customScripts])
 
-  const persistSymbolDrawings = useCallback((sym: string, next: TvDrawingObject[]) => {
-    try {
-      window.localStorage.setItem(`aiinvest_tv_drawings_${sym}`, JSON.stringify(next))
-    } catch {
-      // ignore
+  const cloudDrawingSaveTimerRef = useRef<number | null>(null)
+  const cloudHydratedKeyRef = useRef<string>("")
+
+  // Hydrate drawings from Cloud DB whenever symbol or timeframe changes (when authenticated)
+  useEffect(() => {
+    const sym = activeSymbol.trim().toUpperCase()
+    const tf = String(timeframe || "1D")
+    const key = `${sym}:${tf}`
+    if (!sym || !tokenStore.get() || cloudHydratedKeyRef.current === key) return
+    let cancelled = false
+    cloudHydratedKeyRef.current = key
+    workspaceApi
+      .getChartDrawings(sym, tf)
+      .then((res) => {
+        if (cancelled) return
+        const cloudItems = Array.isArray(res?.drawings) ? (res.drawings as TvDrawingObject[]) : []
+        const localItems = loadStoredDrawings(sym)
+        if (cloudItems.length > 0) {
+          try {
+            window.localStorage.setItem(`aiinvest_tv_drawings_${sym}`, JSON.stringify(cloudItems))
+          } catch {
+            // ignore storage errors
+          }
+          setDrawingStore({ symbol: sym, items: cloudItems, undo: [], redo: [] })
+        } else if (localItems.length > 0) {
+          // One-time seamless migration of local drawings up to Cloud DB
+          void workspaceApi.saveChartDrawings(sym, tf, localItems).catch(() => {})
+        }
+      })
+      .catch(() => {
+        // Fallback silently to localStorage cache
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [activeSymbol, timeframe, loadStoredDrawings])
+
+  useEffect(() => {
+    return () => {
+      if (cloudDrawingSaveTimerRef.current !== null) {
+        window.clearTimeout(cloudDrawingSaveTimerRef.current)
+      }
     }
   }, [])
+
+  const persistSymbolDrawings = useCallback(
+    (sym: string, next: TvDrawingObject[]) => {
+      try {
+        window.localStorage.setItem(`aiinvest_tv_drawings_${sym}`, JSON.stringify(next))
+      } catch {
+        // ignore
+      }
+      if (!tokenStore.get()) return
+      if (cloudDrawingSaveTimerRef.current !== null) {
+        window.clearTimeout(cloudDrawingSaveTimerRef.current)
+      }
+      const tf = String(timeframe || "1D")
+      cloudDrawingSaveTimerRef.current = window.setTimeout(() => {
+        cloudDrawingSaveTimerRef.current = null
+        void workspaceApi.saveChartDrawings(sym, tf, next).catch(() => {})
+      }, 850)
+    },
+    [timeframe]
+  )
 
   const commitDrawings = useCallback(
     (next: TvDrawingObject[], recordUndo = true) => {
