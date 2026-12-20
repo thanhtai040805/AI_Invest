@@ -9,17 +9,74 @@ deploy_dir=/opt/aiinvest-deploy
 release_dir="$deploy_dir/releases/$release_sha"
 backup_dir=/opt/aiinvest-backups
 state_dir="$deploy_dir/state"
-compose_files=(
-  --project-name aiinvest
-  --project-directory "$app_dir"
-  --env-file "$app_dir/.env"
-  --profile research
-  -f "$release_dir/docker-compose.yml"
-  -f "$release_dir/docker-compose.prod-vps.yml"
-)
+
+compose_for_sha() {
+  local target_sha="$1"
+  shift
+  local target_dir="$deploy_dir/releases/$target_sha"
+  AIINVEST_IMAGE_TAG="$target_sha" docker compose \
+    --project-name aiinvest \
+    --project-directory "$app_dir" \
+    --env-file "$app_dir/.env" \
+    --profile research \
+    -f "$target_dir/docker-compose.yml" \
+    -f "$target_dir/docker-compose.prod-vps.yml" \
+    "$@"
+}
 
 compose() {
-  AIINVEST_IMAGE_TAG="$release_sha" docker compose "${compose_files[@]}" "$@"
+  compose_for_sha "$release_sha" "$@"
+}
+
+verify_release_health() {
+  local target_sha="$1"
+  echo "[Smoke] Checking internal SAG API health..."
+  compose_for_sha "$target_sha" exec -T sag-api curl -fsS --max-time 10 http://localhost:8000/api/v1/system/health >/dev/null
+
+  echo "[Smoke] Checking public HTTPS root (https://aiinvest.cloud/)..."
+  curl --retry 12 --retry-delay 5 --retry-connrefused --max-time 15 -fsSI https://aiinvest.cloud/ >/dev/null
+
+  echo "[Smoke] Checking public Backend API health JSON..."
+  local health_json
+  health_json="$(curl --retry 12 --retry-delay 5 --retry-connrefused --max-time 15 -fsS https://aiinvest.cloud/api/health)"
+  grep -q '"status":"ok"' <<<"$health_json" || {
+    echo "[Smoke] Unexpected /api/health payload: $health_json" >&2
+    return 1
+  }
+
+  echo "[Smoke] Checking public Arena API (Postgres + Express + Nginx end-to-end)..."
+  local arena_json
+  arena_json="$(curl --retry 6 --retry-delay 3 --retry-connrefused --max-time 15 -fsS 'https://aiinvest.cloud/api/v1/arena/leaderboard?period=all&limit=1')"
+  grep -q '"aiFund"' <<<"$arena_json" || {
+    echo "[Smoke] Unexpected /api/v1/arena/leaderboard payload" >&2
+    return 1
+  }
+
+  echo "[Smoke] Checking public SSR routes (/arena, /replay)..."
+  curl --retry 6 --retry-delay 3 --retry-connrefused --max-time 15 -fsSI https://aiinvest.cloud/arena >/dev/null
+  curl --retry 6 --retry-delay 3 --retry-connrefused --max-time 15 -fsSI https://aiinvest.cloud/replay >/dev/null
+  echo "[Smoke] All synthetic health checks passed for $target_sha"
+}
+
+rollback_to_previous() {
+  local prev_sha="$1"
+  if [[ -z "$prev_sha" || "$prev_sha" == "$release_sha" ]]; then
+    echo "[Rollback] No distinct previous SHA available — manual intervention required." >&2
+    return 1
+  fi
+  if [[ ! -d "$deploy_dir/releases/$prev_sha" ]]; then
+    echo "[Rollback] Previous release worktree $deploy_dir/releases/$prev_sha is missing — manual intervention required." >&2
+    return 1
+  fi
+
+  echo "[Rollback] Deployment $release_sha failed verification! Rolling back stateless app containers to $prev_sha..." >&2
+  compose_for_sha "$prev_sha" up -d --no-deps --no-build --pull never --wait --wait-timeout 180 \
+    sag-api ai-engine backend frontend nginx
+  if curl --retry 12 --retry-delay 5 --retry-connrefused --max-time 15 -fsS https://aiinvest.cloud/api/health >/dev/null; then
+    echo "[Rollback] Recovered production cleanly on previous release $prev_sha" >&2
+  else
+    echo "[Rollback] WARNING: /api/health still failing after rollback to $prev_sha!" >&2
+  fi
 }
 
 [[ -f "$app_dir/.env" ]] || { echo "VPS .env is missing" >&2; exit 2; }
@@ -120,13 +177,21 @@ fi
 compose pull migrate sag-api ai-engine backend frontend nginx
 # Ensure isolated SAG persistence containers are up without reconciling live core Postgres/Redis/RabbitMQ.
 compose up -d --no-deps --no-build sag-postgres sag-qdrant
-# Apply database migrations, then update only stateless app services. In
-# particular, do not reconcile Redis here: its existing data volume is live.
+# Apply database migrations (forward-only expand/contract), then roll out stateless app services.
+# Do not reconcile Redis here: its existing data volume is live.
 compose run --rm --no-deps migrate
-compose up -d --no-deps --no-build --pull never --wait --wait-timeout 240 sag-api ai-engine backend frontend nginx
-compose exec -T sag-api curl -fsS http://localhost:8000/api/v1/system/health >/dev/null
-curl --retry 12 --retry-delay 5 --retry-connrefused --max-time 15 -fsSI https://aiinvest.cloud/ >/dev/null
-curl --retry 12 --retry-delay 5 --retry-connrefused --max-time 15 -fsS https://aiinvest.cloud/api/health >/dev/null
+
+rollout_ok=true
+if ! compose up -d --no-deps --no-build --pull never --wait --wait-timeout 240 sag-api ai-engine backend frontend nginx; then
+  rollout_ok=false
+elif ! verify_release_health "$release_sha"; then
+  rollout_ok=false
+fi
+
+if [[ "$rollout_ok" != "true" ]]; then
+  rollback_to_previous "$deployed_sha" || true
+  exit 1
+fi
 
 printf '%s\n' "$release_sha" >"$state_dir/current"
 chmod 600 "$state_dir/current"

@@ -1,6 +1,14 @@
 name: Deploy to VPS
 
 on:
+  # Auto-queue deployment whenever main CI finishes green (still protected by
+  # the GitHub `production` environment reviewer gate unless unlocked).
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+
+  # Manual deployment or emergency rollback to any verified SHA on main.
   workflow_dispatch:
     inputs:
       commit_sha:
@@ -23,34 +31,46 @@ concurrency:
 jobs:
   deploy:
     name: Promote verified images to VPS
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (
+        github.event_name == 'workflow_dispatch' ||
+        (
+          github.event_name == 'workflow_run' &&
+          github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.conclusion == 'success'
+        )
+      )
     runs-on: ubuntu-latest
     environment: production
     permissions:
       contents: read
       packages: read
+    env:
+      TARGET_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.commit_sha || github.event.workflow_run.head_sha }}
+      VERIFY_SIGNATURES: ${{ github.event_name == 'workflow_dispatch' && inputs.verify_signatures || 'true' }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.commit_sha }}
+          ref: ${{ env.TARGET_SHA }}
+
       - uses: docker/setup-buildx-action@v3
+
       - name: Install Cosign (Sigstore — Go)
-        if: ${{ inputs.verify_signatures }}
+        if: ${{ env.VERIFY_SIGNATURES == 'true' }}
         uses: sigstore/cosign-installer@v4.1.4
 
       - name: Verify requested commit, release images, and Cosign OIDC signatures
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          COMMIT_SHA: ${{ inputs.commit_sha }}
-          VERIFY_SIGNATURES: ${{ inputs.verify_signatures }}
         run: |
           set -euo pipefail
-          [[ "$COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]]
-          test "$(git rev-parse HEAD)" = "$COMMIT_SHA"
+          [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
           echo "$GH_TOKEN" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
           docker buildx version >/dev/null
           for image in aiinvest-backend aiinvest-sag-api aiinvest-ai-engine aiinvest-frontend aiinvest-nginx; do
-            ref="ghcr.io/thanhtai040805/${image}:${COMMIT_SHA}"
+            ref="ghcr.io/thanhtai040805/${image}:${TARGET_SHA}"
             docker buildx imagetools inspect "$ref" >/dev/null
             if [[ "$VERIFY_SIGNATURES" == "true" ]]; then
               echo "Verifying Cosign OIDC signature for $ref ..."
@@ -60,7 +80,7 @@ jobs:
                 "$ref" >/dev/null
             fi
           done
-          echo "All 5 release images verified for commit $COMMIT_SHA"
+          echo "All 5 release images verified for commit $TARGET_SHA"
 
       - name: Configure pinned SSH access
         env:
@@ -74,16 +94,53 @@ jobs:
           printf '%s\n' "$VPS_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
           chmod 600 "$HOME/.ssh/known_hosts"
 
-      - name: Deploy release
+      - name: Deploy release (with Post-Deploy Smoke Test & Auto-Rollback)
+        id: deploy_step
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VPS_HOST: ${{ secrets.AIINVEST_VPS_HOST }}
-          COMMIT_SHA: ${{ inputs.commit_sha }}
         run: |
           set -euo pipefail
-          printf '%s\n%s\n' "$COMMIT_SHA" "$GHCR_TOKEN" | ssh \
+          printf '%s\n%s\n' "$TARGET_SHA" "$GHCR_TOKEN" | ssh \
             -i "$HOME/.ssh/aiinvest_deploy" \
             -o BatchMode=yes \
             -o IdentitiesOnly=yes \
             -o StrictHostKeyChecking=yes \
             "root@${VPS_HOST}"
+
+      - name: Send ChatOps deployment alert (Telegram / Discord, optional)
+        if: always()
+        env:
+          DEPLOY_OUTCOME: ${{ steps.deploy_step.outcome }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${TARGET_SHA:0:7}"
+          if [[ "$DEPLOY_OUTCOME" == "success" ]]; then
+            STATUS_LINE="DEPLOY SUCCEEDED on aiinvest.cloud"
+          else
+            STATUS_LINE="DEPLOY FAILED (auto-rollback triggered if prior release present)"
+          fi
+          MESSAGE="$(printf '%s\nSHA: %s (%s)\nActor: %s\nRun: %s' "$STATUS_LINE" "$SHORT_SHA" "$GITHUB_EVENT_NAME" "$GITHUB_ACTOR" "$RUN_URL")"
+
+          SENT=0
+          if [[ -n "$TELEGRAM_BOT_TOKEN" && -n "$TELEGRAM_CHAT_ID" ]]; then
+            curl -fsS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+              --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+              --data-urlencode "text=${MESSAGE}" >/dev/null || echo "Warning: Telegram notification failed" >&2
+            SENT=1
+          fi
+
+          if [[ -n "$DISCORD_WEBHOOK_URL" ]]; then
+            PAYLOAD="$(python3 -c 'import json,sys; print(json.dumps({"content": sys.argv[1]}))' "$MESSAGE")"
+            curl -fsS -H "Content-Type: application/json" -d "$PAYLOAD" "$DISCORD_WEBHOOK_URL" >/dev/null \
+              || echo "Warning: Discord notification failed" >&2
+            SENT=1
+          fi
+
+          if [[ "$SENT" == "0" ]]; then
+            echo "ChatOps skipped: configure TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID or DISCORD_WEBHOOK_URL in repo/environment secrets to receive alerts."
+          fi
