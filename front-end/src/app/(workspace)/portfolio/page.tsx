@@ -1,9 +1,10 @@
 "use client"
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { ArrowUpDown, RefreshCw, RotateCcw, SlidersHorizontal } from "lucide-react"
+import { ArrowUpDown, RefreshCw, RotateCcw, SlidersHorizontal, Trophy } from "lucide-react"
 import { Link } from "@/lib/router"
 import { portfolioApi, workspaceApi } from "@/lib/api"
+import { arenaApi } from "@/lib/api/arena"
 import { useResource } from "@/lib/api/use-resource"
 import { usePortfolio, type PortfolioSnapshot } from "@/lib/use-portfolio"
 import { localizeRegime } from "@/lib/war-room-analytics"
@@ -74,6 +75,10 @@ export default function Portfolio() {
   }>(() => workspaceApi.overview(), [])
   const researchResource = useResource<{ theses?: { ticker?: string | null }[] }>(
     () => workspaceApi.research(),
+    []
+  )
+  const arenaH2hResource = useResource(
+    () => arenaApi.headToHead("all").catch(() => null),
     []
   )
   const snapshot = usePortfolio(snapshotResource.data, snapshotResource.reload)
@@ -577,6 +582,58 @@ export default function Portfolio() {
           aria-labelledby="tab-overview"
           className="flex-1 min-w-0 flex flex-col"
         >
+          {/* Quiet 1-line Head-to-Head Arena Strip vs 12 AI Agents Fund */}
+          {arenaH2hResource.data && (
+            <div className="px-5 py-2 border-b border-[var(--color-line)] bg-[var(--color-paper)]/55 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[12px]">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--color-ink)]">
+                  <Trophy className="h-3.5 w-3.5 text-[var(--color-gold)]" aria-hidden="true" />
+                  <span>Đấu trường 1 Tỷ vs Quỹ 12 AI Agents:</span>
+                </span>
+                <span className="font-mono tnum text-[var(--color-ink-2)]">
+                  Bạn{" "}
+                  <strong
+                    className={
+                      arenaH2hResource.data.myReturnPct >= 0
+                        ? "text-[var(--color-gain)]"
+                        : "text-[var(--color-loss)]"
+                    }
+                  >
+                    {signedPctVi(arenaH2hResource.data.myReturnPct, 2)}
+                  </strong>
+                </span>
+                <span className="text-[var(--color-line-strong)]">·</span>
+                <span className="font-mono tnum text-[var(--color-ink-2)]">
+                  Quỹ AI{" "}
+                  <strong className="text-[var(--color-mineral)]">
+                    {signedPctVi(arenaH2hResource.data.aiReturnPct, 2)}
+                  </strong>
+                </span>
+                <span className="text-[var(--color-line-strong)]">·</span>
+                <span
+                  className={`font-mono tnum font-semibold ${
+                    arenaH2hResource.data.alphaVsAiPct >= 0
+                      ? "text-[var(--color-gain)]"
+                      : "text-[var(--color-loss)]"
+                  }`}
+                >
+                  {arenaH2hResource.data.alphaVsAiPct >= 0 ? "Dẫn trước" : "Bám đuổi"}{" "}
+                  {signedPctVi(arenaH2hResource.data.alphaVsAiPct, 2)}
+                </span>
+                {arenaH2hResource.data.myRank && (
+                  <span className="hidden md:inline font-mono tnum text-[var(--color-muted)]">
+                    (Hạng #{arenaH2hResource.data.myRank}/{arenaH2hResource.data.totalCompetitors})
+                  </span>
+                )}
+              </div>
+              <Link
+                to="/arena"
+                className="font-medium text-[var(--color-mineral)] hover:underline whitespace-nowrap shrink-0"
+              >
+                Mở Đấu trường →
+              </Link>
+            </div>
+          )}
           {/* Top Analytical Band: Left 8 cols Hero NAV & Chart | Right 4 cols Accounting Receipt, Allocation & Risk */}
           <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--color-line)] border-b border-[var(--color-line)]">
             {/* LEFT 8/12: Hero NAV + Honest Linear Equity & Drawdown Chart */}

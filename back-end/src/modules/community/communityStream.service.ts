@@ -29,6 +29,10 @@ import {
 import { isValidCommunityMediaKey } from './communityMedia.service';
 import { hasAdminPermission, isAdminRole } from '../admin/admin.types';
 import { notificationsService } from '../notifications/notifications.service';
+import {
+  lookupVerifiedPositionForSymbol,
+  type VerifiedPositionSnapshot,
+} from '../arena/arena.service';
 
 export type StreamTabType = 'hot' | 'new' | 'following' | 'needs_view' | 'saved';
 export type WireFilterType = 'material' | 'all';
@@ -241,6 +245,7 @@ export interface StreamPostEntry {
   editedAt: string | null;
   images: PostImageAttachment[];
   poll: PostPollDto | null;
+  verifiedPosition: VerifiedPositionSnapshot | null;
   commentsCount: number;
   topComments: StreamCommentPreview[];
   reactions: ReturnType<typeof computeNewsReactionBreakdown> | null;
@@ -805,6 +810,10 @@ export async function getCommunityStream(params: {
       editedAt: typeof meta.editedAt === 'string' ? meta.editedAt : null,
       images,
       poll,
+      verifiedPosition:
+        meta.verifiedPosition && typeof meta.verifiedPosition === 'object' && !Array.isArray(meta.verifiedPosition)
+          ? (meta.verifiedPosition as VerifiedPositionSnapshot)
+          : null,
       commentsCount: p._count.comments,
       topComments: orderedComments,
       reactions,
@@ -966,6 +975,7 @@ export async function createMemberPost(params: {
   allowAiReply?: boolean;
   images?: PostImageAttachment[];
   poll?: { options: string[]; durationDays?: number } | null;
+  attachVerifiedPosition?: boolean;
 }) {
   const cleanContent = params.content.trim();
   const safeImages = sanitizeImagesMetadata(params.images);
@@ -1020,10 +1030,14 @@ export async function createMemberPost(params: {
 
   // Freeze point-in-time valuation snapshot for primary tagged symbol
   let dataSnapshot: Record<string, unknown> | null = null;
+  let verifiedPosition: VerifiedPositionSnapshot | null = null;
   if (taggedSymbols.length > 0) {
     const valMap = await getStockValuationSnapshots([taggedSymbols[0]]);
     const snap = valMap.get(taggedSymbols[0]);
     if (snap) dataSnapshot = snap as unknown as Record<string, unknown>;
+    if (params.attachVerifiedPosition) {
+      verifiedPosition = await lookupVerifiedPositionForSymbol(params.userId, taggedSymbols[0]).catch(() => null);
+    }
   }
 
   const allowAiReply = params.allowAiReply !== false;
@@ -1046,6 +1060,7 @@ export async function createMemberPost(params: {
         moderationFlags: mod.flags,
         images: safeImages,
         poll: storedPoll,
+        verifiedPosition,
       } as unknown as object,
     },
     include: {

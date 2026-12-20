@@ -99,6 +99,7 @@ const CreatePostSchema = z.object({
   allowAiReply: z.boolean().optional(),
   images: z.array(PostImageInputSchema).max(4).optional(),
   poll: PostPollInputSchema.optional().nullable(),
+  attachVerifiedPosition: z.boolean().optional(),
 });
 
 const UpdatePostSchema = z.object({
@@ -699,6 +700,7 @@ export const communityController = {
           alt: img.alt ?? null,
         })),
         poll: data.poll ?? null,
+        attachVerifiedPosition: data.attachVerifiedPosition === true,
       });
       res.status(201).json(post);
     } catch (error) {

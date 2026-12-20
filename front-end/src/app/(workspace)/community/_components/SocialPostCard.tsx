@@ -11,6 +11,7 @@ import {
   Pencil,
   Repeat2,
   Share2,
+  ShieldCheck,
   Trash2,
 } from "lucide-react"
 import { Link } from "@/lib/router"
@@ -510,6 +511,45 @@ export function SocialPostCard({
               )}
             </div>
           )
+        )}
+
+        {/* Server-Verified Arena Position Badge ("Skin in the Game") */}
+        {entry.verifiedPosition && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-teal/30 bg-teal/[0.06] px-3.5 py-2 text-[12px]">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="inline-flex items-center gap-1 font-semibold text-teal shrink-0">
+                <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Vị thế xác thực</span>
+              </span>
+              <span className="font-mono font-bold text-ink">
+                ${entry.verifiedPosition.symbol}
+              </span>
+              <span className="text-secondary">
+                {entry.verifiedPosition.status === "HOLDING" ? "Đang nắm giữ" : "Đã chốt lệnh"}
+              </span>
+              <span className="font-mono tnum text-secondary">
+                · Giá vốn {fmt(entry.verifiedPosition.avgPrice)} ₫
+              </span>
+            </div>
+            <div className="flex items-center gap-2.5 font-mono tnum shrink-0">
+              <span
+                className={`font-semibold ${
+                  entry.verifiedPosition.pnlPct >= 0 ? "text-gain" : "text-loss"
+                }`}
+              >
+                {entry.verifiedPosition.pnlPct >= 0 ? "+" : ""}
+                {entry.verifiedPosition.pnlPct.toFixed(2).replace(".", ",")}%
+              </span>
+              {entry.verifiedPosition.arenaRank != null && (
+                <Link
+                  to="/arena"
+                  className="rounded-full border border-line bg-surface px-2 py-0.5 text-[10.5px] font-medium text-ink-2 hover:border-mineral hover:text-mineral"
+                >
+                  Hạng #{entry.verifiedPosition.arenaRank}
+                </Link>
+              )}
+            </div>
+          </div>
         )}
 
         {/* Quiet 1-line Live Valuation Context Strip (only when symbol has real DB numbers) */}

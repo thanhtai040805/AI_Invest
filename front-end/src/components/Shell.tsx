@@ -23,6 +23,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Search,
+  Trophy,
   type LucideIcon,
 } from "lucide-react"
 import { Link, STOCK_MODAL_EVENT, useRouter, type StockModalEventDetail } from "../lib/router"
@@ -85,6 +86,7 @@ const nav: NavGroup[] = [
     items: [
       { label: "Khớp lệnh", route: "/trade", icon: ChartCandlestick },
       { label: "Danh mục", route: "/portfolio", icon: BriefcaseBusiness },
+      { label: "Đấu trường 1 Tỷ", route: "/arena", icon: Trophy },
       { label: "Gói & Hạn mức", route: "/billing", icon: CreditCard },
     ],
   },

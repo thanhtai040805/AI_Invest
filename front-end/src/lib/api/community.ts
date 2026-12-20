@@ -1,4 +1,5 @@
 import { API_BASE, apiClient } from "./client"
+import type { VerifiedPositionSnapshot } from "./arena"
 
 export type NewsEventCategory =
   | "EARNINGS"
@@ -211,6 +212,7 @@ export interface StreamPostEntry {
   bookmarkedByMe?: boolean
   images?: PostImageAttachment[]
   poll?: PostPollDto | null
+  verifiedPosition?: VerifiedPositionSnapshot | null
   canEdit?: boolean
   canDelete?: boolean
   editedAt?: string | null
@@ -394,6 +396,7 @@ export interface CreateMemberPostPayload {
   allowAiReply?: boolean
   images?: PostImageAttachment[]
   poll?: { options: string[]; durationDays?: number } | null
+  attachVerifiedPosition?: boolean
 }
 
 export interface CreateMemberPostResponse {
