@@ -10,7 +10,13 @@ interface SeriesPoint {
   vniPct: number | null
 }
 
-export function ArenaHeadToHeadChart({ series }: { series: SeriesPoint[] }) {
+export function ArenaHeadToHeadChart({
+  series,
+  opponentLabel = "Quỹ 12 AI Agents",
+}: {
+  series: SeriesPoint[]
+  opponentLabel?: string
+}) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null)
 
   const layout = useMemo(() => {
@@ -97,7 +103,7 @@ export function ArenaHeadToHeadChart({ series }: { series: SeriesPoint[] }) {
           </span>
           <span className="inline-flex items-center gap-1.5 font-medium text-ink">
             <span className="h-2 w-2 rounded-full bg-mineral" aria-hidden="true" />
-            <span>Quỹ 12 AI Agents</span>
+            <span>{opponentLabel}</span>
             <strong className={`font-mono tnum ${activePoint.raw.aiPct >= 0 ? "text-mineral" : "text-loss"}`}>
               {signedPctVi(activePoint.raw.aiPct, 2)}
             </strong>
@@ -120,7 +126,7 @@ export function ArenaHeadToHeadChart({ series }: { series: SeriesPoint[] }) {
         <svg
           viewBox={`0 0 ${layout.W} ${layout.H}`}
           role="img"
-          aria-label="Biểu đồ so kè hiệu suất giữa tài khoản của bạn, Quỹ mẫu 12 AI Agents và VN-Index"
+          aria-label={`Biểu đồ so kè hiệu suất giữa tài khoản của bạn, ${opponentLabel} và VN-Index`}
           className="w-full h-[220px] select-none overflow-visible"
           onMouseLeave={() => setHoverIdx(null)}
         >

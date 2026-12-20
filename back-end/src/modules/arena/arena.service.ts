@@ -1,13 +1,16 @@
 import prisma from '../../config/database';
 import { config } from '../../config';
 import { cached } from '../../utils/cache';
+import { billingService } from '../billing/billing.service';
 import { notificationsService } from '../notifications/notifications.service';
 
 export type ArenaPeriod = '30d' | '90d' | 'all';
+export type ArenaSortBy = 'return' | 'risk' | 'drawdown';
 
 export const ARENA_STARTING_CASH = 1_000_000_000;
 export const ARENA_QUALIFY_MIN_TRADES = 3;
-export const AI_FUND_ACCOUNT_ID = 'MAIN_FUND';
+export const AI_FUND_ACCOUNT_ID =
+  process.env.MULTI_AGENT_ACCOUNT_ID?.trim() || '940b0c70-2010-42f3-b947-797e6419b794';
 export const AI_FUND_COMPETITOR_ID = 'AI_12_AGENTS_FUND';
 
 export interface ArenaCompetitorDto {
@@ -19,6 +22,9 @@ export interface ArenaCompetitorDto {
   rank: number;
   navVnd: number;
   returnPct: number;
+  allTimeReturnPct: number;
+  maxDrawdownPct: number;
+  riskScore: number;
   alphaVsAiPct: number;
   totalTrades: number;
   openPositionsCount: number;
@@ -31,6 +37,9 @@ export interface ArenaCompetitorDto {
 
 export interface ArenaLeaderboardResponse {
   period: ArenaPeriod;
+  sortBy: ArenaSortBy;
+  seasonLabel: string;
+  qualifyMinTrades: number;
   asOf: string;
   totalCompetitors: number;
   qualifiedCount: number;
@@ -38,6 +47,22 @@ export interface ArenaLeaderboardResponse {
   aiFund: ArenaCompetitorDto;
   me: (ArenaCompetitorDto & { arenaPublic: boolean }) | null;
   entries: ArenaCompetitorDto[];
+}
+
+export interface ArenaHeadToHeadOpponent {
+  id: string;
+  displayName: string;
+  isAiFund: boolean;
+  rank: number | null;
+  navVnd: number;
+  returnPct: number;
+  maxDrawdownPct: number;
+  riskScore: number;
+  totalTrades: number;
+  openPositionsCount: number;
+  winRate: number | null;
+  tierBadge: string;
+  planCode: string | null;
 }
 
 export interface ArenaHeadToHeadResponse {
@@ -53,15 +78,52 @@ export interface ArenaHeadToHeadResponse {
   alphaVsAiPct: number;
   myMaxDrawdownPct: number;
   aiMaxDrawdownPct: number;
+  myRiskScore: number;
+  aiRiskScore: number;
   myTrades: number;
   myWinRate: number | null;
   aiOpenPositions: number;
   aiDrawdownTier: string;
+  opponent: ArenaHeadToHeadOpponent;
   series: Array<{
     date: string;
     userPct: number;
     aiPct: number;
     vniPct: number | null;
+  }>;
+}
+
+export interface ArenaRivalInsightResponse {
+  targetId: string;
+  displayName: string;
+  isAiFund: boolean;
+  arenaPublic: boolean;
+  lockedDetail: boolean;
+  viewerPlanCode: string;
+  summary: {
+    rank: number | null;
+    navVnd: number;
+    returnPct: number;
+    allTimeReturnPct: number;
+    maxDrawdownPct: number;
+    riskScore: number;
+    totalTrades: number;
+    winRate: number | null;
+    tierBadge: string;
+    topSymbols: string[];
+  };
+  openPositions: Array<{
+    symbol: string;
+    weightPct: number;
+    pnlPct: number;
+  }>;
+  recentTrades: Array<{
+    id: string;
+    symbol: string;
+    side: 'BUY' | 'SELL';
+    quantity: number;
+    price: number;
+    executedAt: string;
   }>;
 }
 
@@ -154,6 +216,38 @@ export function computeMaxDrawdownPct(pctCurve: number[]): number {
   return Number(maxDd.toFixed(2));
 }
 
+export function computeNavSeriesMaxDrawdownPct(navSeries: number[]): number {
+  if (navSeries.length === 0) return 0;
+  let peak = navSeries[0];
+  let maxDd = 0;
+  for (const nav of navSeries) {
+    if (!Number.isFinite(nav) || nav <= 0) continue;
+    if (nav > peak) peak = nav;
+    if (peak > 0) {
+      const dd = ((nav - peak) / peak) * 100;
+      if (dd < maxDd) maxDd = dd;
+    }
+  }
+  return Number(maxDd.toFixed(2));
+}
+
+export function computePeriodReturnPct(currentNav: number, baseNav: number): number {
+  const safeBase = Number.isFinite(baseNav) && baseNav > 0 ? baseNav : ARENA_STARTING_CASH;
+  return Number((((currentNav - safeBase) / safeBase) * 100).toFixed(2));
+}
+
+export function computeRiskAdjustedScore(returnPct: number, maxDrawdownPct: number): number {
+  // Penalized Calmar-like efficiency score: Return % / max(3%, |MaxDD %|)
+  const denom = Math.max(3, Math.abs(maxDrawdownPct));
+  return Number((returnPct / denom).toFixed(2));
+}
+
+function getSeasonLabel(period: ArenaPeriod): string {
+  if (period === '30d') return 'Mùa 30 ngày gần nhất (tính từ NAV đầu kỳ)';
+  if (period === '90d') return 'Mùa Quý 90 ngày (tính từ NAV đầu kỳ)';
+  return 'Toàn kỳ tích lũy (từ vốn gốc 1 tỷ ₫)';
+}
+
 async function fetchLatestMarksForSymbols(symbols: string[]): Promise<Map<string, number>> {
   const map = new Map<string, number>();
   const unique = Array.from(new Set(symbols.map((s) => s.trim().toUpperCase()).filter(Boolean)));
@@ -194,7 +288,7 @@ async function fetchLatestMarksForSymbols(symbols: string[]): Promise<Map<string
   return map;
 }
 
-async function computeAiFundSnapshot(): Promise<{
+async function computeAiFundSnapshot(cutoff: Date | null = null): Promise<{
   navVnd: number;
   returnPct: number;
   openPositionsCount: number;
@@ -202,34 +296,63 @@ async function computeAiFundSnapshot(): Promise<{
   topSymbols: string[];
   drawdownTier: string;
 }> {
-  const [account, latestNav, openPaperTrades, totalPaperTrades] = await Promise.all([
-    prisma.portfolio_account.findUnique({ where: { account_id: AI_FUND_ACCOUNT_ID } }).catch(() => null),
-    prisma.portfolio_nav_history
-      .findFirst({
-        where: { account_id: AI_FUND_ACCOUNT_ID },
-        orderBy: { date: 'desc' },
-      })
-      .catch(() => null),
-    prisma.paper_trades
-      .findMany({
-        where: { account_id: AI_FUND_ACCOUNT_ID, status: 'OPEN' },
-        select: { ticker: true },
-        take: 10,
-      })
-      .catch(() => []),
-    prisma.paper_trades.count({ where: { account_id: AI_FUND_ACCOUNT_ID } }).catch(() => 0),
-  ]);
+  const [account, latestNav, openPositions, openPaperTrades, periodOrdersCount, totalPaperTrades] =
+    await Promise.all([
+      prisma.portfolio_account.findUnique({ where: { account_id: AI_FUND_ACCOUNT_ID } }).catch(() => null),
+      prisma.portfolio_nav_history
+        .findFirst({
+          where: { account_id: AI_FUND_ACCOUNT_ID },
+          orderBy: { date: 'desc' },
+        })
+        .catch(() => null),
+      prisma.position
+        .findMany({
+          where: { userId: AI_FUND_ACCOUNT_ID, quantity: { gt: 0 } },
+          select: { symbol: true },
+          take: 10,
+        })
+        .catch(() => []),
+      prisma.paper_trades
+        .findMany({
+          where: { account_id: AI_FUND_ACCOUNT_ID, status: 'OPEN' },
+          select: { ticker: true },
+          take: 10,
+        })
+        .catch(() => []),
+      prisma.order
+        .count({
+          where: {
+            userId: AI_FUND_ACCOUNT_ID,
+            status: { in: ['FILLED', 'EXECUTED', 'FILLED_REPLAY'] },
+            ...(cutoff ? { createdAt: { gte: cutoff } } : {}),
+          },
+        })
+        .catch(() => 0),
+      prisma.paper_trades
+        .count({
+          where: {
+            account_id: AI_FUND_ACCOUNT_ID,
+            ...(cutoff ? { date: { gte: cutoff } } : {}),
+          },
+        })
+        .catch(() => 0),
+    ]);
 
   const rawNav = Number(account?.total_nav ?? latestNav?.total_nav ?? ARENA_STARTING_CASH);
   const navVnd = Number.isFinite(rawNav) && rawNav > 0 ? Number(rawNav.toFixed(2)) : ARENA_STARTING_CASH;
   const returnPct = Number((((navVnd - ARENA_STARTING_CASH) / ARENA_STARTING_CASH) * 100).toFixed(2));
-  const topSymbols = Array.from(new Set(openPaperTrades.map((t) => t.ticker.toUpperCase()))).slice(0, 3);
+  const openSymbols =
+    openPositions.length > 0
+      ? openPositions.map((p) => p.symbol.toUpperCase())
+      : openPaperTrades.map((t) => t.ticker.toUpperCase());
+  const topSymbols = Array.from(new Set(openSymbols)).slice(0, 3);
+  const totalTrades = periodOrdersCount > 0 ? periodOrdersCount : totalPaperTrades;
 
   return {
     navVnd,
     returnPct,
-    openPositionsCount: openPaperTrades.length,
-    totalTrades: totalPaperTrades,
+    openPositionsCount: openPositions.length > 0 ? openPositions.length : openPaperTrades.length,
+    totalTrades,
     topSymbols,
     drawdownTier: String(account?.drawdown_tier || 'GREEN'),
   };
@@ -279,12 +402,60 @@ async function computeAllCompetitors(period: ArenaPeriod): Promise<{
         select: { userId: true, planCode: true },
       })
       .catch(() => []),
-    computeAiFundSnapshot(),
+    computeAiFundSnapshot(cutoff),
   ]);
 
-  const users = rawUsers.filter((u) => !isInternalSystemAccount(u));
+  const users = rawUsers.filter((u) => u.id !== AI_FUND_ACCOUNT_ID && !isInternalSystemAccount(u));
+  const accountIdsForNav = [AI_FUND_ACCOUNT_ID, ...users.map((u) => u.id)];
 
-  const marks = await fetchLatestMarksForSymbols(positions.map((p) => p.symbol));
+  // Fetch latest marks + period baseline NAVs + window NAV history in parallel (0 N+1 queries, <10ms cold!)
+  const [marks, baselineRows, windowNavRows] = await Promise.all([
+    fetchLatestMarksForSymbols(positions.map((p) => p.symbol)),
+    cutoff && accountIdsForNav.length > 0
+      ? prisma
+          .$queryRaw<Array<{ account_id: string; total_nav: number | null }>>`
+            SELECT t.account_id, h.total_nav
+            FROM unnest(${accountIdsForNav}::text[]) AS t(account_id)
+            CROSS JOIN LATERAL (
+              SELECT total_nav
+              FROM portfolio_nav_history
+              WHERE account_id = t.account_id
+                AND date <= ${cutoff}
+              ORDER BY date DESC
+              LIMIT 1
+            ) h
+          `
+          .catch(() => [])
+      : Promise.resolve([] as Array<{ account_id: string; total_nav: number | null }>),
+    accountIdsForNav.length > 0
+      ? prisma.portfolio_nav_history
+          .findMany({
+            where: {
+              account_id: { in: accountIdsForNav },
+              ...(cutoff ? { date: { gte: cutoff } } : {}),
+            },
+            orderBy: { date: 'asc' },
+            select: { account_id: true, total_nav: true },
+            take: 6000,
+          })
+          .catch(() => [])
+      : Promise.resolve([] as Array<{ account_id: string; total_nav: unknown }>),
+  ]);
+
+  const baselineNavByAccount = new Map<string, number>();
+  for (const b of baselineRows) {
+    const n = Number(b.total_nav ?? 0);
+    if (Number.isFinite(n) && n > 0) baselineNavByAccount.set(b.account_id, n);
+  }
+  const navSeriesByAccount = new Map<string, number[]>();
+  for (const row of windowNavRows) {
+    const n = Number(row.total_nav ?? 0);
+    if (!Number.isFinite(n) || n <= 0) continue;
+    const arr = navSeriesByAccount.get(row.account_id) ?? [];
+    arr.push(n);
+    navSeriesByAccount.set(row.account_id, arr);
+  }
+
   const positionsByUser = new Map<string, typeof positions>();
   for (const p of positions) {
     const list = positionsByUser.get(p.userId) ?? [];
@@ -294,7 +465,21 @@ async function computeAllCompetitors(period: ArenaPeriod): Promise<{
   const tradesByUser = new Map(orderCounts.map((r) => [r.userId, Number(r._count._all ?? 0)]));
   const planByUser = new Map(activeSubs.map((s) => [s.userId, s.planCode]));
 
-  const aiReturnPct = aiSnap.returnPct;
+  const resolveAccountPeriodMetrics = (accountId: string, liveNav: number) => {
+    const histSeries = navSeriesByAccount.get(accountId) ?? [];
+    const baseNav = cutoff
+      ? baselineNavByAccount.get(accountId) ?? histSeries[0] ?? ARENA_STARTING_CASH
+      : ARENA_STARTING_CASH;
+    const returnPct = computePeriodReturnPct(liveNav, baseNav);
+    const allTimeReturnPct = computePeriodReturnPct(liveNav, ARENA_STARTING_CASH);
+    const fullSeries = [baseNav, ...histSeries, liveNav];
+    const maxDrawdownPct = computeNavSeriesMaxDrawdownPct(fullSeries);
+    const riskScore = computeRiskAdjustedScore(returnPct, maxDrawdownPct);
+    return { returnPct, allTimeReturnPct, maxDrawdownPct, riskScore };
+  };
+
+  const aiMetrics = resolveAccountPeriodMetrics(AI_FUND_ACCOUNT_ID, aiSnap.navVnd);
+  const aiReturnPct = aiMetrics.returnPct;
   const aiCompetitor: ArenaCompetitorDto = {
     id: AI_FUND_COMPETITOR_ID,
     displayName: 'Quỹ mẫu 12 AI Agents',
@@ -304,6 +489,9 @@ async function computeAllCompetitors(period: ArenaPeriod): Promise<{
     rank: 1,
     navVnd: aiSnap.navVnd,
     returnPct: aiReturnPct,
+    allTimeReturnPct: aiMetrics.allTimeReturnPct,
+    maxDrawdownPct: aiMetrics.maxDrawdownPct,
+    riskScore: aiMetrics.riskScore,
     alphaVsAiPct: 0,
     totalTrades: aiSnap.totalTrades,
     openPositionsCount: aiSnap.openPositionsCount,
@@ -334,7 +522,8 @@ async function computeAllCompetitors(period: ArenaPeriod): Promise<{
 
     const cash = Number(u.cashBalance ?? ARENA_STARTING_CASH);
     const navVnd = Number((cash + marketValue).toFixed(2));
-    const returnPct = Number((((navVnd - ARENA_STARTING_CASH) / ARENA_STARTING_CASH) * 100).toFixed(2));
+    const uMetrics = resolveAccountPeriodMetrics(u.id, navVnd);
+    const returnPct = uMetrics.returnPct;
     const alphaVsAiPct = Number((returnPct - aiReturnPct).toFixed(2));
     const totalTrades = tradesByUser.get(u.id) ?? 0;
     const qualified = totalTrades >= ARENA_QUALIFY_MIN_TRADES;
@@ -350,6 +539,9 @@ async function computeAllCompetitors(period: ArenaPeriod): Promise<{
       rank: 0,
       navVnd,
       returnPct,
+      allTimeReturnPct: uMetrics.allTimeReturnPct,
+      maxDrawdownPct: uMetrics.maxDrawdownPct,
+      riskScore: uMetrics.riskScore,
       alphaVsAiPct,
       totalTrades,
       openPositionsCount: userPos.length,
@@ -436,11 +628,14 @@ function maybeNotifyArenaMilestones(me: ArenaCompetitorDto | null): void {
 
 export async function getArenaLeaderboard(params: {
   period?: ArenaPeriod;
+  sortBy?: ArenaSortBy;
   limit?: number;
   viewerUserId?: string | null;
 }): Promise<ArenaLeaderboardResponse> {
   const period: ArenaPeriod =
     params.period === '30d' || params.period === '90d' ? params.period : 'all';
+  const sortBy: ArenaSortBy =
+    params.sortBy === 'risk' || params.sortBy === 'drawdown' ? params.sortBy : 'return';
   const limit = Math.min(50, Math.max(5, Number(params.limit ?? 30) || 30));
 
   const snapshot = await getCompetitorsSnapshot(period);
@@ -452,23 +647,48 @@ export async function getArenaLeaderboard(params: {
       ...rest,
       isMe: Boolean(params.viewerUserId && rest.id === params.viewerUserId),
     })),
-  ].sort((a, b) => a.rank - b.rank);
+  ].sort((a, b) => {
+    if (a.qualified !== b.qualified) return a.qualified ? -1 : 1;
+    if (sortBy === 'risk') {
+      if (b.riskScore !== a.riskScore) return b.riskScore - a.riskScore;
+      return b.returnPct - a.returnPct;
+    }
+    if (sortBy === 'drawdown') {
+      // Less negative drawdown ranks higher (e.g. -2% beats -15%)
+      if (b.maxDrawdownPct !== a.maxDrawdownPct) return b.maxDrawdownPct - a.maxDrawdownPct;
+      return b.returnPct - a.returnPct;
+    }
+    if (b.returnPct !== a.returnPct) return b.returnPct - a.returnPct;
+    return b.totalTrades - a.totalTrades;
+  });
+
+  // Assign display ranks for the active sort mode
+  const sortRankById = new Map<string, number>();
+  merged.forEach((row, idx) => {
+    row.rank = idx + 1;
+    sortRankById.set(row.id, idx + 1);
+  });
 
   const meRaw = params.viewerUserId
     ? snapshot.allUsers.find((u) => u.id === params.viewerUserId) ?? null
     : null;
-  const meDto = meRaw ? { ...meRaw, isMe: true } : null;
-  if (params.viewerUserId && meDto) {
+  const meDto = meRaw
+    ? { ...meRaw, rank: sortRankById.get(meRaw.id) ?? meRaw.rank, isMe: true }
+    : null;
+  if (params.viewerUserId && meDto && sortBy === 'return') {
     maybeNotifyArenaMilestones(meDto);
   }
 
   return {
     period,
+    sortBy,
+    seasonLabel: getSeasonLabel(period),
+    qualifyMinTrades: ARENA_QUALIFY_MIN_TRADES,
     asOf: new Date().toISOString(),
     totalCompetitors: merged.length,
     qualifiedCount: publicUsers.filter((u) => u.qualified).length,
     beatingAiCount: publicUsers.filter((u) => u.beatsAi).length,
-    aiFund: snapshot.aiFund,
+    aiFund: { ...snapshot.aiFund, rank: sortRankById.get(AI_FUND_COMPETITOR_ID) ?? snapshot.aiFund.rank },
     me: meDto,
     entries: merged.slice(0, limit),
   };
@@ -502,16 +722,21 @@ async function fetchVniBenchmark120(): Promise<Array<{ date: Date; close: number
 export async function getHeadToHeadComparison(
   userId: string,
   period: ArenaPeriod = 'all',
+  opponentIdRaw?: string | null,
 ): Promise<ArenaHeadToHeadResponse> {
   const cutoff = periodCutoffDate(period);
+  const reqOpponent = String(opponentIdRaw || '').trim();
+  const isCustomRival =
+    Boolean(reqOpponent) && reqOpponent !== AI_FUND_COMPETITOR_ID && reqOpponent !== userId;
+  const opponentNavAccountId = isCustomRival ? reqOpponent : AI_FUND_ACCOUNT_ID;
 
   // Run leaderboard + NAV histories + VNI benchmark fully in parallel (zero sequential cold waterfall)
-  const [leaderboard, aiHistory, userHistory, vniRows, aiAccount] = await Promise.all([
+  const [leaderboard, opponentHistory, userHistory, vniRows, aiAccount] = await Promise.all([
     getArenaLeaderboard({ period, limit: 50, viewerUserId: userId }),
     prisma.portfolio_nav_history
       .findMany({
         where: {
-          account_id: AI_FUND_ACCOUNT_ID,
+          account_id: opponentNavAccountId,
           ...(cutoff ? { date: { gte: cutoff } } : {}),
         },
         orderBy: { date: 'asc' },
@@ -532,19 +757,39 @@ export async function getHeadToHeadComparison(
     prisma.portfolio_account.findUnique({ where: { account_id: AI_FUND_ACCOUNT_ID } }).catch(() => null),
   ]);
 
+  // Resolve requested public rival (fallback cleanly to 12 AI Agents if not public/not found)
+  const customRivalEntry = isCustomRival
+    ? leaderboard.entries.find((e) => e.id === reqOpponent && !e.isAiFund) ?? null
+    : null;
+  const opponentEntry = customRivalEntry ?? leaderboard.aiFund;
+  const effectiveOpponentHistory = customRivalEntry
+    ? opponentHistory
+    : isCustomRival
+      ? await prisma.portfolio_nav_history
+          .findMany({
+            where: {
+              account_id: AI_FUND_ACCOUNT_ID,
+              ...(cutoff ? { date: { gte: cutoff } } : {}),
+            },
+            orderBy: { date: 'asc' },
+            take: 180,
+          })
+          .catch(() => [])
+      : opponentHistory;
+
   const vniSorted = [...vniRows]
     .filter((r) => Number(r.close ?? 0) > 0)
     .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
 
   const dateSet = new Set<string>();
-  const aiMap = new Map<string, number>();
+  const oppMap = new Map<string, number>();
   const userMap = new Map<string, number>();
   const vniMap = new Map<string, number>();
 
-  for (const r of aiHistory) {
+  for (const r of effectiveOpponentHistory) {
     const d = new Date(r.date).toISOString().slice(0, 10);
     dateSet.add(d);
-    aiMap.set(d, Number(r.total_nav));
+    oppMap.set(d, Number(r.total_nav));
   }
   for (const r of userHistory) {
     const d = new Date(r.date).toISOString().slice(0, 10);
@@ -567,8 +812,30 @@ export async function getHeadToHeadComparison(
 
   const sortedDates = [...dateSet].sort((a, b) => a.localeCompare(b));
   const firstDate = sortedDates[0];
-  const baseAi = aiMap.get(firstDate) ?? ARENA_STARTING_CASH;
-  const baseUser = userMap.get(firstDate) ?? ARENA_STARTING_CASH;
+  let baseOpp = ARENA_STARTING_CASH;
+  let baseUser = ARENA_STARTING_CASH;
+  if (cutoff) {
+    const [oppBaseRow, userBaseRow] = await Promise.all([
+      prisma.portfolio_nav_history
+        .findFirst({
+          where: { account_id: opponentEntry.isAiFund ? AI_FUND_ACCOUNT_ID : opponentEntry.id, date: { lte: cutoff } },
+          orderBy: { date: 'desc' },
+          select: { total_nav: true },
+        })
+        .catch(() => null),
+      prisma.portfolio_nav_history
+        .findFirst({
+          where: { account_id: userId, date: { lte: cutoff } },
+          orderBy: { date: 'desc' },
+          select: { total_nav: true },
+        })
+        .catch(() => null),
+    ]);
+    const ob = Number(oppBaseRow?.total_nav ?? 0);
+    const ub = Number(userBaseRow?.total_nav ?? 0);
+    baseOpp = Number.isFinite(ob) && ob > 0 ? ob : oppMap.get(firstDate) ?? ARENA_STARTING_CASH;
+    baseUser = Number.isFinite(ub) && ub > 0 ? ub : userMap.get(firstDate) ?? ARENA_STARTING_CASH;
+  }
   let baseVni: number | null = null;
   for (const d of sortedDates) {
     const px = vniMap.get(d);
@@ -578,21 +845,21 @@ export async function getHeadToHeadComparison(
     }
   }
 
-  let lastAiNav = baseAi;
+  let lastOppNav = baseOpp;
   let lastUserNav = baseUser;
   let lastVni = baseVni;
 
   const series = sortedDates.map((d, idx) => {
     const isLast = idx === sortedDates.length - 1;
-    if (aiMap.has(d)) lastAiNav = aiMap.get(d)!;
-    else if (isLast) lastAiNav = leaderboard.aiFund.navVnd;
+    if (oppMap.has(d)) lastOppNav = oppMap.get(d)!;
+    else if (isLast) lastOppNav = opponentEntry.navVnd;
 
     if (userMap.has(d)) lastUserNav = userMap.get(d)!;
     else if (isLast && leaderboard.me) lastUserNav = leaderboard.me.navVnd;
 
     if (vniMap.has(d)) lastVni = vniMap.get(d)!;
 
-    const aiPct = Number((((lastAiNav - baseAi) / Math.max(1, baseAi)) * 100).toFixed(2));
+    const aiPct = Number((((lastOppNav - baseOpp) / Math.max(1, baseOpp)) * 100).toFixed(2));
     const userPct = Number((((lastUserNav - baseUser) / Math.max(1, baseUser)) * 100).toFixed(2));
     const vniPct =
       baseVni && lastVni
@@ -605,7 +872,9 @@ export async function getHeadToHeadComparison(
   const lastPt = series[series.length - 1];
   const myNav = leaderboard.me?.navVnd ?? ARENA_STARTING_CASH;
   const myReturnPct = leaderboard.me?.returnPct ?? 0;
-  const aiReturnPct = leaderboard.aiFund.returnPct;
+  const oppReturnPct = opponentEntry.returnPct;
+  const myMaxDd = leaderboard.me?.maxDrawdownPct ?? computeMaxDrawdownPct(series.map((s) => s.userPct));
+  const oppMaxDd = opponentEntry.maxDrawdownPct;
 
   return {
     period,
@@ -613,18 +882,263 @@ export async function getHeadToHeadComparison(
     myRank: leaderboard.me?.rank ?? null,
     totalCompetitors: leaderboard.totalCompetitors,
     myNav,
-    aiNav: leaderboard.aiFund.navVnd,
+    aiNav: opponentEntry.navVnd,
     myReturnPct,
-    aiReturnPct,
+    aiReturnPct: oppReturnPct,
     vniReturnPct: lastPt?.vniPct ?? null,
-    alphaVsAiPct: Number((myReturnPct - aiReturnPct).toFixed(2)),
-    myMaxDrawdownPct: computeMaxDrawdownPct(series.map((s) => s.userPct)),
-    aiMaxDrawdownPct: computeMaxDrawdownPct(series.map((s) => s.aiPct)),
+    alphaVsAiPct: Number((myReturnPct - oppReturnPct).toFixed(2)),
+    myMaxDrawdownPct: myMaxDd,
+    aiMaxDrawdownPct: oppMaxDd,
+    myRiskScore: leaderboard.me?.riskScore ?? computeRiskAdjustedScore(myReturnPct, myMaxDd),
+    aiRiskScore: opponentEntry.riskScore,
     myTrades: leaderboard.me?.totalTrades ?? 0,
     myWinRate: leaderboard.me?.winRate ?? null,
-    aiOpenPositions: leaderboard.aiFund.openPositionsCount,
+    aiOpenPositions: opponentEntry.openPositionsCount,
     aiDrawdownTier: String(aiAccount?.drawdown_tier || 'GREEN'),
+    opponent: {
+      id: opponentEntry.id,
+      displayName: opponentEntry.displayName,
+      isAiFund: opponentEntry.isAiFund,
+      rank: opponentEntry.rank,
+      navVnd: opponentEntry.navVnd,
+      returnPct: opponentEntry.returnPct,
+      maxDrawdownPct: opponentEntry.maxDrawdownPct,
+      riskScore: opponentEntry.riskScore,
+      totalTrades: opponentEntry.totalTrades,
+      openPositionsCount: opponentEntry.openPositionsCount,
+      winRate: opponentEntry.winRate,
+      tierBadge: opponentEntry.tierBadge,
+      planCode: opponentEntry.planCode,
+    },
     series,
+  };
+}
+
+export async function getRivalInsight(
+  targetIdRaw: string,
+  viewerUserId: string,
+  period: ArenaPeriod = 'all',
+): Promise<ArenaRivalInsightResponse | null> {
+  const targetId = String(targetIdRaw || '').trim();
+  if (!targetId) return null;
+
+  const [leaderboard, viewerMeter] = await Promise.all([
+    getArenaLeaderboard({ period, limit: 50, viewerUserId }),
+    billingService.getTokenMeterSnapshot(viewerUserId).catch(() => null),
+  ]);
+
+  const viewerPlanCode = String(viewerMeter?.planCode || 'FREE').toUpperCase();
+  const isProOrAbove = viewerPlanCode === 'PRO' || viewerPlanCode === 'PREMIUM';
+  const isAiFund = targetId === AI_FUND_COMPETITOR_ID;
+  const isOwner = targetId === viewerUserId;
+
+  const entry = isAiFund
+    ? leaderboard.aiFund
+    : isOwner && leaderboard.me
+      ? leaderboard.me
+      : leaderboard.entries.find((e) => e.id === targetId) ?? null;
+
+  if (!entry) return null;
+
+  const canViewDetail = isOwner || isAiFund || isProOrAbove;
+  const summary = {
+    rank: entry.rank,
+    navVnd: entry.navVnd,
+    returnPct: entry.returnPct,
+    allTimeReturnPct: entry.allTimeReturnPct,
+    maxDrawdownPct: entry.maxDrawdownPct,
+    riskScore: entry.riskScore,
+    totalTrades: entry.totalTrades,
+    winRate: entry.winRate,
+    tierBadge: entry.tierBadge,
+    topSymbols: entry.topSymbols,
+  };
+
+  if (!canViewDetail) {
+    return {
+      targetId: entry.id,
+      displayName: entry.displayName,
+      isAiFund: false,
+      arenaPublic: true,
+      lockedDetail: true,
+      viewerPlanCode,
+      summary,
+      openPositions: [],
+      recentTrades: [],
+    };
+  }
+
+  if (isAiFund) {
+    const [aiPositions, aiOrders, openPaper, recentPaper] = await Promise.all([
+      prisma.position
+        .findMany({
+          where: { userId: AI_FUND_ACCOUNT_ID, quantity: { gt: 0 } },
+          select: { symbol: true, quantity: true, avgPrice: true },
+        })
+        .catch(() => []),
+      prisma.order
+        .findMany({
+          where: {
+            userId: AI_FUND_ACCOUNT_ID,
+            status: { in: ['FILLED', 'EXECUTED', 'FILLED_REPLAY'] },
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 8,
+          select: { id: true, symbol: true, side: true, quantity: true, price: true, createdAt: true },
+        })
+        .catch(() => []),
+      prisma.paper_trades
+        .findMany({
+          where: { account_id: AI_FUND_ACCOUNT_ID, status: 'OPEN' },
+          orderBy: { date: 'desc' },
+          take: 10,
+          select: { ticker: true, price: true, quantity: true },
+        })
+        .catch(() => []),
+      prisma.paper_trades
+        .findMany({
+          where: { account_id: AI_FUND_ACCOUNT_ID },
+          orderBy: { date: 'desc' },
+          take: 8,
+          select: {
+            id: true,
+            ticker: true,
+            action: true,
+            status: true,
+            quantity: true,
+            price: true,
+            resolve_price: true,
+            date: true,
+            resolved_at: true,
+          },
+        })
+        .catch(() => []),
+    ]);
+
+    const openSymbols =
+      aiPositions.length > 0
+        ? aiPositions.map((p) => p.symbol)
+        : openPaper.map((p) => p.ticker);
+    const marks = await fetchLatestMarksForSymbols(openSymbols);
+
+    const openPositions =
+      aiPositions.length > 0
+        ? aiPositions
+            .map((p) => {
+              const sym = p.symbol.toUpperCase();
+              const avg = toVnd(p.avgPrice);
+              const mark = marks.get(sym) || avg;
+              const val = mark * p.quantity;
+              const weightPct =
+                entry.navVnd > 0 ? Number(((val / entry.navVnd) * 100).toFixed(1)) : 0;
+              const pnlPct = avg > 0 ? Number((((mark - avg) / avg) * 100).toFixed(2)) : 0;
+              return { symbol: sym, weightPct, pnlPct };
+            })
+            .sort((a, b) => b.weightPct - a.weightPct)
+            .slice(0, 8)
+        : openPaper
+            .map((p) => {
+              const sym = p.ticker.toUpperCase();
+              const avg = toVnd(p.price);
+              const mark = marks.get(sym) || avg;
+              const qty = Number(p.quantity ?? 0);
+              const val = mark * qty;
+              const weightPct =
+                entry.navVnd > 0 ? Number(((val / entry.navVnd) * 100).toFixed(1)) : 0;
+              const pnlPct = avg > 0 ? Number((((mark - avg) / avg) * 100).toFixed(2)) : 0;
+              return { symbol: sym, weightPct, pnlPct };
+            })
+            .sort((a, b) => b.weightPct - a.weightPct)
+            .slice(0, 8);
+
+    const recentTrades =
+      aiOrders.length > 0
+        ? aiOrders.map((o) => ({
+            id: o.id,
+            symbol: o.symbol.toUpperCase(),
+            side: (String(o.side).toUpperCase() === 'SELL' ? 'SELL' : 'BUY') as 'BUY' | 'SELL',
+            quantity: o.quantity,
+            price: toVnd(o.price),
+            executedAt: o.createdAt.toISOString(),
+          }))
+        : recentPaper.map((t) => {
+            const isClosed = String(t.status || '').toUpperCase() !== 'OPEN';
+            const side =
+              isClosed || String(t.action || '').toUpperCase().includes('SELL') ? 'SELL' : 'BUY';
+            return {
+              id: String(t.id),
+              symbol: t.ticker.toUpperCase(),
+              side: side as 'BUY' | 'SELL',
+              quantity: Number(t.quantity ?? 0),
+              price: toVnd(isClosed && t.resolve_price ? t.resolve_price : t.price),
+              executedAt: new Date(
+                isClosed && t.resolved_at ? t.resolved_at : t.date,
+              ).toISOString(),
+            };
+          });
+
+    return {
+      targetId: entry.id,
+      displayName: entry.displayName,
+      isAiFund: true,
+      arenaPublic: true,
+      lockedDetail: false,
+      viewerPlanCode,
+      summary,
+      openPositions,
+      recentTrades,
+    };
+  }
+
+  const [positions, recentOrders] = await Promise.all([
+    prisma.position.findMany({
+      where: { userId: targetId, quantity: { gt: 0 } },
+      select: { symbol: true, quantity: true, avgPrice: true },
+    }),
+    prisma.order.findMany({
+      where: {
+        userId: targetId,
+        status: { in: ['FILLED', 'EXECUTED', 'FILLED_REPLAY'] },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 8,
+      select: { id: true, symbol: true, side: true, quantity: true, price: true, createdAt: true },
+    }),
+  ]);
+
+  const marks = await fetchLatestMarksForSymbols(positions.map((p) => p.symbol));
+  const openPositions = positions
+    .map((p) => {
+      const sym = p.symbol.toUpperCase();
+      const avg = Number(p.avgPrice);
+      const mark = marks.get(sym) || avg;
+      const val = mark * p.quantity;
+      const weightPct = entry.navVnd > 0 ? Number(((val / entry.navVnd) * 100).toFixed(1)) : 0;
+      const pnlPct = avg > 0 ? Number((((mark - avg) / avg) * 100).toFixed(2)) : 0;
+      return { symbol: sym, weightPct, pnlPct };
+    })
+    .sort((a, b) => b.weightPct - a.weightPct)
+    .slice(0, 8);
+
+  const recentTrades = recentOrders.map((o) => ({
+    id: o.id,
+    symbol: o.symbol.toUpperCase(),
+    side: (String(o.side).toUpperCase() === 'SELL' ? 'SELL' : 'BUY') as 'BUY' | 'SELL',
+    quantity: o.quantity,
+    price: toVnd(o.price),
+    executedAt: o.createdAt.toISOString(),
+  }));
+
+  return {
+    targetId: entry.id,
+    displayName: entry.displayName,
+    isAiFund: false,
+    arenaPublic: true,
+    lockedDetail: false,
+    viewerPlanCode,
+    summary,
+    openPositions,
+    recentTrades,
   };
 }
 

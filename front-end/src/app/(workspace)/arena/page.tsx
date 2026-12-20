@@ -1,24 +1,43 @@
 "use client"
 
 import { useMemo, useState } from "react"
+import dynamic from "next/dynamic"
 import {
+  ArrowLeft,
   ArrowUpRight,
+  BookOpen,
   Cpu,
   Eye,
   EyeOff,
   RefreshCw,
   Search,
   ShieldCheck,
+  Swords,
   Trophy,
   X,
 } from "lucide-react"
 import { Link } from "@/lib/router"
 import { useAuth } from "@/lib/auth"
 import { useResource } from "@/lib/api/use-resource"
-import { arenaApi, type ArenaPeriod } from "@/lib/api/arena"
+import {
+  arenaApi,
+  type ArenaPeriod,
+  type ArenaSortBy,
+} from "@/lib/api/arena"
 import { PlanIdentityBadge } from "@/components/billing/PlanIdentityBadge"
 import { fmtVnd, signedPctVi } from "@/lib/portfolio-analytics"
 import { ArenaHeadToHeadChart } from "./_components/ArenaHeadToHeadChart"
+
+const ArenaRulesModal = dynamic(
+  () => import("./_components/ArenaRulesModal").then((m) => m.ArenaRulesModal),
+  { ssr: false },
+)
+const RivalInsightModal = dynamic(
+  () => import("./_components/RivalInsightModal").then((m) => m.RivalInsightModal),
+  { ssr: false },
+)
+
+const AI_FUND_ID = "AI_12_AGENTS_FUND"
 
 const PERIOD_TABS: Array<{ id: ArenaPeriod; label: string }> = [
   { id: "30d", label: "30 ngày" },
@@ -26,26 +45,56 @@ const PERIOD_TABS: Array<{ id: ArenaPeriod; label: string }> = [
   { id: "all", label: "Toàn kỳ" },
 ]
 
+const SORT_OPTIONS: Array<{ id: ArenaSortBy; label: string; hint: string }> = [
+  { id: "return", label: "Lợi nhuận %", hint: "Xếp theo tốc độ tăng trưởng NAV trong kỳ" },
+  {
+    id: "risk",
+    label: "Hiệu quả R/DD",
+    hint: "Return / max(3%, |Max DD|) — thưởng hiệu suất cao đi kèm kiểm soát rủi ro chặt",
+  },
+  { id: "drawdown", label: "Ít sụt giảm", hint: "Xếp theo mức sụt giảm tối đa (Max DD) thấp nhất" },
+]
+
 type TableFilter = "all" | "qualified" | "beats_ai"
+
+function fmtRiskScore(val: number): string {
+  const safe = Number.isFinite(val) ? val : 0
+  return safe.toFixed(2).replace(".", ",")
+}
 
 export default function ArenaPage() {
   const { user } = useAuth()
   const [period, setPeriod] = useState<ArenaPeriod>("all")
+  const [sortBy, setSortBy] = useState<ArenaSortBy>("return")
   const [filter, setFilter] = useState<TableFilter>("all")
   const [search, setSearch] = useState("")
+  const [opponentId, setOpponentId] = useState<string | null>(null)
+  const [rulesOpen, setRulesOpen] = useState(false)
+  const [inspectTargetId, setInspectTargetId] = useState<string | null>(null)
   const [privacyBusy, setPrivacyBusy] = useState(false)
   const [privacyOverride, setPrivacyOverride] = useState<boolean | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
-  const lbRes = useResource(() => arenaApi.leaderboard(period, 40), [period])
-  const h2hRes = useResource(() => (user ? arenaApi.headToHead(period) : Promise.resolve(null)), [
-    period,
-    user?.id,
-  ])
+  const lbRes = useResource(
+    () => arenaApi.leaderboard(period, 40, sortBy),
+    [period, sortBy],
+  )
+  const h2hRes = useResource(
+    () => (user ? arenaApi.headToHead(period, opponentId) : Promise.resolve(null)),
+    [period, opponentId, user?.id],
+  )
 
   const leaderboard = lbRes.data
   const h2h = h2hRes.data
   const arenaPublic = privacyOverride ?? leaderboard?.me?.arenaPublic ?? true
+
+  const activeOpponent = h2h?.opponent ?? null
+  const isCustomRival = Boolean(opponentId && activeOpponent && !activeOpponent.isAiFund)
+  const activeOpponentName = activeOpponent?.displayName ?? "Quỹ mẫu 12 AI Agents"
+  const activeOpponentShort =
+    activeOpponent && !activeOpponent.isAiFund
+      ? activeOpponent.displayName
+      : "12 AI Agents"
 
   const filteredEntries = useMemo(() => {
     const raw = leaderboard?.entries ?? []
@@ -61,6 +110,15 @@ export default function ArenaPage() {
       return true
     })
   }, [leaderboard?.entries, filter, search])
+
+  const handleSelectDuel = (targetId: string) => {
+    if (user && targetId === user.id) return
+    const nextId = targetId === AI_FUND_ID ? null : targetId
+    setOpponentId(nextId)
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "smooth" })
+    }
+  }
 
   const handleTogglePrivacy = async () => {
     if (!user || privacyBusy) return
@@ -83,7 +141,22 @@ export default function ArenaPage() {
     }
   }
 
-  const alphaVsAi = h2h?.alphaVsAiPct ?? leaderboard?.me?.alphaVsAiPct ?? 0
+  const alphaVsOpponent = h2h?.alphaVsAiPct ?? leaderboard?.me?.alphaVsAiPct ?? 0
+  const myRiskScore = h2h?.myRiskScore ?? leaderboard?.me?.riskScore ?? 0
+  const opponentRiskScore =
+    h2h?.aiRiskScore ?? activeOpponent?.riskScore ?? leaderboard?.aiFund?.riskScore ?? 0
+  const myMaxDd = h2h?.myMaxDrawdownPct ?? leaderboard?.me?.maxDrawdownPct ?? 0
+  const opponentMaxDd =
+    h2h?.aiMaxDrawdownPct ??
+    activeOpponent?.maxDrawdownPct ??
+    leaderboard?.aiFund?.maxDrawdownPct ??
+    0
+  const opponentTrades = activeOpponent?.totalTrades ?? leaderboard?.aiFund?.totalTrades ?? 0
+  const opponentOpenPositions =
+    activeOpponent?.openPositionsCount ??
+    h2h?.aiOpenPositions ??
+    leaderboard?.aiFund?.openPositionsCount ??
+    0
 
   return (
     <div className="relative w-full min-h-[calc(100dvh-48px)] bg-surface flex flex-col">
@@ -134,6 +207,14 @@ export default function ArenaPage() {
 
         {/* Right Controls */}
         <div className="flex items-center gap-2 py-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setRulesOpen(true)}
+            className="inline-flex h-7.5 items-center gap-1.5 rounded-[6px] border border-line px-2.5 text-[12px] font-medium text-ink-2 hover:border-ink hover:text-ink transition-colors"
+          >
+            <BookOpen className="h-3.5 w-3.5 text-mineral" aria-hidden="true" />
+            <span className="hidden sm:inline">Thể lệ</span>
+          </button>
           {user && (
             <button
               type="button"
@@ -194,29 +275,48 @@ export default function ArenaPage() {
         </div>
       )}
 
-      {/* Top Head-to-Head 1-v-1 Band: You vs 12 AI Agents Fund */}
+      {/* Top Head-to-Head 1-v-1 Band: You vs 12 AI Agents Fund or Selected Rival */}
       <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-line border-b border-line">
         {/* Left 8 cols: 1-v-1 Equity Comparison */}
         <section
-          aria-label="So kè trực tiếp với Quỹ mẫu 12 AI Agents"
+          aria-label={`So kè trực tiếp với ${activeOpponentName}`}
           className="lg:col-span-8 min-w-0 px-5 py-4 space-y-3"
         >
           <div className="flex flex-wrap items-end justify-between gap-4">
-            <div>
-              <h2 className="text-[13.5px] font-semibold text-ink">
-                So kè 1–1 với Quỹ mẫu 12 AI Agents
-              </h2>
-              <div className="mt-1 flex items-baseline gap-2.5">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-[13.5px] font-semibold text-ink">
+                  So kè 1–1 với {activeOpponentName}
+                </h2>
+                {isCustomRival && (
+                  <button
+                    type="button"
+                    onClick={() => setOpponentId(null)}
+                    className="inline-flex h-6 items-center gap-1 rounded-full border border-mineral/35 bg-mineral/10 px-2.5 text-[11px] font-medium text-mineral hover:bg-mineral/18 transition-colors"
+                  >
+                    <ArrowLeft className="h-3 w-3" aria-hidden="true" />
+                    <span>Quay lại Quỹ 12 AI Agents</span>
+                  </button>
+                )}
+              </div>
+              <div className="mt-1 flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
                 <span
                   className={`text-[28px] font-semibold leading-none tracking-[-0.025em] ${
-                    alphaVsAi >= 0 ? "text-gain" : "text-loss"
+                    alphaVsOpponent >= 0 ? "text-gain" : "text-loss"
                   }`}
                 >
-                  {signedPctVi(alphaVsAi, 2)}
+                  {signedPctVi(alphaVsOpponent, 2)}
                 </span>
                 <span className="text-[12.5px] text-secondary">
-                  {alphaVsAi >= 0 ? "đang dẫn trước Quỹ AI" : "đang bám đuổi Quỹ AI"}
+                  {alphaVsOpponent >= 0
+                    ? `đang dẫn trước ${activeOpponentShort}`
+                    : `đang bám đuổi ${activeOpponentShort}`}
                 </span>
+                {leaderboard?.seasonLabel && (
+                  <span className="font-mono text-[11px] text-muted">
+                    · {leaderboard.seasonLabel}
+                  </span>
+                )}
               </div>
             </div>
 
@@ -232,14 +332,16 @@ export default function ArenaPage() {
                 <div>
                   <div className="font-sans text-[11px] text-muted">Max DD của bạn</div>
                   <div className="mt-0.5 font-semibold text-loss">
-                    {signedPctVi(h2h.myMaxDrawdownPct, 2)}
+                    {signedPctVi(myMaxDd, 2)}
                   </div>
                 </div>
                 <span className="h-7 w-px bg-line" aria-hidden="true" />
                 <div>
-                  <div className="font-sans text-[11px] text-muted">Max DD Quỹ AI</div>
+                  <div className="font-sans text-[11px] text-muted truncate max-w-[130px]">
+                    Max DD {isCustomRival ? "đối thủ" : "Quỹ AI"}
+                  </div>
                   <div className="mt-0.5 font-semibold text-secondary">
-                    {signedPctVi(h2h.aiMaxDrawdownPct, 2)}
+                    {signedPctVi(opponentMaxDd, 2)}
                   </div>
                 </div>
               </div>
@@ -251,57 +353,77 @@ export default function ArenaPage() {
               <span className="skeleton-shimmer" />
             </div>
           ) : (
-            <ArenaHeadToHeadChart series={h2h?.series ?? []} />
+            <ArenaHeadToHeadChart
+              series={h2h?.series ?? []}
+              opponentLabel={activeOpponentName}
+            />
           )}
         </section>
 
         {/* Right 4 cols: Crisp Side-by-Side Scorecard */}
         <section
-          aria-label="Bảng đối chiếu chỉ số với Quỹ mẫu AI"
+          aria-label={`Bảng đối chiếu chỉ số với ${activeOpponentName}`}
           className="lg:col-span-4 min-w-0 px-5 py-4 flex flex-col justify-between gap-4 bg-paper/35"
         >
           <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="text-[13.5px] font-semibold text-ink">Đối chiếu hai tài khoản 1 tỷ</h2>
-              <Link
-                to="/agent"
-                className="inline-flex items-center gap-0.5 text-[11.5px] font-medium text-mineral hover:underline"
-              >
-                <span>Xem Quỹ AI</span>
-                <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
-              </Link>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-[13.5px] font-semibold text-ink truncate">
+                Đối chiếu hai tài khoản 1 tỷ
+              </h2>
+              {isCustomRival && activeOpponent ? (
+                <button
+                  type="button"
+                  onClick={() => setInspectTargetId(activeOpponent.id)}
+                  className="inline-flex shrink-0 items-center gap-0.5 text-[11.5px] font-medium text-mineral hover:underline"
+                >
+                  <span>Soi danh mục</span>
+                  <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                </button>
+              ) : (
+                <Link
+                  to="/agent"
+                  className="inline-flex shrink-0 items-center gap-0.5 text-[11.5px] font-medium text-mineral hover:underline"
+                >
+                  <span>Xem Quỹ AI</span>
+                  <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                </Link>
+              )}
             </div>
 
-            <div className="rounded-[9px] border border-line bg-surface overflow-hidden">
-              <table className="w-full text-[12px]">
+            <div className="rounded-[9px] border border-line bg-surface overflow-x-auto">
+              <table className="w-full text-[11.5px]">
                 <thead>
-                  <tr className="bg-soft text-[10.5px] font-semibold uppercase tracking-wider text-muted border-b border-line">
-                    <th className="py-2 px-3 text-left">Chỉ tiêu</th>
-                    <th className="py-2 px-3 text-right text-gain">Bạn</th>
-                    <th className="py-2 px-3 text-right text-mineral">12 AI Agents</th>
+                  <tr className="bg-soft text-[10px] font-semibold uppercase tracking-wider text-muted border-b border-line">
+                    <th className="py-2 px-2.5 text-left">Chỉ tiêu</th>
+                    <th className="py-2 px-2.5 text-right text-gain">Bạn</th>
+                    <th className="py-2 px-2.5 text-right text-mineral max-w-[120px] truncate">
+                      {activeOpponentShort}
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line font-mono tnum">
                   <tr>
-                    <td className="py-2.5 px-3 font-sans text-secondary">NAV hiện tại</td>
-                    <td className="py-2.5 px-3 text-right font-semibold text-ink">
+                    <td className="py-2 px-2.5 font-sans text-secondary whitespace-nowrap">NAV hiện tại</td>
+                    <td className="py-2 px-2.5 text-right text-[11px] font-semibold text-ink whitespace-nowrap">
                       {fmtVnd(h2h?.myNav ?? leaderboard?.me?.navVnd ?? 1_000_000_000)}
                     </td>
-                    <td className="py-2.5 px-3 text-right font-semibold text-ink">
+                    <td className="py-2 px-2.5 text-right text-[11px] font-semibold text-ink whitespace-nowrap">
                       {fmtVnd(h2h?.aiNav ?? leaderboard?.aiFund?.navVnd ?? 1_000_000_000)}
                     </td>
                   </tr>
                   <tr>
-                    <td className="py-2.5 px-3 font-sans text-secondary">Tỷ suất vốn</td>
+                    <td className="py-2 px-2.5 font-sans text-secondary whitespace-nowrap">
+                      {period === "all" ? "Tỷ suất toàn kỳ" : `Tỷ suất ${period === "30d" ? "30 ngày" : "90 ngày"}`}
+                    </td>
                     <td
-                      className={`py-2.5 px-3 text-right font-semibold ${
+                      className={`py-2 px-2.5 text-right font-semibold whitespace-nowrap ${
                         (h2h?.myReturnPct ?? 0) >= 0 ? "text-gain" : "text-loss"
                       }`}
                     >
                       {signedPctVi(h2h?.myReturnPct ?? leaderboard?.me?.returnPct ?? 0, 2)}
                     </td>
                     <td
-                      className={`py-2.5 px-3 text-right font-semibold ${
+                      className={`py-2 px-2.5 text-right font-semibold whitespace-nowrap ${
                         (h2h?.aiReturnPct ?? 0) >= 0 ? "text-mineral" : "text-loss"
                       }`}
                     >
@@ -309,22 +431,27 @@ export default function ArenaPage() {
                     </td>
                   </tr>
                   <tr>
-                    <td className="py-2.5 px-3 font-sans text-secondary">Lệnh đã khớp</td>
-                    <td className="py-2.5 px-3 text-right text-ink">
-                      {h2h?.myTrades ?? leaderboard?.me?.totalTrades ?? 0}
+                    <td className="py-2 px-2.5 font-sans text-secondary whitespace-nowrap">Hiệu quả R/DD</td>
+                    <td className="py-2 px-2.5 text-right font-semibold text-ink whitespace-nowrap">
+                      {fmtRiskScore(myRiskScore)}
                     </td>
-                    <td className="py-2.5 px-3 text-right text-ink">
-                      {leaderboard?.aiFund?.totalTrades ?? 0}
+                    <td className="py-2 px-2.5 text-right font-semibold text-mineral whitespace-nowrap">
+                      {fmtRiskScore(opponentRiskScore)}
                     </td>
                   </tr>
                   <tr>
-                    <td className="py-2.5 px-3 font-sans text-secondary">Vị thế đang mở</td>
-                    <td className="py-2.5 px-3 text-right text-ink">
+                    <td className="py-2 px-2.5 font-sans text-secondary whitespace-nowrap">Lệnh trong kỳ</td>
+                    <td className="py-2 px-2.5 text-right text-ink whitespace-nowrap">
+                      {h2h?.myTrades ?? leaderboard?.me?.totalTrades ?? 0}
+                    </td>
+                    <td className="py-2 px-2.5 text-right text-ink whitespace-nowrap">{opponentTrades}</td>
+                  </tr>
+                  <tr>
+                    <td className="py-2 px-2.5 font-sans text-secondary whitespace-nowrap">Vị thế đang mở</td>
+                    <td className="py-2 px-2.5 text-right text-ink whitespace-nowrap">
                       {leaderboard?.me?.openPositionsCount ?? 0} mã
                     </td>
-                    <td className="py-2.5 px-3 text-right text-ink">
-                      {leaderboard?.aiFund?.openPositionsCount ?? 0} mã
-                    </td>
+                    <td className="py-2 px-2.5 text-right text-ink whitespace-nowrap">{opponentOpenPositions} mã</td>
                   </tr>
                 </tbody>
               </table>
@@ -334,7 +461,15 @@ export default function ArenaPage() {
           <div className="rounded-[9px] border border-line bg-surface px-3.5 py-3 flex items-start gap-2.5 text-[12px] text-secondary">
             <ShieldCheck className="h-4 w-4 text-teal shrink-0 mt-0.5" aria-hidden="true" />
             <p className="leading-relaxed">
-              Mọi tài khoản đều bắt đầu từ <strong className="text-ink">1 tỷ ₫</strong> và khớp trên giá HOSE thực theo quy tắc T+2.5. Hoàn tất từ <strong className="text-ink">3 lệnh khớp</strong> để đủ chuẩn xếp hạng huy hiệu mùa giải.
+              Vốn gốc <strong className="text-ink">1 tỷ ₫</strong> cố định theo giá HOSE thực &amp; luật T+2.5. Kỳ 30/90 ngày tính từ NAV đầu kỳ; đủ{" "}
+              <strong className="text-ink">{leaderboard?.qualifyMinTrades ?? 3} lệnh khớp</strong> để nhận danh hiệu.{" "}
+              <button
+                type="button"
+                onClick={() => setRulesOpen(true)}
+                className="font-medium text-mineral hover:underline"
+              >
+                Xem thể lệ →
+              </button>
             </p>
           </div>
         </section>
@@ -342,9 +477,9 @@ export default function ArenaPage() {
 
       {/* Main Leaderboard Section */}
       <section aria-label="Bảng xếp hạng Đấu trường 1 Tỷ" className="flex-1 flex flex-col min-w-0">
-        {/* Filter Bar */}
+        {/* Filter + Sort + Search Bar */}
         <div className="px-5 py-2.5 border-b border-line flex flex-wrap items-center justify-between gap-3 bg-paper/45">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {(
               [
                 { id: "all" as const, label: "Tất cả" },
@@ -365,6 +500,34 @@ export default function ArenaPage() {
                 {opt.label}
               </button>
             ))}
+
+            <span className="hidden md:inline-block h-5 w-px bg-line mx-1" aria-hidden="true" />
+
+            <div
+              role="group"
+              aria-label="Tiêu chí xếp hạng bảng đấu trường"
+              className="inline-flex items-center rounded-[7px] border border-line bg-surface p-0.5"
+            >
+              {SORT_OPTIONS.map((opt) => {
+                const active = sortBy === opt.id
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    title={opt.hint}
+                    aria-pressed={active}
+                    onClick={() => setSortBy(opt.id)}
+                    className={`h-6.5 rounded-[5px] px-2.5 text-[11.5px] transition-colors whitespace-nowrap ${
+                      active
+                        ? "bg-raised text-ink font-semibold"
+                        : "text-secondary hover:text-ink font-medium"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                )
+              })}
+            </div>
           </div>
 
           <div className="relative">
@@ -416,168 +579,240 @@ export default function ArenaPage() {
                 <tr className="bg-soft text-[10.5px] font-semibold uppercase tracking-[0.06em] text-muted">
                   <th className="py-2.5 pl-5 pr-3 text-left border-b border-line w-14">Hạng</th>
                   <th className="py-2.5 px-3 text-left border-b border-line">Nhà đầu tư</th>
-                  <th className="py-2.5 px-3 text-right border-b border-line">Tài sản ròng (NAV)</th>
-                  <th className="py-2.5 px-3 text-right border-b border-line">Tỷ suất</th>
+                  <th className="py-2.5 px-3 text-right border-b border-line">NAV</th>
+                  <th className="py-2.5 px-3 text-right border-b border-line">
+                    {period === "all" ? "Tỷ suất" : `Tỷ suất ${period === "30d" ? "30N" : "90N"}`}
+                  </th>
+                  <th className="py-2.5 px-3 text-right border-b border-line hidden md:table-cell">
+                    Max DD
+                  </th>
+                  <th
+                    className="py-2.5 px-3 text-right border-b border-line hidden xl:table-cell"
+                    title="Return / max(3%, |Max DD|)"
+                  >
+                    Hiệu quả
+                  </th>
                   <th className="py-2.5 px-3 text-right border-b border-line hidden sm:table-cell">
                     So với AI
                   </th>
-                  <th className="py-2.5 px-3 text-right border-b border-line hidden md:table-cell">
-                    Số lệnh
-                  </th>
                   <th className="py-2.5 px-3 text-left border-b border-line hidden lg:table-cell">
-                    Danh mục nắm giữ
+                    Danh mục
                   </th>
-                  <th className="py-2.5 pr-5 pl-3 text-right border-b border-line">Danh hiệu</th>
+                  <th className="py-2.5 px-3 text-right border-b border-line hidden sm:table-cell">
+                    Danh hiệu
+                  </th>
+                  <th className="py-2.5 pr-5 pl-2 text-right border-b border-line">Đối chiếu</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
-                {filteredEntries.map((row) => (
-                  <tr
-                    key={row.id}
-                    className={`transition-colors ${
-                      row.isAiFund
-                        ? "bg-mineral/[0.07] hover:bg-mineral/[0.11]"
-                        : row.isMe
-                          ? "bg-gain/[0.06] hover:bg-gain/[0.10]"
-                          : "hover:bg-soft/65"
-                    }`}
-                  >
-                    <td className="py-3 pl-5 pr-3 font-mono font-semibold tnum text-ink">
-                      <span className="inline-flex items-center gap-1.5">
-                        {row.rank <= 3 && !row.isAiFund && (
-                          <Trophy
-                            className={`h-3.5 w-3.5 ${
-                              row.rank === 1
-                                ? "text-gold"
-                                : row.rank === 2
-                                  ? "text-secondary"
-                                  : "text-warning"
-                            }`}
-                            aria-hidden="true"
-                          />
-                        )}
-                        #{row.rank}
-                      </span>
-                    </td>
+                {filteredEntries.map((row) => {
+                  const isActiveDuelTarget =
+                    (opponentId === null && row.isAiFund) || opponentId === row.id
+                  return (
+                    <tr
+                      key={row.id}
+                      className={`transition-colors ${
+                        row.isAiFund
+                          ? "bg-mineral/[0.07] hover:bg-mineral/[0.11]"
+                          : row.isMe
+                            ? "bg-gain/[0.06] hover:bg-gain/[0.10]"
+                            : isActiveDuelTarget
+                              ? "bg-mineral/[0.05] hover:bg-mineral/[0.09]"
+                              : "hover:bg-soft/65"
+                      }`}
+                    >
+                      <td className="py-3 pl-5 pr-3 font-mono font-semibold tnum text-ink">
+                        <span className="inline-flex items-center gap-1.5">
+                          {row.rank <= 3 && !row.isAiFund && (
+                            <Trophy
+                              className={`h-3.5 w-3.5 ${
+                                row.rank === 1
+                                  ? "text-gold"
+                                  : row.rank === 2
+                                    ? "text-secondary"
+                                    : "text-warning"
+                              }`}
+                              aria-hidden="true"
+                            />
+                          )}
+                          #{row.rank}
+                        </span>
+                      </td>
 
-                    <td className="py-3 px-3">
-                      <div className="flex items-center gap-2 min-w-0">
-                        {row.isAiFund ? (
-                          <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full border border-mineral/40 bg-mineral/15 text-mineral">
-                            <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
-                          </span>
-                        ) : (
-                          <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full border border-line-strong bg-soft text-[11px] font-semibold text-ink">
-                            {row.displayName
-                              .trim()
-                              .split(/\s+/)
-                              .slice(-2)
-                              .map((w) => w[0]?.toUpperCase())
-                              .join("") || "ND"}
-                          </span>
-                        )}
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            {row.isAiFund ? (
-                              <Link
-                                to="/agent"
-                                className="font-semibold text-mineral hover:underline truncate"
-                              >
-                                {row.displayName}
-                              </Link>
-                            ) : (
-                              <Link
-                                to={`/profile/${encodeURIComponent(row.id)}`}
-                                className="font-medium text-ink hover:text-mineral hover:underline truncate"
-                              >
-                                {row.displayName}
-                              </Link>
-                            )}
-                            {row.isMe && (
-                              <span className="rounded bg-gain/15 px-1.5 py-0.25 text-[10px] font-semibold text-gain">
-                                Bạn
-                              </span>
-                            )}
-                            {row.planCode && row.planCode !== "FREE" && (
-                              <PlanIdentityBadge planCode={row.planCode} size="xs" />
-                            )}
+                      <td className="py-3 px-3">
+                        <div className="flex items-center gap-2 min-w-0">
+                          {row.isAiFund ? (
+                            <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full border border-mineral/40 bg-mineral/15 text-mineral">
+                              <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
+                            </span>
+                          ) : (
+                            <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full border border-line-strong bg-soft text-[11px] font-semibold text-ink">
+                              {row.displayName
+                                .trim()
+                                .split(/\s+/)
+                                .slice(-2)
+                                .map((w) => w[0]?.toUpperCase())
+                                .join("") || "ND"}
+                            </span>
+                          )}
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              {row.isAiFund ? (
+                                <Link
+                                  to="/agent"
+                                  className="font-semibold text-mineral hover:underline truncate"
+                                >
+                                  {row.displayName}
+                                </Link>
+                              ) : (
+                                <Link
+                                  to={`/profile/${encodeURIComponent(row.id)}`}
+                                  className="font-medium text-ink hover:text-mineral hover:underline truncate"
+                                >
+                                  {row.displayName}
+                                </Link>
+                              )}
+                              {row.isMe && (
+                                <span className="rounded bg-gain/15 px-1.5 py-0.25 text-[10px] font-semibold text-gain">
+                                  Bạn
+                                </span>
+                              )}
+                              {row.planCode && row.planCode !== "FREE" && (
+                                <PlanIdentityBadge planCode={row.planCode} size="xs" />
+                              )}
+                            </div>
+                            <div className="text-[10.5px] font-mono text-muted tnum">
+                              {row.totalTrades} lệnh{row.winRate != null ? ` · Win ${row.winRate}%` : ""}
+                            </div>
                           </div>
                         </div>
-                      </div>
-                    </td>
+                      </td>
 
-                    <td className="py-3 px-3 text-right font-mono font-semibold tnum text-ink">
-                      {fmtVnd(row.navVnd)}
-                    </td>
+                      <td className="py-3 px-3 text-right font-mono font-semibold tnum text-ink whitespace-nowrap">
+                        {fmtVnd(row.navVnd)}
+                      </td>
 
-                    <td
-                      className={`py-3 px-3 text-right font-mono font-semibold tnum ${
-                        row.returnPct > 0
-                          ? "text-gain"
-                          : row.returnPct < 0
-                            ? "text-loss"
-                            : "text-secondary"
-                      }`}
-                    >
-                      {signedPctVi(row.returnPct, 2)}
-                    </td>
-
-                    <td
-                      className={`py-3 px-3 text-right font-mono font-medium tnum hidden sm:table-cell ${
-                        row.isAiFund
-                          ? "text-muted"
-                          : row.alphaVsAiPct >= 0
+                      <td
+                        title={
+                          period !== "all"
+                            ? `Toàn kỳ từ 1 tỷ: ${signedPctVi(row.allTimeReturnPct, 2)}`
+                            : undefined
+                        }
+                        className={`py-3 px-3 text-right font-mono font-semibold tnum whitespace-nowrap ${
+                          row.returnPct > 0
                             ? "text-gain"
-                            : "text-loss"
-                      }`}
-                    >
-                      {row.isAiFund ? "Mốc chuẩn" : signedPctVi(row.alphaVsAiPct, 2)}
-                    </td>
-
-                    <td className="py-3 px-3 text-right font-mono tnum text-secondary hidden md:table-cell">
-                      {row.totalTrades}
-                    </td>
-
-                    <td className="py-3 px-3 hidden lg:table-cell">
-                      {row.topSymbols.length > 0 ? (
-                        <div className="flex items-center gap-1 flex-wrap">
-                          {row.topSymbols.map((sym) => (
-                            <Link
-                              key={sym}
-                              to={`/trade?symbol=${encodeURIComponent(sym)}`}
-                              className="rounded border border-line bg-paper px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-ink-2 hover:border-mineral hover:text-mineral transition-colors"
-                            >
-                              {sym}
-                            </Link>
-                          ))}
-                        </div>
-                      ) : (
-                        <span className="text-[11.5px] text-muted">100% tiền mặt</span>
-                      )}
-                    </td>
-
-                    <td className="py-3 pr-5 pl-3 text-right">
-                      <span
-                        className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-medium whitespace-nowrap ${
-                          row.isAiFund
-                            ? "border-mineral/35 bg-mineral/12 text-mineral"
-                            : row.beatsAi && row.qualified
-                              ? "border-gain/35 bg-gain/12 text-gain"
-                              : row.qualified
-                                ? "border-line-strong bg-soft text-ink-2"
-                                : "border-line bg-paper text-muted"
+                            : row.returnPct < 0
+                              ? "text-loss"
+                              : "text-secondary"
                         }`}
                       >
-                        {row.tierBadge}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
+                        {signedPctVi(row.returnPct, 2)}
+                      </td>
+
+                      <td className="py-3 px-3 text-right font-mono tnum text-loss whitespace-nowrap hidden md:table-cell">
+                        {signedPctVi(row.maxDrawdownPct, 2)}
+                      </td>
+
+                      <td className="py-3 px-3 text-right font-mono font-medium tnum text-ink-2 whitespace-nowrap hidden xl:table-cell">
+                        {fmtRiskScore(row.riskScore)}
+                      </td>
+
+                      <td
+                        className={`py-3 px-3 text-right font-mono font-medium tnum whitespace-nowrap hidden sm:table-cell ${
+                          row.isAiFund
+                            ? "text-muted"
+                            : row.alphaVsAiPct >= 0
+                              ? "text-gain"
+                              : "text-loss"
+                        }`}
+                      >
+                        {row.isAiFund ? "Mốc chuẩn" : signedPctVi(row.alphaVsAiPct, 2)}
+                      </td>
+
+                      <td className="py-3 px-3 hidden lg:table-cell whitespace-nowrap">
+                        {row.topSymbols.length > 0 ? (
+                          <div className="flex items-center gap-1 flex-wrap">
+                            {row.topSymbols.map((sym) => (
+                              <Link
+                                key={sym}
+                                to={`/trade?symbol=${encodeURIComponent(sym)}`}
+                                className="rounded border border-line bg-paper px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-ink-2 hover:border-mineral hover:text-mineral transition-colors"
+                              >
+                                {sym}
+                              </Link>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="text-[11.5px] text-muted">100% tiền mặt</span>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-3 text-right hidden sm:table-cell whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-medium whitespace-nowrap ${
+                            row.isAiFund
+                              ? "border-mineral/35 bg-mineral/12 text-mineral"
+                              : row.beatsAi && row.qualified
+                                ? "border-gain/35 bg-gain/12 text-gain"
+                                : row.qualified
+                                  ? "border-line-strong bg-soft text-ink-2"
+                                  : "border-line bg-paper text-muted"
+                          }`}
+                        >
+                          {row.tierBadge}
+                        </span>
+                      </td>
+
+                      <td className="py-3 pr-5 pl-2 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center justify-end gap-1 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => setInspectTargetId(row.id)}
+                            title={`Soi danh mục & lịch sử lệnh của ${row.displayName}`}
+                            className="inline-flex h-7 items-center gap-1 rounded-[6px] border border-line bg-surface px-2 text-[11px] font-medium text-ink-2 whitespace-nowrap hover:border-ink hover:text-ink transition-colors"
+                          >
+                            <Eye className="h-3 w-3 shrink-0" aria-hidden="true" />
+                            <span>Soi</span>
+                          </button>
+                          {!row.isMe && user && (
+                            <button
+                              type="button"
+                              onClick={() => handleSelectDuel(row.id)}
+                              title={`So kè đường cong NAV 1–1 với ${row.displayName}`}
+                              className={`inline-flex h-7 items-center gap-1 rounded-[6px] border px-2 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                                isActiveDuelTarget
+                                  ? "border-mineral bg-mineral/14 text-mineral font-semibold"
+                                  : "border-line bg-surface text-ink-2 hover:border-mineral hover:text-mineral"
+                              }`}
+                            >
+                              <Swords className="h-3 w-3 shrink-0" aria-hidden="true" />
+                              <span className="hidden md:inline">
+                                {isActiveDuelTarget ? "Đang so kè" : "So kè"}
+                              </span>
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           )}
         </div>
       </section>
+
+      {rulesOpen && <ArenaRulesModal isOpen={rulesOpen} onClose={() => setRulesOpen(false)} />}
+
+      {inspectTargetId && (
+        <RivalInsightModal
+          targetId={inspectTargetId}
+          period={period}
+          isSelf={Boolean(user && inspectTargetId === user.id)}
+          onClose={() => setInspectTargetId(null)}
+          onSelectDuel={handleSelectDuel}
+        />
+      )}
     </div>
   )
 }
