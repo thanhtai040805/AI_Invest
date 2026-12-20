@@ -33,6 +33,7 @@ import { useRealtimeMarket } from "../lib/use-realtime"
 import { trackUserActivity } from "../lib/analytics-beacon"
 import { acquireBodyScrollLock } from "../lib/scroll-lock"
 import { BrandTile, BrandWordmark } from "./BrandMark"
+import { NotificationBell } from "./NotificationBell"
 import { SkyThemeToggle } from "./SkyThemeToggle"
 import { PercentChange } from "./ui"
 import {
@@ -478,22 +479,23 @@ function TopBar({ onSearch }: { onSearch: () => void }) {
       </div>
 
       {/* Unified Right Action Cluster */}
-      <div className="ml-auto flex items-center gap-2.5 shrink-0">
+      <div className="ml-auto flex items-center gap-1.5 sm:gap-2.5 shrink-0">
         <button
           type="button"
           onClick={onSearch}
           aria-label="Tìm mã cổ phiếu hoặc điều hướng nhanh"
-          className="flex items-center gap-2 h-8 px-2.5 rounded-[7px] border border-line bg-paper/80 text-secondary hover:border-line-strong hover:text-ink transition-[background-color,border-color,color,transform] duration-[120ms] active:scale-[0.99] text-[12.5px] md:w-56 lg:w-60"
+          className="flex items-center justify-center sm:justify-start gap-2 h-8 w-8 sm:w-auto sm:px-2.5 rounded-[7px] border border-line bg-paper/80 text-secondary hover:border-line-strong hover:text-ink transition-[background-color,border-color,color,transform] duration-[120ms] active:scale-[0.99] text-[12.5px] md:w-56 lg:w-60"
         >
           <Search className="h-3.5 w-3.5 shrink-0 text-muted" strokeWidth={1.85} aria-hidden="true" />
-          <span className="md:hidden">Tìm mã</span>
+          <span className="hidden sm:inline md:hidden">Tìm mã</span>
           <span className="hidden md:inline truncate">Tìm mã CP, điều hướng…</span>
           <kbd className="ml-auto hidden md:inline text-[10px] font-mono bg-surface border border-line rounded px-1.5 py-0.5 text-secondary shrink-0">
             {isApple ? "⌘K" : "Ctrl K"}
           </kbd>
         </button>
         <SkyThemeToggle />
-        <div className="h-4 w-px bg-line shrink-0" aria-hidden="true" />
+        <NotificationBell />
+        <div className="hidden sm:block h-4 w-px bg-line shrink-0" aria-hidden="true" />
         <UserMenu />
       </div>
     </header>

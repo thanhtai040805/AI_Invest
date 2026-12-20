@@ -46,6 +46,7 @@ model User {
   billingOrders           BillingOrder[]
   couponRedemptions       BillingCouponRedemption[]
   billingFunnelEvents     BillingFunnelEvent[]
+  notifications           Notification[]
 
   @@index([role, status], map: "idx_users_role_status")
   @@index([createdAt(sort: Desc), id(sort: Desc)], map: "idx_users_created_keyset")
@@ -1638,4 +1639,25 @@ model UserActivityEvent {
   @@index([userId, createdAt(sort: Desc)], map: "idx_user_activity_user_created")
   @@index([createdAt], map: "idx_user_activity_created_ttl")
   @@map("user_activity_events")
+}
+
+model Notification {
+  id        String    @id @default(uuid())
+  userId    String    @map("user_id")
+  category  String    @db.VarChar(24)
+  type      String    @db.VarChar(48)
+  title     String    @db.VarChar(180)
+  body      String    @db.VarChar(500)
+  link      String?   @db.VarChar(240)
+  symbol    String?   @db.VarChar(16)
+  dedupeKey String?   @map("dedupe_key") @db.VarChar(128)
+  metadata  Json?     @db.JsonB
+  readAt    DateTime? @map("read_at") @db.Timestamptz(6)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, dedupeKey], map: "uq_notifications_user_dedupe")
+  @@index([userId, createdAt(sort: Desc)], map: "idx_notifications_user_created")
+  @@index([userId, readAt, createdAt(sort: Desc)], map: "idx_notifications_user_unread")
+  @@map("notifications")
 }

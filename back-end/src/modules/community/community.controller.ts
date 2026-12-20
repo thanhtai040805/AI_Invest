@@ -4,6 +4,7 @@ import { config } from '../../config';
 import { AuthRequest } from '../../middleware/auth';
 import { xkiroCommunityLlmService } from '../../services/xkiroCommunityLlm.service';
 import { z } from 'zod';
+import { notificationsService } from '../notifications/notifications.service';
 import {
   analyzeNewsDocument,
   CommunityError,
@@ -771,23 +772,25 @@ export const communityController = {
 
       const post = await prisma.post.findUnique({
         where: { id: postId },
-        select: { id: true, status: true },
+        select: { id: true, status: true, authorId: true, taggedSymbols: true },
       });
       if (!post || (post.status && post.status !== 'PUBLISHED')) {
         return res.status(404).json({ error: 'Post not found' });
       }
 
       let resolvedParentId: string | null = null;
+      let parentAuthorId: string | null = null;
       if (data.parentCommentId) {
         const parent = await prisma.comment.findUnique({
           where: { id: data.parentCommentId },
-          select: { id: true, postId: true, parentCommentId: true },
+          select: { id: true, postId: true, parentCommentId: true, authorId: true },
         });
         if (!parent || parent.postId !== postId) {
           return res.status(404).json({ error: 'Parent comment not found' });
         }
         // Keep clean IG/FB 2-level nesting: replying to a reply attaches under its root comment
         resolvedParentId = parent.parentCommentId ?? parent.id;
+        parentAuthorId = parent.authorId ?? null;
       }
 
       const comment = await prisma.$transaction(async (tx: any) => {
@@ -819,6 +822,34 @@ export const communityController = {
               })
               .catch(() => null)
           : null;
+
+      const actorName = comment.author?.displayName?.trim() || 'Thành viên cộng đồng';
+      const commentSnippet = data.content.trim().slice(0, 140);
+      const primarySym = Array.isArray(post.taggedSymbols) && post.taggedSymbols[0] ? post.taggedSymbols[0] : null;
+      if (post.authorId && post.authorId !== userId) {
+        notificationsService.notifyAsync({
+          userId: post.authorId,
+          category: 'COMMUNITY',
+          type: 'POST_COMMENT',
+          title: `${actorName} đã bình luận bài viết của bạn`,
+          body: commentSnippet,
+          link: `/community?post=${encodeURIComponent(postId)}`,
+          symbol: primarySym,
+          dedupeKey: `post_comment:${comment.id}`,
+        });
+      }
+      if (parentAuthorId && parentAuthorId !== userId && parentAuthorId !== post.authorId) {
+        notificationsService.notifyAsync({
+          userId: parentAuthorId,
+          category: 'COMMUNITY',
+          type: 'COMMENT_REPLY',
+          title: `${actorName} đã trả lời bình luận của bạn`,
+          body: commentSnippet,
+          link: `/community?post=${encodeURIComponent(postId)}`,
+          symbol: primarySym,
+          dedupeKey: `comment_reply:${comment.id}`,
+        });
+      }
 
       res.status(201).json({
         ...comment,

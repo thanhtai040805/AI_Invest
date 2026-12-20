@@ -28,6 +28,7 @@ import {
 } from './memberModeration';
 import { isValidCommunityMediaKey } from './communityMedia.service';
 import { hasAdminPermission, isAdminRole } from '../admin/admin.types';
+import { notificationsService } from '../notifications/notifications.service';
 
 export type StreamTabType = 'hot' | 'new' | 'following' | 'needs_view' | 'saved';
 export type WireFilterType = 'material' | 'all';
@@ -1203,7 +1204,7 @@ export async function togglePostReaction(params: {
 }) {
   const post = await prisma.post.findUnique({
     where: { id: params.postId },
-    select: { id: true, status: true },
+    select: { id: true, status: true, authorId: true, taggedSymbols: true, content: true },
   });
   if (!post || (post.status && post.status !== 'PUBLISHED')) {
     throw new CommunityError(404, 'POST_NOT_FOUND', 'Không tìm thấy bài viết.');
@@ -1259,6 +1260,26 @@ export async function togglePostReaction(params: {
     where: { postId: params.postId },
     select: { type: true },
   });
+
+  if (action === 'added' && post.authorId && post.authorId !== params.userId) {
+    const actor = await prisma.user
+      .findUnique({ where: { id: params.userId }, select: { displayName: true } })
+      .catch(() => null);
+    const actorName = actor?.displayName?.trim() || 'Thành viên cộng đồng';
+    const preview = String(post.content || '').trim().slice(0, 90);
+    notificationsService.notifyAsync({
+      userId: post.authorId,
+      category: 'COMMUNITY',
+      type: 'POST_REACTION',
+      title: `${actorName} đã bày tỏ cảm xúc bài viết của bạn`,
+      body: preview
+        ? `"${preview}${preview.length >= 90 ? '…' : ''}"`
+        : 'Bài viết luận điểm của bạn vừa nhận được tương tác mới.',
+      link: `/community?post=${encodeURIComponent(params.postId)}`,
+      symbol: Array.isArray(post.taggedSymbols) && post.taggedSymbols[0] ? post.taggedSymbols[0] : null,
+      dedupeKey: `post_react:${params.postId}:${params.userId}`,
+    });
+  }
 
   return {
     success: true,

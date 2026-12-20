@@ -3,6 +3,7 @@ import prisma from '../../config/database';
 import { config } from '../../config';
 import { redisService } from '../../services/redis.service';
 import { socketService } from '../../services/socket.service';
+import { notificationsService } from '../notifications/notifications.service';
 import { estimateAiCostUsd } from '../admin/adminFinops.service';
 import { maskEmail } from '../admin/admin.crypto';
 import {
@@ -608,8 +609,26 @@ export class BillingService implements ResearchChatBillingLifecycle {
 
     if (freshMeter.usedPct >= 100) {
       void this.recordFunnelEvent(params.userId, 'METER_100', freshMeter.planCode).catch(() => {});
+      notificationsService.notifyAsync({
+        userId: params.userId,
+        category: 'BILLING',
+        type: 'QUOTA_WARNING',
+        title: `Đã dùng hết 100% hạn mức AI tuần (${freshMeter.planCode})`,
+        body: 'Hạn mức token sẽ tự động làm mới vào đầu tuần tới hoặc bạn có thể nâng cấp gói ngay.',
+        link: '/billing',
+        dedupeKey: `quota_100:${weekKeyIct}:${freshMeter.planCode}`,
+      });
     } else if (freshMeter.usedPct >= 80) {
       void this.recordFunnelEvent(params.userId, 'METER_80', freshMeter.planCode).catch(() => {});
+      notificationsService.notifyAsync({
+        userId: params.userId,
+        category: 'BILLING',
+        type: 'QUOTA_WARNING',
+        title: `Đã dùng ${Math.round(freshMeter.usedPct)}% hạn mức AI tuần`,
+        body: `Bạn đã dùng phần lớn hạn mức gói ${freshMeter.planCode} tuần này. Theo dõi chi tiết tại Gói & Hạn mức.`,
+        link: '/billing',
+        dedupeKey: `quota_80:${weekKeyIct}:${freshMeter.planCode}`,
+      });
     }
 
     return freshMeter;
@@ -1602,6 +1621,15 @@ export class BillingService implements ResearchChatBillingLifecycle {
               tokenMeter: freshMeter,
             },
           );
+          notificationsService.notifyAsync({
+            userId: outcome.userIdToNotify,
+            category: 'BILLING',
+            type: 'BILLING_ACTIVATED',
+            title: `Kích hoạt gói ${outcome.updatedOrder.planCode} thành công`,
+            body: `Đơn ${outcome.updatedOrder.orderCode} (${outcome.updatedOrder.cycleMonths} tháng) đã thanh toán và mở toàn bộ hạn mức tuần mới.`,
+            link: '/billing',
+            dedupeKey: `billing_activated:${outcome.updatedOrder.orderCode}`,
+          });
         } else {
           this.emitEvent(
             outcome.userIdToNotify,

@@ -23,6 +23,7 @@ import {
 } from './ai/factsPacket';
 import { communityClaimExtractPromptV1 } from './ai/prompts/claimExtract.v1';
 import { communityReplyPromptV1 } from './ai/prompts/reply.v1';
+import { notificationsService } from '../notifications/notifications.service';
 import { communityTokenBudget, getIctDayKey, type CommunityTokenBudget } from './ai/tokenBudget';
 import { stripFactTagsForDisplay, verifyAiText } from './ai/verifier';
 import { getIctClock } from './cadence';
@@ -559,6 +560,19 @@ export async function runMemberDataCheckReply(
   }
 
   console.log(`[CommunityDesk] ai_reply posted postId=${post.id} commentId=${created.id} tokens=${gen.tokensUsed}`);
+
+  if (post.authorId) {
+    notificationsService.notifyAsync({
+      userId: post.authorId,
+      category: 'COMMUNITY',
+      type: 'AI_REPLY',
+      title: 'AIInvest Research đã phản hồi luận điểm của bạn',
+      body: (gen.displayContent || '').trim().slice(0, 160),
+      link: `/community?post=${encodeURIComponent(post.id)}`,
+      symbol: validSymbols[0] ?? null,
+      dedupeKey: `ai_reply:${created.id}`,
+    });
+  }
 
   return {
     ok: true,

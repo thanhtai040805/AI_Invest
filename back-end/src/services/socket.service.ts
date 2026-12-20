@@ -291,6 +291,17 @@ class SocketService {
         }
       });
 
+      socket.on('subscribe:notifications', (rawToken?: string) => {
+        const token = typeof rawToken === 'string' && rawToken ? rawToken : handshakeToken;
+        if (!token) return;
+        try {
+          const decoded = jwt.verify(token, config.jwt.accessSecret) as { userId?: string };
+          if (decoded?.userId) socket.join(`user:${decoded.userId}`);
+        } catch {
+          // Ignore expired token
+        }
+      });
+
       socket.on('billing:watch_order', (payload?: { orderCode?: string; token?: string }) => {
         const token =
           typeof payload?.token === 'string' && payload.token ? payload.token : handshakeToken;
@@ -554,6 +565,11 @@ class SocketService {
   emitOrderUpdated(userId: string, data: unknown): void {
     if (!this.io || !userId) return;
     this.io.to(`user:${userId}`).emit('portfolio:order_updated', data);
+  }
+
+  emitNotification(userId: string, data: unknown): void {
+    if (!this.io || !userId) return;
+    this.io.to(`user:${userId}`).emit('notification:new', data);
   }
 
   emitOrderBook(symbol: string, data: unknown): void {
