@@ -997,6 +997,20 @@ AIInvest is an autonomous quantitative investment and stock-research organizatio
   - Isolated `<FOLLOW_UPS>...</FOLLOW_UPS>` extraction into `metadata.follow_up_suggestions` before Stage 7 (persisted verbatim in existing PostgreSQL JSONB with 0 Prisma migrations) and rendered as clickable next-step buttons.
   - Replaced cramped 2-column raw `fact_sheet` tiles in the `420px` Evidence Inspector drawer with a sticky-header/sticky-column scrollable Vietnamese financial matrix (`Chỉ tiêu × Kỳ`, scaled to `tỷ đồng`) and clean single-column formatted `CALC-#` / Macro cards.
 
+## 2026-12-20 — Virtual Arena Suite (0-LLM-Cost Paper Trading, Notifications Center, 1B Arena & Market Replay Studio)
+
+- **Prisma Schema & Migrations (`20261220100000_user_notifications_center`, `20261220110000_virtual_arena_practice_and_replay`)**:
+  - Added `notifications` (`uq_notifications_user_dedupe`), `portfolio_reset_archives`, `portfolio_dividend_payouts`, `market_replay_runs`, plus `users.personal_charter` and `users.arena_public` (zero changes to `SAG/` or `ai-engine/`, preserving Rule 06 separation).
+- **Phase 1 — In-App Notifications Center (`back-end/src/modules/notifications/*`, `socket.service.ts`, `NotificationBell.tsx`, `Shell.tsx`)**:
+  - Real-time notification inbox (`/api/v1/notifications`) with Socket.IO `subscribe:notifications` / `notification:new` push, deduplicated event hooks across order fills/cancellations, community replies/reactions/AI mentions, billing activation/quota thresholds, and throttled derived sync (T+2.5 settlement unlock, subscription expiring ≤3d, latest AI War Room brief).
+- **Phase 2 — Virtual Account & Trade Standardization (`portfolioPractice.service.ts`, `workspace.routes.ts`, `TradingViewChart.tsx`, `WatchlistPanel.tsx`, `VirtualAccountModal.tsx`)**:
+  - Wired `WatchlistPanel` into `/trade` and `/discovery`, synced TradingView chart drawings to PostgreSQL `chart_drawings` (`/api/v1/workspace/chart-drawings/:symbol`), migrated `PersonalCharter` to DB (`/api/v1/portfolio/charter`), and added atomic 1B VND Account Reset with Season Archives (`/api/v1/portfolio/reset`, `/archives`) plus automatic HOSE cash/stock dividend payouts from `corporate_actions` (`/api/v1/portfolio/dividends/sync`).
+- **Phase 3 — 1B Arena & Server-Verified Community Position Proof (`back-end/src/modules/arena/*`, `community.controller.ts`, `communityStream.service.ts`, `/arena`, `/portfolio`, `/profile/[id]`, `SocialPostCard.tsx`, `CreatePostModal.tsx`)**:
+  - Built `/api/v1/arena/{leaderboard,head-to-head,privacy,profile/:userId,verified-position/:symbol}` ranking opted-in virtual 1B VND portfolios (excluding internal synthetic replay/bot accounts) against the live 12-Agent AI Fund benchmark (`ArenaHeadToHeadChart`), privacy toggle, profile achievement card, and server-verified `verifiedPosition` holding badges on community posts.
+- **Phase 4 — Market Replay Studio (`back-end/src/modules/replay/*`, `/replay`, `ReplayCandlestickChart.tsx`)**:
+  - Built blind HOSE historical candlestick replay (`/api/v1/replay/{session,complete,history,leaderboard}`) with HMAC-signed `sessionToken` (exact `startTimeIso`/`endTimeIso` bar window), deterministic server-side HOSE T+2.5 settlement lock, 0.15% brokerage fee + 0.10% sell tax, S/A/B/C/D grading vs Buy & Hold Alpha, full-date reveal scorecard, personal history, and leaderboard.
+
+
 
 
 
