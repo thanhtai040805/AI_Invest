@@ -12,10 +12,13 @@ exclude_containers = ["aiinvest-vector", "aiinvest-openobserve", "aiinvest-besze
 type = "remap"
 inputs = ["docker_logs"]
 source = '''
-.service = replace(string!(.container_name), r'^/?aiinvest-([^-]+).*$', "$1")
+.service = replace(string!(.container_name), r'^/?aiinvest-([^-]+).*$', "$$1")
 parsed, err = parse_json(.message)
 if err == null && is_object(parsed) {
-  . = merge(., parsed)
+  merged, merge_err = merge(., parsed)
+  if merge_err == null {
+    . = merged
+  }
 }
 '''
 
