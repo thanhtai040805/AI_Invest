@@ -22,6 +22,20 @@ export function extractStockModalSymbol(to: string): string | null {
   }
 }
 
+function shouldUseStockModalFromPath(currentPath: string | null | undefined): boolean {
+  if (!currentPath) return false
+  if (
+    currentPath === "/" ||
+    currentPath.startsWith("/login") ||
+    currentPath.startsWith("/signup") ||
+    currentPath.startsWith("/stock/") ||
+    currentPath === "/stock"
+  ) {
+    return false
+  }
+  return true
+}
+
 let stockModalPreloaded = false
 
 export function preloadStockModal() {
@@ -54,7 +68,7 @@ export function useRouter() {
     path,
     navigate: (to: string) => {
       const stockSym = extractStockModalSymbol(to)
-      if (stockSym) {
+      if (stockSym && shouldUseStockModalFromPath(path)) {
         openStockModal(stockSym)
         return
       }
@@ -69,16 +83,20 @@ export function Link({
   children,
   onClick,
   title,
+  direct = false,
 }: {
   to: string
   className?: string
   children: ReactNode
   onClick?: () => void
   title?: string
+  /** Force full page navigation instead of StockDetailModal interception. */
+  direct?: boolean
 }) {
+  const currentPath = usePathname()
   const stockSym = extractStockModalSymbol(to)
-  if (stockSym) {
-    const fallbackHref = `?stock=${encodeURIComponent(stockSym)}`
+  if (stockSym && !direct && shouldUseStockModalFromPath(currentPath)) {
+    const canonicalHref = `/stock/${encodeURIComponent(stockSym)}`
     const resolvedTitle = title ?? `Mở biểu đồ & chi tiết cổ phiếu ${stockSym}`
     const handleStockClick = (e: MouseEvent<HTMLAnchorElement>) => {
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
@@ -92,7 +110,7 @@ export function Link({
     }
     return (
       <a
-        href={fallbackHref}
+        href={canonicalHref}
         className={className}
         title={resolvedTitle}
         onMouseEnter={preloadStockModal}

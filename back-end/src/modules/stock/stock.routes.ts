@@ -9,6 +9,11 @@ import { liveOrderGateway, ExternalOrderBookSnapshot } from '../../services/matc
 
 const router = Router();
 
+router.use((_req, res, next) => {
+  res.setHeader('Content-Signal', 'search=yes, ai-input=yes, ai-train=no');
+  next();
+});
+
 function symbolParam(req: Request): string {
   return (req.params.symbol ?? '').toUpperCase();
 }

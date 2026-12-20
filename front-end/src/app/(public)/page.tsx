@@ -1,29 +1,25 @@
-"use client"
+import type { Metadata } from "next"
+import { buildRootEntityJsonLd, serializeJsonLd, SITE_BRAND_VI, SITE_URL } from "@/lib/seo/site"
+import { LandingClient } from "./_components/landing/LandingClient"
 
-import { useRouter } from "@/lib/router"
-import "./_components/landing/landing.css"
-import { LandingHeader } from "./_components/landing/LandingHeader"
-import { HeroKineticStage } from "./_components/landing/HeroKineticStage"
-import { LiquidShowcaseStage } from "./_components/landing/LiquidShowcaseStage"
-import { EvidenceScannerBelt } from "./_components/landing/EvidenceScannerBelt"
-import { AgentStack3D } from "./_components/landing/AgentStack3D"
-import { LandingFooter } from "./_components/landing/LandingFooter"
-import { LandingQuestions } from "./_components/landing/LandingQuestions"
+export const metadata: Metadata = {
+  title: SITE_BRAND_VI,
+  description:
+    "Hiểu doanh nghiệp niêm yết Việt Nam (HOSE) bằng dữ liệu báo cáo tài chính công bố, mô hình định lượng 7-Factor, AI Research trích dẫn nguồn và Quỹ mẫu 12 AI Agents công khai.",
+  alternates: {
+    canonical: SITE_URL,
+  },
+}
 
-export default function Landing() {
-  const { navigate } = useRouter()
-
+export default function LandingPage() {
+  const entityJsonLd = buildRootEntityJsonLd()
   return (
-    <div className="ai-landing">
-      <LandingHeader onNavigate={navigate} />
-      <main id="landing-main" tabIndex={-1}>
-        <HeroKineticStage onNavigate={navigate} />
-        <LiquidShowcaseStage onNavigate={navigate} />
-        <EvidenceScannerBelt />
-        <AgentStack3D />
-        <LandingQuestions />
-      </main>
-      <LandingFooter onNavigate={navigate} />
-    </div>
+    <>
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: serializeJsonLd(entityJsonLd) }}
+      />
+      <LandingClient />
+    </>
   )
 }

@@ -12,8 +12,8 @@ interface LandingHeaderProps {
 
 const NAV_ITEMS = [
   { label: "Phân tích mẫu", href: "#ai-showcase" },
-  { label: "Bằng chứng", href: "#scanner" },
-  { label: "Cách hoạt động", href: "#agents" },
+  { label: "Bộ lọc HOSE", href: "/discovery" },
+  { label: "Đấu trường 12 AI", href: "/arena" },
   { label: "Giải đáp", href: "#faq" },
 ] as const
 

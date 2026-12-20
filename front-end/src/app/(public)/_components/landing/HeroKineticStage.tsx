@@ -696,12 +696,10 @@ export function HeroKineticStage({ onNavigate }: HeroKineticStageProps) {
           <div className="hero-marquee-track hero-market-ticker gap-6">
             {[...MARQUEE_TICKERS, ...MARQUEE_TICKERS].map((item, idx) => {
               const q = livePrices[item.symbol]
-              return (
-                <div
-                  key={`${item.symbol}-${idx}`}
-                  aria-hidden={idx >= MARQUEE_TICKERS.length ? true : undefined}
-                  className={`inline-flex items-center gap-2.5 whitespace-nowrap rounded-full border border-white/[0.08] bg-white/[0.025] px-3.5 py-1.5 font-mono text-[12px] ${idx >= MARQUEE_TICKERS.length ? "hero-market-ticker-duplicate" : ""}`}
-                >
+              const isDuplicate = idx >= MARQUEE_TICKERS.length
+              const pillClass = `inline-flex items-center gap-2.5 whitespace-nowrap rounded-full border border-white/[0.08] bg-white/[0.025] px-3.5 py-1.5 font-mono text-[12px] transition-colors hover:border-white/25 hover:bg-white/[0.06] ${isDuplicate ? "hero-market-ticker-duplicate" : ""}`
+              const content = (
+                <>
                   <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: item.accent }} />
                   <span className="font-semibold text-white">{item.symbol}</span>
                   {q ? (
@@ -727,7 +725,24 @@ export function HeroKineticStage({ onNavigate }: HeroKineticStageProps) {
                   ) : (
                     <span className="text-[#94a3b8]">{item.tag}</span>
                   )}
-                </div>
+                </>
+              )
+              if (isDuplicate) {
+                return (
+                  <div key={`${item.symbol}-${idx}`} aria-hidden="true" className={pillClass}>
+                    {content}
+                  </div>
+                )
+              }
+              return (
+                <a
+                  key={`${item.symbol}-${idx}`}
+                  href={`/stock/${item.symbol}`}
+                  title={`Xem hồ sơ cổ phiếu ${item.symbol} — BCTC, P/E, ROE & điểm 7-Factor`}
+                  className={pillClass}
+                >
+                  {content}
+                </a>
               )
             })}
           </div>

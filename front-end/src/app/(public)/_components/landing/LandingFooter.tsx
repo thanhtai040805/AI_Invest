@@ -8,11 +8,22 @@ interface LandingFooterProps {
 }
 
 const EXPLORE_LINKS = [
-  { label: "Phân tích mẫu", href: "#ai-showcase" },
-  { label: "Bằng chứng từ báo cáo", href: "#scanner" },
-  { label: "Cách AIInvest hoạt động", href: "#agents" },
-  { label: "Câu hỏi thường gặp", href: "#faq" },
+  { label: "Bộ lọc cổ phiếu HOSE", href: "/discovery" },
+  { label: "Công cụ Định giá & Backtest", href: "/tools" },
+  { label: "Đấu trường 12 AI Agents", href: "/arena" },
+  { label: "AI War Room (Quỹ mẫu)", href: "/agent" },
+  { label: "Dòng tiền nhóm ngành", href: "/sectors" },
+  { label: "Cộng đồng đầu tư", href: "/community" },
 ]
+
+const FEATURED_HOSE_TICKERS = [
+  { symbol: "FPT", label: "Cổ phiếu FPT" },
+  { symbol: "HPG", label: "Cổ phiếu HPG" },
+  { symbol: "VCB", label: "Cổ phiếu VCB" },
+  { symbol: "MBB", label: "Cổ phiếu MBB" },
+  { symbol: "SSI", label: "Cổ phiếu SSI" },
+  { symbol: "MWG", label: "Cổ phiếu MWG" },
+] as const
 
 export function LandingFooter({ onNavigate }: LandingFooterProps) {
   return (
@@ -50,7 +61,7 @@ export function LandingFooter({ onNavigate }: LandingFooterProps) {
         </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-x-6 gap-y-10 border-t border-white/10 pt-10 lg:grid-cols-[2fr_1fr_1fr] lg:gap-16">
+        <div className="grid grid-cols-2 gap-x-6 gap-y-10 border-t border-white/10 pt-10 lg:grid-cols-[2fr_1fr_1fr_1fr] lg:gap-12">
           <div className="col-span-2 lg:col-span-1">
             <BrandMark onClick={() => onNavigate("/")} />
             <p className="mt-4 max-w-[35ch] text-[14px] leading-[1.75] text-[#99aabc]">
@@ -66,7 +77,22 @@ export function LandingFooter({ onNavigate }: LandingFooterProps) {
             <ul className="mt-3 space-y-1 text-[13px] text-[#a9b9c9] sm:text-[14px]">
               {EXPLORE_LINKS.map((item) => (
                 <li key={item.href}>
-                  <a href={item.href} className="inline-flex min-h-10 items-center py-1 transition-colors hover:text-white">
+                  <a href={item.href} className="inline-flex min-h-9 items-center py-1 transition-colors hover:text-white">
+                    {item.label}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </nav>
+          <nav aria-label="Hồ sơ cổ phiếu tiêu biểu HOSE">
+            <h3 className="text-[14px] font-semibold text-[#e4edf6]">Hồ sơ HOSE</h3>
+            <ul className="mt-3 space-y-1 text-[13px] text-[#a9b9c9] sm:text-[14px]">
+              {FEATURED_HOSE_TICKERS.map((item) => (
+                <li key={item.symbol}>
+                  <a
+                    href={`/stock/${item.symbol}`}
+                    className="inline-flex min-h-9 items-center py-1 transition-colors hover:text-white"
+                  >
                     {item.label}
                   </a>
                 </li>
@@ -77,12 +103,12 @@ export function LandingFooter({ onNavigate }: LandingFooterProps) {
             <h3 className="text-[14px] font-semibold text-[#e4edf6]">Tài khoản</h3>
             <ul className="mt-3 space-y-1 text-[13px] text-[#a9b9c9] sm:text-[14px]">
               <li>
-                <button type="button" onClick={() => onNavigate("/signup")} className="inline-flex min-h-10 items-center py-1 transition-colors hover:text-white">
+                <button type="button" onClick={() => onNavigate("/signup")} className="inline-flex min-h-9 items-center py-1 transition-colors hover:text-white">
                   Tạo tài khoản
                 </button>
               </li>
               <li>
-                <button type="button" onClick={() => onNavigate("/login")} className="inline-flex min-h-10 items-center py-1 transition-colors hover:text-white">
+                <button type="button" onClick={() => onNavigate("/login")} className="inline-flex min-h-9 items-center py-1 transition-colors hover:text-white">
                   Đăng nhập
                 </button>
               </li>

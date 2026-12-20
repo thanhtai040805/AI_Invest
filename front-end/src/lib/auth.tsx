@@ -9,6 +9,7 @@ import {
 } from "react"
 import { authApi, clearAllClientCache } from "./api"
 import { tokenStore } from "./api/client"
+import { trackUserActivity } from "./analytics-beacon"
 
 type User = { id: string; email: string; displayName?: string | null; role?: string }
 
@@ -154,6 +155,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const cleanEmail = email.trim().toLowerCase()
     const result = await authApi.login(cleanEmail, password)
     applyAuthenticatedUser(result.accessToken, result.user)
+    trackUserActivity({ eventType: "LOGIN", route: "/login", label: "Đăng nhập tài khoản" })
   }
 
   const sendRegisterCode = async (name: string, email: string) => {
@@ -179,6 +181,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       verificationToken
     )
     applyAuthenticatedUser(result.accessToken, result.user)
+    trackUserActivity({ eventType: "SIGNUP", route: "/signup", label: "Đăng ký tài khoản mới" })
   }
 
   const forgotPassword = async (email: string) => {
@@ -215,6 +218,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }) => {
     const result = await authApi.googleLogin(payload)
     applyAuthenticatedUser(result.accessToken, result.user)
+    trackUserActivity({ eventType: "LOGIN", route: "/login", label: "Đăng nhập Google" })
   }
 
   const logout = async () => {

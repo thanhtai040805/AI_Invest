@@ -13,11 +13,106 @@ type = "remap"
 inputs = ["docker_logs"]
 source = '''
 .service = replace(string!(.container_name), r'^/?aiinvest-([^-]+).*$', "$$1")
+
+# 1. Promote structured JSON logs (including backend `ai_attribution` events)
 parsed, err = parse_json(.message)
 if err == null && is_object(parsed) {
   merged, merge_err = merge(., parsed)
   if merge_err == null {
     . = merged
+  }
+}
+
+# 2. Parse Nginx access logs for AI Crawler & AI Referral Attribution telemetry
+if .service == "nginx" && is_string(.message) {
+  ngx, ngx_err = parse_regex(.message, r'^(?P<client_ip>\S+) - \S+ \[[^\]]+\] "(?P<http_method>[A-Z]+) (?P<http_target>\S+) HTTP/[^"]+" (?P<http_status>\d{3}) (?P<body_bytes>\d+) "(?P<http_referer>[^"]*)" "(?P<http_user_agent>[^"]*)"')
+  if ngx_err == null {
+    .http_method = ngx.http_method
+    .http_path = split(string!(ngx.http_target), "?")[0]
+    status_int, status_err = to_int(ngx.http_status)
+    if status_err == null { .http_status = status_int }
+    .http_referer = ngx.http_referer
+    .http_user_agent = ngx.http_user_agent
+
+    ua = downcase(string!(ngx.http_user_agent))
+    if contains(ua, "oai-searchbot") {
+      .ai_bot = "OAI-SearchBot"
+      .ai_bot_category = "ai_search"
+    } else if contains(ua, "chatgpt-user") {
+      .ai_bot = "ChatGPT-User"
+      .ai_bot_category = "ai_search"
+    } else if contains(ua, "perplexitybot") {
+      .ai_bot = "PerplexityBot"
+      .ai_bot_category = "ai_search"
+    } else if contains(ua, "perplexity-user") {
+      .ai_bot = "Perplexity-User"
+      .ai_bot_category = "ai_search"
+    } else if contains(ua, "claudebot") {
+      .ai_bot = "ClaudeBot"
+      .ai_bot_category = "ai_search"
+    } else if contains(ua, "claude-user") {
+      .ai_bot = "Claude-User"
+      .ai_bot_category = "ai_search"
+    } else if contains(ua, "google-extended") {
+      .ai_bot = "Google-Extended"
+      .ai_bot_category = "ai_search"
+    } else if contains(ua, "google-agent") {
+      .ai_bot = "Google-Agent"
+      .ai_bot_category = "ai_search"
+    } else if contains(ua, "aiinvest-mcp") {
+      .ai_bot = "AIInvest-MCP"
+      .ai_bot_category = "mcp_agent"
+    } else if contains(ua, "googlebot") {
+      .ai_bot = "Googlebot"
+      .ai_bot_category = "search_engine"
+    } else if contains(ua, "bingbot") {
+      .ai_bot = "Bingbot"
+      .ai_bot_category = "search_engine"
+    } else if contains(ua, "applebot") {
+      .ai_bot = "Applebot"
+      .ai_bot_category = "search_engine"
+    } else {
+      .ai_bot_category = "human"
+    }
+
+    ref = downcase(string!(ngx.http_referer))
+    if ref == "" || ref == "-" || contains(ref, "aiinvest.cloud") {
+      .referral_platform = "direct"
+      .referral_channel = "direct"
+    } else if contains(ref, "chatgpt.com") || contains(ref, "chat.openai.com") {
+      .referral_platform = "chatgpt"
+      .referral_channel = "ai_search"
+    } else if contains(ref, "perplexity.ai") {
+      .referral_platform = "perplexity"
+      .referral_channel = "ai_search"
+    } else if contains(ref, "gemini.google.com") {
+      .referral_platform = "gemini"
+      .referral_channel = "ai_search"
+    } else if contains(ref, "claude.ai") {
+      .referral_platform = "claude"
+      .referral_channel = "ai_search"
+    } else if contains(ref, "google.") {
+      .referral_platform = "google"
+      .referral_channel = "organic_search"
+    } else if contains(ref, "bing.com") {
+      .referral_platform = "bing"
+      .referral_channel = "organic_search"
+    } else if contains(ref, "facebook.com") || contains(ref, "fb.com") || contains(ref, "l.facebook.com") {
+      .referral_platform = "facebook"
+      .referral_channel = "social"
+    } else if contains(ref, "zalo.me") || contains(ref, "chat.zalo.me") {
+      .referral_platform = "zalo"
+      .referral_channel = "social"
+    } else if contains(ref, "youtube.com") || contains(ref, "youtu.be") {
+      .referral_platform = "youtube"
+      .referral_channel = "social"
+    } else if contains(ref, "github.com") {
+      .referral_platform = "github"
+      .referral_channel = "developer"
+    } else {
+      .referral_platform = "other"
+      .referral_channel = "referral"
+    }
   }
 }
 '''

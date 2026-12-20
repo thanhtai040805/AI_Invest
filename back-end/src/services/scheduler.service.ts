@@ -6,6 +6,7 @@ import { socketService } from './socket.service';
 import { subscriptionService } from './subscription.service';
 import { syncStocksFromEngine, backfillOhlcv } from './stockSync.service';
 import { autoBackfillIfNeeded } from './backfill.service';
+import { submitDailyIndexNow } from './indexNow.service';
 import { syncLatestMarketNews } from '../modules/community/newsSync.service';
 import { runNewsTriageBatch } from '../modules/community/newsTriage.service';
 import {
@@ -128,6 +129,12 @@ function startBullWorkers(): void {
           `[Scheduler] Community live news sync: fetched=${summary.fetched} inserted=${summary.inserted} updated=${summary.updated}`,
         );
       }
+      if (type === 'seo-indexnow-eod') {
+        const summary = await submitDailyIndexNow();
+        console.log(
+          `[Scheduler] IndexNow EOD ping: submitted=${summary.submitted} urls=${summary.urlCount}${summary.statusCode ? ` status=${summary.statusCode}` : ''}${summary.reason ? ` reason=${summary.reason}` : ''}`,
+        );
+      }
     },
     { connection: REDIS_CONNECTION, concurrency: 1 },
   );
@@ -212,6 +219,12 @@ async function scheduleRecurringJobs(): Promise<void> {
 
   await stockQueue.add('community-news-sync', { type: 'community-news-sync' }, {
     repeat: { every: 20 * 60 * 1000 },
+    removeOnComplete: 3,
+    removeOnFail: 3,
+  });
+
+  await stockQueue.add('seo-indexnow-eod', { type: 'seo-indexnow-eod' }, {
+    repeat: { pattern: '45 15 * * 1-5', tz: 'Asia/Ho_Chi_Minh' },
     removeOnComplete: 3,
     removeOnFail: 3,
   });

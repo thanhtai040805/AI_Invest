@@ -1,0 +1,30 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-07-09/server.schema.json",
+  "name": "cloud.aiinvest/vn-stock-mcp",
+  "description": "Free read-only MCP server for Vietnam HOSE stock data, financial statements, 7-Factor Quant scores, sector strength, and the transparent 12 AI Agents Model Fund.",
+  "version": "0.1.0",
+  "websiteUrl": "https://aiinvest.cloud",
+  "repository": {
+    "url": "https://github.com/thanhtai040805/AI_Invest",
+    "source": "github",
+    "subfolder": "packages/vn-stock-mcp"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@aiinvest/vn-stock-mcp",
+      "version": "0.1.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "AIINVEST_API_BASE",
+          "description": "Optional override for AIInvest public API base URL (default: https://aiinvest.cloud/api/v1)",
+          "isRequired": false,
+          "isSecret": false
+        }
+      ]
+    }
+  ]
+}
