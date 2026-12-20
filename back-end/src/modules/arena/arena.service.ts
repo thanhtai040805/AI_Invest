@@ -91,7 +91,6 @@ export interface ArenaPublicProfileResponse {
     winRate: number | null;
     qualified: boolean;
     tierBadge: string;
-    archivesCount: number;
     openPositions: Array<{
       symbol: string;
       weightPct: number;
@@ -580,13 +579,12 @@ export async function getArenaProfile(
     return { userId: targetUserId, arenaPublic: false, isOwner, stats: null };
   }
 
-  const [leaderboard, positions, archivesCount] = await Promise.all([
+  const [leaderboard, positions] = await Promise.all([
     getArenaLeaderboard({ period: 'all', limit: 50, viewerUserId: targetUserId }),
     prisma.position.findMany({
       where: { userId: targetUserId, quantity: { gt: 0 } },
       select: { symbol: true, quantity: true, avgPrice: true },
     }),
-    prisma.portfolioResetArchive.count({ where: { userId: targetUserId } }).catch(() => 0),
   ]);
 
   const marks = await fetchLatestMarksForSymbols(positions.map((p) => p.symbol));
@@ -622,7 +620,6 @@ export async function getArenaProfile(
           winRate: me.winRate,
           qualified: me.qualified,
           tierBadge: me.tierBadge,
-          archivesCount,
           openPositions,
         }
       : null,

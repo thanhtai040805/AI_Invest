@@ -85,7 +85,6 @@ export interface ArenaPublicProfileResponse {
     winRate: number | null
     qualified: boolean
     tierBadge: string
-    archivesCount: number
     openPositions: Array<{
       symbol: string
       weightPct: number

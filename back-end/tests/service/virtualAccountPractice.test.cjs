@@ -1,7 +1,7 @@
 /**
  * Layer 1 + Layer 2 + Layer 3 Verification for Phase 2:
  * - L1: PersonalCharter normalization & Vietnam dividend entitlement math (5% PIT + stock split bonus shares)
- * - L3: Express routes for /api/v1/portfolio/{charter,archives,reset,dividends} & /api/v1/workspace/chart-drawings/:symbol
+ * - L3: Express routes for /api/v1/portfolio/{charter,dividends} & /api/v1/workspace/chart-drawings/:symbol (+ verify /reset & /archives are disabled 404)
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -153,6 +153,18 @@ test('L3 Phase 2 routes: Cloud ChartDrawings PUT/GET + PersonalCharter PUT/GET +
       body: JSON.stringify({ timeframe: '1D', drawings: Array.from({ length: 151 }, (_, i) => ({ id: i })) }),
     });
     assert.equal(tooMany.status, 400);
+
+    // Account reset & season archives MUST remain permanently unavailable (404)
+    const resetRes = await fetch(`${base}/portfolio/reset`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(resetRes.status, 404);
+    const archivesRes = await fetch(`${base}/portfolio/archives`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(archivesRes.status, 404);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     prisma.user.findUnique = originals.userFindUnique;

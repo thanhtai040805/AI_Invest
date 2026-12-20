@@ -163,38 +163,6 @@ export const portfolioApi = {
       invalidateClientCache("portfolio:charter")
       return r.data
     }),
-  getArchives: () =>
-    clientCached("portfolio:archives", 20_000, () =>
-      apiClient
-        .get<{
-          archives: Array<{
-            id: string
-            seasonNumber: number
-            label: string
-            startingCash: number
-            endingNav: number
-            endingCash: number
-            totalReturnPct: number
-            totalTrades: number
-            winRate: number | null
-            positionsSnapshot: Array<{
-              symbol: string
-              quantity: number
-              avgPrice: number
-              markPrice: number
-              marketValue: number
-            }>
-            startedAt: string
-            endedAt: string
-          }>
-        }>("/portfolio/archives")
-        .then((r) => r.data),
-    ),
-  resetAccount: (label?: string) =>
-    apiClient.post("/portfolio/reset", label ? { label } : {}).then((r) => {
-      invalidateClientCache("portfolio:")
-      return r.data
-    }),
   getDividends: () =>
     clientCached("portfolio:dividends", 20_000, () =>
       apiClient

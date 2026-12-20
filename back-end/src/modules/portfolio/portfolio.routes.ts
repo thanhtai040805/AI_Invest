@@ -130,10 +130,6 @@ const charterSchema = z.object({
   maxStopLossPct: z.coerce.number().int().min(2).max(35),
 });
 
-const resetAccountSchema = z.object({
-  label: z.string().trim().max(80).optional(),
-});
-
 router.get('/charter', async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     res.json(await portfolioPractice.getPersonalCharter(req.userId!));
@@ -150,28 +146,6 @@ router.put('/charter', async (req: AuthRequest, res: Response, next: NextFunctio
   } catch (err) {
     if (err instanceof z.ZodError) {
       res.status(400).json({ error: err.issues[0]?.message || 'Kỷ luật rủi ro không hợp lệ.' });
-      return;
-    }
-    next(err);
-  }
-});
-
-router.get('/archives', async (req: AuthRequest, res: Response, next: NextFunction) => {
-  try {
-    res.json({ archives: await portfolioPractice.listResetArchives(req.userId!) });
-  } catch (err) {
-    next(err);
-  }
-});
-
-router.post('/reset', orderWriteLimiter, async (req: AuthRequest, res: Response, next: NextFunction) => {
-  try {
-    const body = resetAccountSchema.parse(req.body ?? {});
-    const result = await portfolioPractice.resetVirtualAccount(req.userId!, body);
-    res.status(201).json(result);
-  } catch (err) {
-    if (err instanceof z.ZodError) {
-      res.status(400).json({ error: err.issues[0]?.message || 'Tham số làm mới tài khoản không hợp lệ.' });
       return;
     }
     next(err);
