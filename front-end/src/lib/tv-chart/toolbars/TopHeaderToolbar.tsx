@@ -199,6 +199,7 @@ export interface TopHeaderToolbarProps {
   isDark: boolean
   hideSymbolSearch?: boolean
   minimalChrome?: boolean
+  externalReplayMode?: boolean
   showDrawingTools?: boolean
   onToggleDrawingTools?: () => void
   onSymbolChange?: (sym: string) => void
@@ -233,6 +234,7 @@ export function TopHeaderToolbar({
   isFullscreen,
   hideSymbolSearch = false,
   minimalChrome = false,
+  externalReplayMode = false,
   showDrawingTools = true,
   onToggleDrawingTools,
   onSymbolChange,
@@ -353,62 +355,73 @@ export function TopHeaderToolbar({
     <div className="@container flex h-[36px] shrink-0 flex-nowrap items-center justify-between gap-1 border-b border-[var(--color-line)] bg-[var(--color-surface)] px-2 text-[var(--color-ink)] select-none text-[12px] z-30">
       {/* LEFT SECTION */}
       <div className="flex min-w-0 flex-nowrap items-center gap-0.5">
-        {/* 1. Symbol Search (Hidden when workspace header already provides symbol selector, except in Fullscreen) */}
-        {(!hideSymbolSearch || isFullscreen) && (
-          <div ref={symRef} className="relative shrink-0">
-            <button
-              type="button"
-              id="header-toolbar-symbol-search"
-              onClick={() => setSymMenuOpen((v) => !v)}
-              title="Tìm kiếm hoặc đổi mã cổ phiếu"
-              className="inline-flex h-7 items-center gap-1.5 rounded-[5px] px-2 font-mono text-[12px] font-bold hover:bg-[var(--color-soft)] transition-colors whitespace-nowrap"
-            >
-              <TvIcon name="header-toolbar-quick-search" size={16} />
-              <span>{symbol}</span>
-            </button>
+        {/* 1. Symbol Search (or fixed blind ticker badge in External Replay mode) */}
+        {externalReplayMode ? (
+          <div className="inline-flex h-7 items-center gap-1.5 rounded-[5px] px-2 font-mono text-[12px] font-bold text-[var(--color-ink)] whitespace-nowrap">
+            <span>{symbol}</span>
+            <span className="rounded bg-[var(--color-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--color-muted)]">
+              1D
+            </span>
+          </div>
+        ) : (
+          (!hideSymbolSearch || isFullscreen) && (
+            <div ref={symRef} className="relative shrink-0">
+              <button
+                type="button"
+                id="header-toolbar-symbol-search"
+                onClick={() => setSymMenuOpen((v) => !v)}
+                title="Tìm kiếm hoặc đổi mã cổ phiếu"
+                className="inline-flex h-7 items-center gap-1.5 rounded-[5px] px-2 font-mono text-[12px] font-bold hover:bg-[var(--color-soft)] transition-colors whitespace-nowrap"
+              >
+                <TvIcon name="header-toolbar-quick-search" size={16} />
+                <span>{symbol}</span>
+              </button>
 
-            {symMenuOpen && (
-              <div className={`absolute left-0 top-full z-50 mt-1 w-[260px] rounded-[8px] border p-2 shadow-xl ${popoverSurface}`}>
-                <input
-                  type="text"
-                  value={symFilter}
-                  onChange={(e) => setSymFilter(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && symFilter.trim()) {
-                      e.preventDefault()
-                      if (e.nativeEvent.isComposing || e.keyCode === 229) return
-                      onSymbolChange?.(symFilter.trim().toUpperCase())
-                      setSymMenuOpen(false)
-                      setSymFilter("")
-                    }
-                  }}
-                  placeholder="Nhập mã CP (VD: HPG, FPT, VCB)..."
-                  className="mb-1.5 h-7 w-full rounded-[5px] border border-[var(--color-line-strong)] bg-[var(--color-surface)] px-2 font-mono text-[11.5px] focus:border-[var(--color-ink)] focus:outline-none"
-                  autoFocus
-                />
-                <div className="max-h-[220px] overflow-y-auto divide-y divide-[var(--color-line)]/50">
-                  {filteredSymbols.map((item) => (
-                    <button
-                      key={item.symbol}
-                      type="button"
-                      onClick={() => {
-                        onSymbolChange?.(item.symbol)
+              {symMenuOpen && (
+                <div className={`absolute left-0 top-full z-50 mt-1 w-[260px] rounded-[8px] border p-2 shadow-xl ${popoverSurface}`}>
+                  <input
+                    type="text"
+                    value={symFilter}
+                    onChange={(e) => setSymFilter(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && symFilter.trim()) {
+                        e.preventDefault()
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                        onSymbolChange?.(symFilter.trim().toUpperCase())
                         setSymMenuOpen(false)
                         setSymFilter("")
-                      }}
-                      className="flex w-full items-center justify-between gap-2 rounded-[5px] px-2 py-1.5 text-left hover:bg-[var(--color-soft)] transition-colors"
-                    >
-                      <span className="font-mono text-[12px] font-bold shrink-0">{item.symbol}</span>
-                      <span className="truncate text-[11px] text-[var(--color-muted)]">{item.name}</span>
-                    </button>
-                  ))}
+                      }
+                    }}
+                    placeholder="Nhập mã CP (VD: HPG, FPT, VCB)..."
+                    className="mb-1.5 h-7 w-full rounded-[5px] border border-[var(--color-line-strong)] bg-[var(--color-surface)] px-2 font-mono text-[11.5px] focus:border-[var(--color-ink)] focus:outline-none"
+                    autoFocus
+                  />
+                  <div className="max-h-[220px] overflow-y-auto divide-y divide-[var(--color-line)]/50">
+                    {filteredSymbols.map((item) => (
+                      <button
+                        key={item.symbol}
+                        type="button"
+                        onClick={() => {
+                          onSymbolChange?.(item.symbol)
+                          setSymMenuOpen(false)
+                          setSymFilter("")
+                        }}
+                        className="flex w-full items-center justify-between gap-2 rounded-[5px] px-2 py-1.5 text-left hover:bg-[var(--color-soft)] transition-colors"
+                      >
+                        <span className="font-mono text-[12px] font-bold shrink-0">{item.symbol}</span>
+                        <span className="truncate text-[11px] text-[var(--color-muted)]">{item.name}</span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            )}
-          </div>
+              )}
+            </div>
+          )
         )}
 
-        {/* 2. Compare Symbol (VNINDEX + Searchable Universe) */}
+        {/* 2. Compare Symbol & 3. Timeframes (Hidden in External Blind Replay Mode) */}
+        {!externalReplayMode && (
+          <>
         <div ref={compareRef} className="relative shrink-0">
           <button
             type="button"
@@ -555,6 +568,8 @@ export function TopHeaderToolbar({
             </div>
           )}
         </div>
+          </>
+        )}
 
         <span className="mx-1 h-4 w-px shrink-0 bg-[var(--color-line)]" />
 
@@ -707,8 +722,8 @@ export function TopHeaderToolbar({
           )}
         </div>
 
-        {/* 6. Bar Replay Toggle (Hidden in minimal execution mode unless Fullscreen or active) */}
-        {(!minimalChrome || replay.active) && (
+        {/* 6. Bar Replay Toggle (Hidden in minimal execution mode or external Replay Studio) */}
+        {!externalReplayMode && (!minimalChrome || replay.active) && (
           <>
             <span className="mx-1 h-4 w-px shrink-0 bg-[var(--color-line)]" />
             <button

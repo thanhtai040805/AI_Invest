@@ -8,7 +8,7 @@ import { notificationsService } from '../notifications/notifications.service';
 export type ReplayScenarioMode = 'RANDOM' | 'CRASH_2022' | 'BULL_2023' | 'CONSOLIDATION_2024' | 'CUSTOM';
 
 export const REPLAY_STARTING_CASH = 1_000_000_000;
-export const REPLAY_WARMUP_BARS = 50;
+export const REPLAY_WARMUP_BARS = 150;
 const REPLAY_FEE_RATE = 0.0015; // 0.15% standard HOSE brokerage fee
 const REPLAY_SELL_TAX_RATE = 0.001; // 0.10% VN securities transfer tax
 const REPLAY_T2_LOCK_BARS = 2; // Buy on bar T -> sellable from bar T+2

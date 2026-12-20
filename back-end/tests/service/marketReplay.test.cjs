@@ -65,8 +65,8 @@ test('L3 Replay HTTP routes: start blind session, reject cross-user complete (40
   const tokenB = signToken(userB);
   const savedRuns = [];
 
-  // Generate 120 daily bars
-  const mockBars = Array.from({ length: 120 }, (_, i) => {
+  // Generate 240 daily bars (150 warmup + 40 playable + buffer)
+  const mockBars = Array.from({ length: 240 }, (_, i) => {
     const d = new Date(Date.UTC(2024, 0, 1 + i));
     const px = 25000 + i * 100;
     return {
@@ -94,7 +94,7 @@ test('L3 Replay HTTP routes: start blind session, reject cross-user complete (40
     status: 'ACTIVE',
     role: 'USER',
   });
-  prisma.$queryRaw = async () => [{ symbol: 'HPG', cnt: 120 }];
+  prisma.$queryRaw = async () => [{ symbol: 'HPG', cnt: 240 }];
   prisma.stock.findUnique = async () => ({
     symbol: 'HPG',
     name: 'Tập đoàn Hòa Phát',
@@ -137,7 +137,7 @@ test('L3 Replay HTTP routes: start blind session, reject cross-user complete (40
     const session = await startRes.json();
     assert.equal(session.mysteryCode, 'HOSE-???');
     assert.equal(session.isBlind, true);
-    assert.equal(session.candles.length, 90);
+    assert.equal(session.candles.length, 190);
 
     // 2. Cross-user complete MUST fail with 403
     const hijackRes = await fetch(`${base}/complete`, {
@@ -154,8 +154,8 @@ test('L3 Replay HTTP routes: start blind session, reject cross-user complete (40
       body: JSON.stringify({
         sessionToken: session.sessionToken,
         trades: [
-          { barIndex: 52, side: 'BUY', quantity: 10000 },
-          { barIndex: 70, side: 'SELL', quantity: 10000 },
+          { barIndex: 152, side: 'BUY', quantity: 10000 },
+          { barIndex: 170, side: 'SELL', quantity: 10000 },
         ],
       }),
     });

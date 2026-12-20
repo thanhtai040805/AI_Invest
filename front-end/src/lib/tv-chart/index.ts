@@ -153,6 +153,7 @@ export type {
   TvDrawingPoint,
   TvDrawingObject,
   TvOpenOrderOverlay,
+  TvTradeMarker,
   TvTradingOverlay,
   TvComparisonSeries,
   TvReplayState,

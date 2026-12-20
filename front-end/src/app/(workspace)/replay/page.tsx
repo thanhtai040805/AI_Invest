@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ArrowUpRight,
   FastForward,
@@ -24,7 +24,7 @@ import {
   type ReplayTradeInput,
 } from "@/lib/api/replay"
 import { fmtVnd, signedPctVi } from "@/lib/portfolio-analytics"
-import { ReplayCandlestickChart } from "./_components/ReplayCandlestickChart"
+import { TradingViewChart, type TvCandle, type TvTradingOverlay } from "@/lib/tv-chart"
 
 function fmtFullDateVi(iso: string): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso)
@@ -163,8 +163,6 @@ export default function ReplayStudioPage() {
   const [currentIndex, setCurrentIndex] = useState(0)
   const [playing, setPlaying] = useState(false)
   const [speedMs, setSpeedMs] = useState<900 | 480 | 220>(480)
-  const [showMa20, setShowMa20] = useState(true)
-  const [showMa50, setShowMa50] = useState(true)
 
   const [side, setSide] = useState<"BUY" | "SELL">("BUY")
   const [qtyInput, setQtyInput] = useState("1000")
@@ -173,33 +171,42 @@ export default function ReplayStudioPage() {
 
   const [completing, setCompleting] = useState(false)
   const [result, setResult] = useState<ReplayCompleteResponse | null>(null)
+  const gameEpochRef = useRef(0)
 
   const historyRes = useResource(() => replayApi.history(), [])
   const lbRes = useResource(() => replayApi.leaderboard(25), [])
 
   const startNewGame = useCallback(
     async (nextScenario: ReplayScenarioMode = scenario, nextBars: 40 | 60 | 90 = barsToPlay) => {
+      const epoch = ++gameEpochRef.current
       setLoadingSession(true)
       setSessionError(null)
       setPlaying(false)
+      setSession(null)
+      setCurrentIndex(0)
       setResult(null)
       setTrades([])
       setTradeFeedback(null)
+      setSide("BUY")
       try {
         const res = await replayApi.startSession({ mode: nextScenario, barsToPlay: nextBars })
+        if (gameEpochRef.current !== epoch) return
         setSession(res)
         setCurrentIndex(res.warmupBars)
         const startClose = res.candles[res.warmupBars]?.close ?? 25_000
         const defaultQty = Math.max(100, Math.floor((250_000_000 / Math.max(1000, startClose)) / 100) * 100)
         setQtyInput(String(defaultQty))
       } catch (err: unknown) {
+        if (gameEpochRef.current !== epoch) return
         const msg =
           err && typeof err === "object" && "message" in err && typeof err.message === "string"
             ? err.message
             : "Không thể khởi tạo ván thực tập mới."
         setSessionError(msg)
       } finally {
-        setLoadingSession(false)
+        if (gameEpochRef.current === epoch) {
+          setLoadingSession(false)
+        }
       }
     },
     [scenario, barsToPlay],
@@ -223,8 +230,55 @@ export default function ReplayStudioPage() {
 
   const currentCandle = session?.candles[currentIndex] ?? null
 
+  const visibleTvCandles = useMemo<TvCandle[]>(() => {
+    if (!session || session.candles.length === 0) return []
+    const end = Math.min(session.candles.length - 1, Math.max(0, currentIndex))
+    return session.candles.slice(0, end + 1).map((c) => ({
+      // Keep timestamp = 0 so TradingViewCanvas X-axis always renders blind label ("Phiên N") without leaking real calendar dates
+      timestamp: 0,
+      date: c.label,
+      label: c.label,
+      open: c.open,
+      high: c.high,
+      low: c.low,
+      close: c.close,
+      volume: c.volume,
+    }))
+  }, [session, currentIndex])
+
+  const tvTradingOverlay = useMemo<TvTradingOverlay | undefined>(() => {
+    if (!session || !currentCandle) return undefined
+    const prevClose =
+      session.candles[Math.max(0, currentIndex - 1)]?.close ?? currentCandle.open
+    const activeSym = result ? result.reveal.symbol : session.mysteryCode
+    return {
+      symbol: activeSym,
+      stockName: result ? result.reveal.stockName : "Dữ liệu lịch sử ẩn danh",
+      exchange: "HOSE",
+      currentPrice: currentCandle.close,
+      refPrice: prevClose,
+      ceilingPrice: Math.round((prevClose * 1.07) / 10) * 10,
+      floorPrice: Math.round((prevClose * 0.93) / 10) * 10,
+      isLive: false,
+      orderSide: side,
+      orderPrice: 0,
+      hasDraftOrder: false,
+      positionAvgPrice: sim.shares > 0 ? sim.avgCost : null,
+      positionQuantity: sim.shares > 0 ? sim.shares : null,
+      tradeMarkers: sim.executed.map((t) => ({
+        barIndex: t.barIndex,
+        side: t.side,
+        price: t.price,
+        quantity: t.quantity,
+        pnlPct: t.pnlPct,
+      })),
+      onPickPriceFromChart: () => {},
+    }
+  }, [session, currentCandle, currentIndex, result, side, sim.shares, sim.avgCost, sim.executed])
+
   const finishGame = useCallback(async () => {
-    if (!session || completing || result) return
+    if (!session || loadingSession || completing || result) return
+    const epoch = gameEpochRef.current
     setPlaying(false)
     setCompleting(true)
     try {
@@ -232,20 +286,24 @@ export default function ReplayStudioPage() {
         sessionToken: session.sessionToken,
         trades,
       })
+      if (gameEpochRef.current !== epoch) return
       setCurrentIndex(session.candles.length - 1)
       setResult(done)
       void historyRes.reload()
       void lbRes.reload()
     } catch (err: unknown) {
+      if (gameEpochRef.current !== epoch) return
       const msg =
         err && typeof err === "object" && "message" in err && typeof err.message === "string"
           ? err.message
           : "Không thể chốt và chấm điểm ván thực tập."
       setTradeFeedback(msg)
     } finally {
-      setCompleting(false)
+      if (gameEpochRef.current === epoch) {
+        setCompleting(false)
+      }
     }
-  }, [session, completing, result, trades, historyRes, lbRes])
+  }, [session, loadingSession, completing, result, trades, historyRes, lbRes])
 
   // Auto-step playback timer
   useEffect(() => {
@@ -264,10 +322,10 @@ export default function ReplayStudioPage() {
 
   // Auto-complete when user steps onto the final bar
   useEffect(() => {
-    if (session && isAtEnd && !result && !completing && barsElapsed > 0) {
+    if (!loadingSession && session && isAtEnd && !result && !completing && barsElapsed >= session.barsToPlay) {
       void finishGame()
     }
-  }, [session, isAtEnd, result, completing, barsElapsed, finishGame])
+  }, [loadingSession, session, isAtEnd, result, completing, barsElapsed, finishGame])
 
   // Keyboard shortcuts (Space = Play/Pause, ArrowRight = Step +1)
   useEffect(() => {
@@ -333,7 +391,7 @@ export default function ReplayStudioPage() {
   }
 
   return (
-    <div className="relative w-full min-h-[calc(100dvh-48px)] bg-surface flex flex-col">
+    <div className="relative w-full min-h-[calc(100dvh-48px)] lg:h-[calc(100dvh-48px)] bg-surface flex flex-col">
       {/* Unified 48px Frameless Workspace Header */}
       <header className="min-h-[48px] px-5 border-b border-line bg-surface flex flex-wrap items-center justify-between gap-x-5 gap-y-2 shrink-0">
         <div className="flex items-baseline gap-2.5 py-1.5">
@@ -534,73 +592,30 @@ export default function ReplayStudioPage() {
             </div>
           ) : (
             <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_344px] divide-y lg:divide-y-0 lg:divide-x divide-line">
-              {/* LEFT PANE: Chart + Mystery Strip + Transport Controls */}
+              {/* LEFT PANE: Authentic AIInvest TradingView Canvas Chart (287+ Indicators & 68 Drawing Tools) + Transport Controls */}
               <div className="flex flex-col min-w-0 min-h-0">
-                {/* Mystery Identity & Indicator Strip */}
-                <div className="px-4 py-2 border-b border-line flex flex-wrap items-center justify-between gap-2 bg-surface shrink-0">
-                  <div className="flex items-center gap-3">
-                    <span className="font-mono text-[14px] font-bold text-ink tracking-tight">
-                      {result ? result.reveal.symbol : session.mysteryCode}
-                    </span>
-                    <span className="rounded-full border border-line bg-paper px-2 py-0.5 font-mono text-[11px] text-secondary tnum">
-                      Phiên {barsElapsed} / {session.barsToPlay}
-                    </span>
-                    <div className="hidden sm:block w-28 h-1.5 rounded-full bg-soft overflow-hidden">
-                      <div
-                        className="h-full bg-mineral transition-[width] duration-150"
-                        style={{
-                          width: `${Math.min(100, Math.round((barsElapsed / Math.max(1, session.barsToPlay)) * 100))}%`,
-                        }}
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-1.5 text-[11.5px]">
-                    <button
-                      type="button"
-                      onClick={() => setShowMa20((v) => !v)}
-                      aria-pressed={showMa20}
-                      className={`h-6.5 rounded-[5px] border px-2 font-mono transition-colors ${
-                        showMa20
-                          ? "border-mineral/45 bg-mineral/12 text-mineral font-semibold"
-                          : "border-line text-muted hover:text-ink"
-                      }`}
-                    >
-                      MA20
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowMa50((v) => !v)}
-                      aria-pressed={showMa50}
-                      className={`h-6.5 rounded-[5px] border px-2 font-mono transition-colors ${
-                        showMa50
-                          ? "border-gold/45 bg-gold/12 text-gold font-semibold"
-                          : "border-line text-muted hover:text-ink"
-                      }`}
-                    >
-                      MA50
-                    </button>
-                  </div>
+                <div className="flex-1 min-h-[460px] flex flex-col min-w-0">
+                  <TradingViewChart
+                    symbol={result ? result.reveal.symbol : session.mysteryCode}
+                    controlledCandles={visibleTvCandles}
+                    controlledSessionKey={session.sessionToken}
+                    externalReplayMode
+                    trading={tvTradingOverlay}
+                    frameless
+                    fillHeight
+                    hideSymbolSearch
+                    hideQuickTrade
+                  />
                 </div>
 
-                {/* Candlestick Chart */}
-                <ReplayCandlestickChart
-                  candles={session.candles}
-                  currentIndex={currentIndex}
-                  trades={sim.executed}
-                  avgCost={sim.shares > 0 ? sim.avgCost : null}
-                  showMa20={showMa20}
-                  showMa50={showMa50}
-                />
-
                 {/* Bottom Transport Control Bar */}
-                <div className="px-4 py-2.5 border-t border-line bg-paper/65 flex flex-wrap items-center justify-between gap-3 shrink-0">
+                <div className="px-4 py-2 border-t border-line bg-paper/70 flex flex-wrap items-center justify-between gap-3 shrink-0">
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
                       disabled={Boolean(result) || isAtEnd}
                       onClick={() => setPlaying((p) => !p)}
-                      className="btn-primary-tone inline-flex h-8.5 items-center gap-1.5 rounded-[7px] px-3.5 text-[12px] font-semibold disabled:opacity-45"
+                      className="btn-primary-tone inline-flex h-8 items-center gap-1.5 rounded-[7px] px-3 text-[12px] font-semibold disabled:opacity-45"
                     >
                       {playing ? (
                         <>
@@ -623,7 +638,7 @@ export default function ReplayStudioPage() {
                         setCurrentIndex((i) => Math.min(lastBarIndex, i + 1))
                       }}
                       title="Phím mũi tên phải (→)"
-                      className="inline-flex h-8.5 items-center gap-1.5 rounded-[7px] border border-line-strong bg-surface px-3 text-[12px] font-medium text-ink hover:bg-soft disabled:opacity-45"
+                      className="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-line-strong bg-surface px-2.5 text-[12px] font-medium text-ink hover:bg-soft disabled:opacity-45"
                     >
                       <StepForward className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>+1 phiên</span>
@@ -636,7 +651,7 @@ export default function ReplayStudioPage() {
                         setPlaying(false)
                         setCurrentIndex((i) => Math.min(lastBarIndex, i + 5))
                       }}
-                      className="inline-flex h-8.5 items-center gap-1 rounded-[7px] border border-line bg-surface px-2.5 text-[12px] font-medium text-secondary hover:text-ink hover:bg-soft disabled:opacity-45"
+                      className="inline-flex h-8 items-center gap-1 rounded-[7px] border border-line bg-surface px-2 text-[12px] font-medium text-secondary hover:text-ink hover:bg-soft disabled:opacity-45"
                     >
                       <FastForward className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>+5</span>
@@ -663,6 +678,20 @@ export default function ReplayStudioPage() {
                           {sp.label}
                         </button>
                       ))}
+                    </div>
+
+                    <div className="hidden md:flex items-center gap-2 pl-2 border-l border-line">
+                      <span className="font-mono text-[11px] text-secondary tnum whitespace-nowrap">
+                        Phiên <strong className="text-ink">{barsElapsed}</strong>/{session.barsToPlay}
+                      </span>
+                      <div className="w-20 h-1.5 rounded-full bg-soft overflow-hidden">
+                        <div
+                          className="h-full bg-mineral transition-[width] duration-150"
+                          style={{
+                            width: `${Math.min(100, Math.round((barsElapsed / Math.max(1, session.barsToPlay)) * 100))}%`,
+                          }}
+                        />
+                      </div>
                     </div>
                   </div>
 
