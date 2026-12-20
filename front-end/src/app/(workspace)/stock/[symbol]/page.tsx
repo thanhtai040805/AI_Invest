@@ -7,6 +7,7 @@ import {
   buildStockFaqs,
   buildStockJsonLd,
   fetchStockDossier,
+  fetchStockOhlcv,
   fmtSignedPct,
   fmtViNumber,
   fmtVndCompact,
@@ -246,7 +247,10 @@ function buildFactualHealthChecks(d: StockDossier): HealthCheck[] {
 export default async function StockProfilePage({ params }: PageProps) {
   const { symbol: rawSymbol } = await params
   const symbol = normalizeSymbol(rawSymbol)
-  const dossier = await fetchStockDossier(symbol)
+  const [dossier, ohlcv] = await Promise.all([
+    fetchStockDossier(symbol),
+    fetchStockOhlcv(symbol, 280),
+  ])
 
   if (!dossier.exists) {
     notFound()
@@ -361,46 +365,46 @@ export default async function StockProfilePage({ params }: PageProps) {
       </header>
 
       {/* Band 2: Full-Width Hairline KPI Strip (Zero Nested Cards) */}
-      <dl className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 border-b border-line divide-x divide-y lg:divide-y-0 divide-line bg-paper/35">
-        <div className="px-4 py-2.5">
-          <dt className="text-[10px] font-semibold uppercase tracking-wider text-muted">Vốn hóa</dt>
-          <dd className="mt-0.5 font-mono text-[13px] font-semibold text-ink tnum">
+      <dl className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-[1.15fr_0.75fr_0.75fr_0.85fr_0.85fr_0.9fr_1.5fr_1fr] border-b border-line divide-x divide-y lg:divide-y-0 divide-line bg-paper/35">
+        <div className="px-4 py-2.5 min-w-0">
+          <dt className="text-[10px] font-semibold uppercase tracking-wider text-muted truncate">Vốn hóa</dt>
+          <dd className="mt-0.5 font-mono text-[13px] font-semibold text-ink tnum whitespace-nowrap">
             {fmtVndCompact(dossier.marketCap)}
           </dd>
         </div>
-        <div className="px-4 py-2.5">
-          <dt className="text-[10px] font-semibold uppercase tracking-wider text-muted">P/E</dt>
-          <dd className="mt-0.5 font-mono text-[13px] font-semibold text-ink tnum">
+        <div className="px-4 py-2.5 min-w-0">
+          <dt className="text-[10px] font-semibold uppercase tracking-wider text-muted truncate">P/E</dt>
+          <dd className="mt-0.5 font-mono text-[13px] font-semibold text-ink tnum whitespace-nowrap">
             {dossier.pe != null ? `${fmtViNumber(dossier.pe, 2)}x` : "—"}
           </dd>
         </div>
-        <div className="px-4 py-2.5">
-          <dt className="text-[10px] font-semibold uppercase tracking-wider text-muted">P/B</dt>
-          <dd className="mt-0.5 font-mono text-[13px] font-semibold text-ink tnum">
+        <div className="px-4 py-2.5 min-w-0">
+          <dt className="text-[10px] font-semibold uppercase tracking-wider text-muted truncate">P/B</dt>
+          <dd className="mt-0.5 font-mono text-[13px] font-semibold text-ink tnum whitespace-nowrap">
             {dossier.pb != null ? `${fmtViNumber(dossier.pb, 2)}x` : "—"}
           </dd>
         </div>
-        <div className="px-4 py-2.5">
-          <dt className="text-[10px] font-semibold uppercase tracking-wider text-muted">ROE</dt>
-          <dd className="mt-0.5 font-mono text-[13px] font-semibold text-teal tnum">
+        <div className="px-4 py-2.5 min-w-0">
+          <dt className="text-[10px] font-semibold uppercase tracking-wider text-muted truncate">ROE</dt>
+          <dd className="mt-0.5 font-mono text-[13px] font-semibold text-teal tnum whitespace-nowrap">
             {dossier.roePct != null ? `${fmtViNumber(dossier.roePct, 2)}%` : "—"}
           </dd>
         </div>
-        <div className="px-4 py-2.5">
-          <dt className="text-[10px] font-semibold uppercase tracking-wider text-muted">Nợ / VCSH</dt>
-          <dd className="mt-0.5 font-mono text-[13px] font-semibold text-ink tnum">
+        <div className="px-4 py-2.5 min-w-0">
+          <dt className="text-[10px] font-semibold uppercase tracking-wider text-muted truncate">Nợ / VCSH</dt>
+          <dd className="mt-0.5 font-mono text-[13px] font-semibold text-ink tnum whitespace-nowrap">
             {dossier.debtToEquity != null ? fmtViNumber(dossier.debtToEquity, 2) : "—"}
           </dd>
         </div>
-        <div className="px-4 py-2.5">
-          <dt className="text-[10px] font-semibold uppercase tracking-wider text-muted">KL phiên</dt>
-          <dd className="mt-0.5 font-mono text-[13px] font-semibold text-ink tnum">
+        <div className="px-4 py-2.5 min-w-0">
+          <dt className="text-[10px] font-semibold uppercase tracking-wider text-muted truncate">KL phiên</dt>
+          <dd className="mt-0.5 font-mono text-[13px] font-semibold text-ink tnum whitespace-nowrap">
             {dossier.volume != null ? Math.round(dossier.volume).toLocaleString("vi-VN") : "—"}
           </dd>
         </div>
-        <div className="px-4 py-2.5">
-          <dt className="text-[10px] font-semibold uppercase tracking-wider text-muted">Trần / TC / Sàn</dt>
-          <dd className="mt-0.5 font-mono text-[11.5px] font-medium tnum whitespace-nowrap">
+        <div className="px-4 py-2.5 min-w-0 overflow-hidden">
+          <dt className="text-[10px] font-semibold uppercase tracking-wider text-muted truncate">Trần / TC / Sàn</dt>
+          <dd className="mt-0.5 font-mono text-[11px] font-medium tnum whitespace-nowrap truncate">
             <span className="text-ceiling">{dossier.ceilingPrice ? Math.round(dossier.ceilingPrice).toLocaleString("vi-VN") : "—"}</span>
             <span className="text-muted"> / </span>
             <span className="text-ref">{dossier.refPrice ? Math.round(dossier.refPrice).toLocaleString("vi-VN") : "—"}</span>
@@ -408,9 +412,9 @@ export default async function StockProfilePage({ params }: PageProps) {
             <span className="text-floor">{dossier.floorPrice ? Math.round(dossier.floorPrice).toLocaleString("vi-VN") : "—"}</span>
           </dd>
         </div>
-        <div className="px-4 py-2.5">
-          <dt className="text-[10px] font-semibold uppercase tracking-wider text-muted">Điểm 7-Factor</dt>
-          <dd className="mt-0.5 font-mono text-[13px] font-semibold text-mineral tnum">
+        <div className="px-4 py-2.5 min-w-0">
+          <dt className="text-[10px] font-semibold uppercase tracking-wider text-muted truncate">Điểm 7-Factor</dt>
+          <dd className="mt-0.5 font-mono text-[13px] font-semibold text-mineral tnum whitespace-nowrap">
             {fs?.total_factor_score != null ? `${fmtViNumber(fs.total_factor_score, 1)}/100` : "—"}
           </dd>
         </div>
@@ -419,7 +423,7 @@ export default async function StockProfilePage({ params }: PageProps) {
       {/* Band 3: Inline Interactive Price Chart + Factual Health Diagnosis */}
       <section className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)] border-b border-line divide-y lg:divide-y-0 lg:divide-x divide-line">
         <div className="p-5 lg:p-6 space-y-4">
-          <StockInlineChart symbol={dossier.symbol} />
+          <StockInlineChart symbol={dossier.symbol} initialCandles={ohlcv} />
           <div className="border-t border-line/80 pt-3.5">
             <p className="text-[13.5px] leading-[1.7] text-ink-2 max-w-[74ch]">{summaryText}</p>
           </div>

@@ -46,22 +46,33 @@ async function main() {
     return
   }
 
-  // 3. Submit batch to api.indexnow.org (shared immediately across Bing / ChatGPT Search / Yandex)
-  const submitResp = await fetch("https://api.indexnow.org/indexnow", {
-    method: "POST",
-    headers: { "Content-Type": "application/json; charset=utf-8" },
-    body: JSON.stringify({
-      host,
-      key,
-      keyLocation,
-      urlList: urls.slice(0, 10_000),
-    }),
-  })
-  const respText = await submitResp.text().catch(() => "")
-  console.log(
-    `[IndexNow] POST https://api.indexnow.org/indexnow -> HTTP ${submitResp.status}${respText ? ` | ${respText.slice(0, 200)}` : ""}`,
-  )
-  if (submitResp.status < 200 || submitResp.status >= 300) {
+  // 3. Submit batch to IndexNow federated hubs (shared across Bing / ChatGPT Search / Yandex / Seznam)
+  const endpoints = [
+    "https://api.indexnow.org/indexnow",
+    "https://yandex.com/indexnow",
+  ]
+  let anyAccepted = false
+  for (const endpoint of endpoints) {
+    const submitResp = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json; charset=utf-8" },
+      body: JSON.stringify({
+        host,
+        key,
+        keyLocation,
+        urlList: urls.slice(0, 10_000),
+      }),
+    })
+    const respText = await submitResp.text().catch(() => "")
+    console.log(
+      `[IndexNow] POST ${endpoint} -> HTTP ${submitResp.status}${respText ? ` | ${respText.slice(0, 200)}` : ""}`,
+    )
+    if (submitResp.status >= 200 && submitResp.status < 300) {
+      anyAccepted = true
+      break
+    }
+  }
+  if (!anyAccepted) {
     process.exitCode = 1
   }
 }

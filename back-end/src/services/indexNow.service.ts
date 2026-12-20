@@ -2,7 +2,10 @@ import { getScreenerUniverse } from '../modules/screener/screener.service';
 import { redisService } from './redis.service';
 
 const DEFAULT_INDEXNOW_KEY = 'aiinvest-hose-indexnow-2026';
-const INDEXNOW_ENDPOINT = 'https://api.indexnow.org/indexnow';
+const INDEXNOW_ENDPOINTS = [
+  'https://api.indexnow.org/indexnow',
+  'https://yandex.com/indexnow',
+] as const;
 const VALID_SYMBOL_RE = /^[A-Z0-9]{3,5}$/;
 
 export interface IndexNowSubmitResult {
@@ -103,26 +106,38 @@ export async function submitDailyIndexNow(opts?: {
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10_000);
+  const payload = JSON.stringify({
+    host,
+    key,
+    keyLocation,
+    urlList: urlList.slice(0, 10_000),
+  });
+  let lastStatus: number | undefined;
   try {
-    const res = await doFetch(INDEXNOW_ENDPOINT, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json; charset=utf-8' },
-      body: JSON.stringify({
-        host,
-        key,
-        keyLocation,
-        urlList: urlList.slice(0, 10_000),
-      }),
-      signal: controller.signal,
-    });
-    const ok = res.status >= 200 && res.status < 300;
-    if (ok && redisService.isConnected()) {
-      await redisService.setCache(todayKey, new Date().toISOString(), 12 * 3600);
+    for (const endpoint of INDEXNOW_ENDPOINTS) {
+      const res = await doFetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: payload,
+        signal: controller.signal,
+      });
+      lastStatus = res.status;
+      const ok = res.status >= 200 && res.status < 300;
+      if (ok) {
+        if (redisService.isConnected()) {
+          await redisService.setCache(todayKey, new Date().toISOString(), 12 * 3600);
+        }
+        return {
+          submitted: true,
+          statusCode: res.status,
+          urlCount: urlList.length,
+        };
+      }
     }
     return {
-      submitted: ok,
-      statusCode: res.status,
-      reason: ok ? undefined : `HTTP_${res.status}`,
+      submitted: false,
+      statusCode: lastStatus,
+      reason: lastStatus ? `HTTP_${lastStatus}` : 'NO_ACCEPTED_ENDPOINT',
       urlCount: urlList.length,
     };
   } catch (err) {

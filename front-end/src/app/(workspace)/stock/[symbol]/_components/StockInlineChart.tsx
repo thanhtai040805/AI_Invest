@@ -51,16 +51,29 @@ function parseCandles(raw: unknown): RawCandle[] {
   return out
 }
 
-export function StockInlineChart({ symbol }: { symbol: string }) {
+export function StockInlineChart({
+  symbol,
+  initialCandles = [],
+}: {
+  symbol: string
+  initialCandles?: Array<{ date: string; close: number; volume?: number }>
+}) {
   const [windowId, setWindowId] = useState<WindowId>("6M")
   const [hoverIdx, setHoverIdx] = useState<number | null>(null)
 
   const res = useResource(
-    () => stockApi.ohlcv(symbol, { interval: "1D", limit: 280 }),
-    [symbol],
+    () =>
+      initialCandles.length >= 2
+        ? Promise.resolve(null)
+        : stockApi.ohlcv(symbol, { interval: "1D", limit: 280 }),
+    [symbol, initialCandles.length],
   )
 
-  const allCandles = useMemo(() => parseCandles(res.data), [res.data])
+  const allCandles = useMemo(() => {
+    const fetched = parseCandles(res.data)
+    if (fetched.length >= 2) return fetched
+    return parseCandles(initialCandles)
+  }, [res.data, initialCandles])
   const activeWin = WINDOWS.find((w) => w.id === windowId) ?? WINDOWS[2]
 
   const series = useMemo(() => {
