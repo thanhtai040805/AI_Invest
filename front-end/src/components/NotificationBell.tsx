@@ -54,35 +54,37 @@ function CategoryIcon({ category, type }: { category: NotificationCategory; type
   if (category === "TRADE") {
     const isCancel = type === "ORDER_CANCELLED"
     return (
-      <span
-        className={`grid h-8 w-8 shrink-0 place-items-center rounded-[8px] border ${
-          isCancel
-            ? "border-warning/25 bg-warning/10 text-warning"
-            : "border-gain/25 bg-gain/10 text-gain"
-        }`}
-      >
-        <ArrowLeftRight className="h-4 w-4" strokeWidth={1.8} aria-hidden="true" />
-      </span>
+      <ArrowLeftRight
+        className={`mt-0.5 h-4 w-4 shrink-0 ${isCancel ? "text-warning" : "text-gain"}`}
+        strokeWidth={1.75}
+        aria-hidden="true"
+      />
     )
   }
   if (category === "COMMUNITY") {
     return (
-      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-[8px] border border-mineral/25 bg-mineral/10 text-mineral">
-        <MessageSquare className="h-4 w-4" strokeWidth={1.8} aria-hidden="true" />
-      </span>
+      <MessageSquare
+        className="mt-0.5 h-4 w-4 shrink-0 text-mineral"
+        strokeWidth={1.75}
+        aria-hidden="true"
+      />
     )
   }
   if (category === "BILLING") {
     return (
-      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-[8px] border border-gold/25 bg-gold/10 text-gold">
-        <CreditCard className="h-4 w-4" strokeWidth={1.8} aria-hidden="true" />
-      </span>
+      <CreditCard
+        className="mt-0.5 h-4 w-4 shrink-0 text-gold"
+        strokeWidth={1.75}
+        aria-hidden="true"
+      />
     )
   }
   return (
-    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-[8px] border border-teal/25 bg-teal/10 text-teal">
-      <Cpu className="h-4 w-4" strokeWidth={1.8} aria-hidden="true" />
-    </span>
+    <Cpu
+      className="mt-0.5 h-4 w-4 shrink-0 text-secondary"
+      strokeWidth={1.75}
+      aria-hidden="true"
+    />
   )
 }
 
@@ -371,12 +373,14 @@ export function NotificationBell() {
           className="popover-enter origin-top-right fixed sm:absolute right-3 sm:right-0 top-[54px] sm:top-auto sm:mt-2 w-[calc(100vw-24px)] sm:w-[432px] rounded-[12px] border border-line-strong bg-surface shadow-2xl shadow-black/25 z-50 overflow-hidden flex flex-col"
         >
           {/* Header */}
-          <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-line">
-            <div className="flex items-center gap-2 min-w-0">
-              <h2 className="text-[13.5px] font-semibold text-ink tracking-tight whitespace-nowrap">Thông báo</h2>
+          <div className="flex items-center justify-between gap-2 px-4 py-2.5 border-b border-line">
+            <div className="flex items-baseline gap-2 min-w-0">
+              <h2 className="text-[13.5px] font-semibold text-ink tracking-tight whitespace-nowrap">
+                Thông báo
+              </h2>
               {unreadCount > 0 && (
-                <span className="tnum font-mono rounded-full bg-soft border border-line px-2 py-0.5 text-[10.5px] font-medium text-ink whitespace-nowrap">
-                  {unreadCount} mới
+                <span className="tnum font-mono text-[11px] text-muted whitespace-nowrap">
+                  {unreadCount} chưa đọc
                 </span>
               )}
             </div>
@@ -385,10 +389,10 @@ export function NotificationBell() {
                 type="button"
                 onClick={() => setUnreadOnly((v) => !v)}
                 aria-pressed={unreadOnly}
-                className={`rounded-full px-2 py-0.5 text-[11px] font-medium border transition-colors whitespace-nowrap ${
+                className={`rounded-[5px] px-2 py-1 text-[11.5px] font-medium transition-colors whitespace-nowrap ${
                   unreadOnly
-                    ? "border-mineral/45 bg-mineral/12 text-mineral"
-                    : "border-line bg-paper text-secondary hover:text-ink"
+                    ? "bg-soft text-ink font-semibold"
+                    : "text-secondary hover:bg-soft/70 hover:text-ink"
                 }`}
               >
                 Chưa đọc
@@ -399,7 +403,7 @@ export function NotificationBell() {
                   onClick={() => void handleMarkAllRead()}
                   title="Đánh dấu tất cả đã đọc"
                   aria-label="Đánh dấu tất cả đã đọc"
-                  className="inline-flex items-center gap-1 rounded-[7px] px-2 py-1 text-[11.5px] font-medium text-mineral hover:bg-soft transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-mineral"
+                  className="inline-flex items-center gap-1 rounded-[5px] px-2 py-1 text-[11.5px] font-medium text-mineral hover:bg-soft transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-mineral"
                 >
                   <CheckCheck className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} aria-hidden="true" />
                   <span className="hidden sm:inline">Đọc tất cả</span>
@@ -412,7 +416,7 @@ export function NotificationBell() {
                   triggerRef.current?.focus()
                 }}
                 aria-label="Đóng thông báo"
-                className="grid h-7 w-7 place-items-center rounded-[7px] text-secondary hover:bg-soft hover:text-ink transition-colors"
+                className="grid h-7 w-7 place-items-center rounded-[5px] text-secondary hover:bg-soft hover:text-ink transition-colors"
               >
                 <X className="h-4 w-4" strokeWidth={1.8} aria-hidden="true" />
               </button>
@@ -495,10 +499,7 @@ export function NotificationBell() {
                 </button>
               </div>
             ) : items.length === 0 ? (
-              <div className="px-6 py-11 text-center space-y-1.5">
-                <div className="mx-auto grid h-10 w-10 place-items-center rounded-full bg-soft border border-line text-muted mb-2">
-                  <Bell className="h-4.5 w-4.5" strokeWidth={1.6} aria-hidden="true" />
-                </div>
+              <div className="px-6 py-10 text-center space-y-1">
                 <p className="text-[13px] font-medium text-ink">
                   {unreadOnly ? "Không còn thông báo chưa đọc" : "Chưa có thông báo nào"}
                 </p>

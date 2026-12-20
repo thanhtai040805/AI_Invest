@@ -4,17 +4,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import dynamic from "next/dynamic"
 import {
   ArrowUpRight,
-  BookOpen,
   FastForward,
   Flag,
-  History,
   Lock,
   Pause,
   Play,
   RefreshCw,
-  ShieldAlert,
   StepForward,
-  Trophy,
   X,
 } from "lucide-react"
 import { Link } from "@/lib/router"
@@ -555,10 +551,9 @@ export default function ReplayStudioPage() {
           <button
             type="button"
             onClick={() => setRulesOpen(true)}
-            className="inline-flex h-6.5 items-center gap-1 rounded-[5px] border border-line bg-paper px-2 text-[11.5px] font-medium text-secondary hover:border-mineral hover:text-ink transition-colors whitespace-nowrap"
+            className="inline-flex h-6.5 items-center rounded-[5px] border border-line bg-surface px-2 text-[11.5px] font-medium text-secondary hover:border-line-strong hover:text-ink transition-colors whitespace-nowrap"
           >
-            <BookOpen className="h-3 w-3 text-mineral" aria-hidden="true" />
-            <span>Luật chơi &amp; Điểm</span>
+            Luật chơi &amp; Điểm
           </button>
         </div>
 
@@ -737,20 +732,20 @@ export default function ReplayStudioPage() {
           {result && (
             <section
               aria-label="Kết quả chấm điểm và lật bài mã cổ phiếu"
-              className="px-5 py-3.5 border-b border-line bg-paper/75 flex flex-wrap items-center justify-between gap-4 shrink-0"
+              className="px-5 py-3 border-b border-line bg-paper/55 flex flex-wrap items-center justify-between gap-4 shrink-0"
             >
-              <div className="flex items-center gap-3.5 min-w-0">
+              <div className="flex items-center gap-4 min-w-0">
                 <span
-                  className={`grid h-11 min-w-[44px] px-2 shrink-0 place-items-center rounded-[10px] border font-mono font-bold ${
-                    result.forfeited ? "text-[11px]" : "text-[20px]"
+                  className={`inline-flex items-center justify-center min-w-[38px] px-2 h-9 shrink-0 rounded-[6px] border font-mono font-bold ${
+                    result.forfeited ? "text-[11px]" : "text-[18px]"
                   } ${GRADE_STYLE[result.run.grade] ?? GRADE_STYLE.B}`}
                 >
-                  {result.forfeited ? "BỎ CUỘC" : result.run.grade}
+                  {result.forfeited ? "Bỏ cuộc" : result.run.grade}
                 </span>
                 <div className="min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h2 className="text-[14.5px] font-semibold text-ink">
-                      Lật bài:{" "}
+                  <div className="flex items-baseline gap-2 flex-wrap">
+                    <h2 className="text-[14px] font-semibold text-ink">
+                      Lật bài{" "}
                       <span className="font-mono font-bold text-mineral">{result.reveal.symbol}</span>
                     </h2>
                     {result.reveal.stockName &&
@@ -761,37 +756,36 @@ export default function ReplayStudioPage() {
                         </span>
                       )}
                     <span className="font-mono text-[11.5px] text-muted tnum">
-                      ({fmtFullDateVi(result.reveal.startDate)} – {fmtFullDateVi(result.reveal.endDate)})
+                      {fmtFullDateVi(result.reveal.startDate)} – {fmtFullDateVi(result.reveal.endDate)}
                     </span>
                     <span
-                      className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium border ${
-                        result.qualifiedForLeaderboard
-                          ? "border-gain/35 bg-gain/10 text-gain"
-                          : "border-line bg-soft text-secondary"
+                      className={`text-[11.5px] font-medium ${
+                        result.qualifiedForLeaderboard ? "text-gain" : "text-muted"
                       }`}
                     >
+                      ·{" "}
                       {result.forfeited
-                        ? "Bỏ cuộc sớm · Không tính Top"
+                        ? "Bỏ cuộc sớm (không tính Top)"
                         : result.qualifiedForLeaderboard
                           ? "Đã ghi danh Top điểm cao"
-                          : "Cần ≥ 2 lệnh để ghi danh Top"}
+                          : "Cần ≥ 2 lệnh để vào Top"}
                     </span>
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[12px] tnum">
                     <span>
-                      Bạn:{" "}
+                      Bạn{" "}
                       <strong className={result.run.returnPct >= 0 ? "text-gain" : "text-loss"}>
                         {signedPctVi(result.run.returnPct, 2)}
                       </strong>
                     </span>
                     <span>
-                      Mua &amp; Giữ:{" "}
+                      Mua &amp; Giữ{" "}
                       <strong className={result.run.buyHoldPct >= 0 ? "text-ink" : "text-loss"}>
                         {signedPctVi(result.run.buyHoldPct, 2)}
                       </strong>
                     </span>
                     <span>
-                      Alpha:{" "}
+                      Alpha{" "}
                       <strong className={result.run.alphaPct >= 0 ? "text-gain" : "text-loss"}>
                         {signedPctVi(result.run.alphaPct, 2)}
                       </strong>
@@ -806,57 +800,52 @@ export default function ReplayStudioPage() {
               <div className="flex items-center gap-2 shrink-0">
                 <Link
                   to={`/trade?symbol=${encodeURIComponent(result.reveal.symbol)}`}
-                  className="inline-flex h-8.5 items-center gap-1 rounded-[7px] border border-line-strong bg-surface px-3 text-[12px] font-medium text-ink hover:border-mineral hover:text-mineral transition-colors"
+                  className="inline-flex h-8 items-center gap-1 rounded-[6px] border border-line-strong bg-surface px-3 text-[12px] font-medium text-ink hover:border-ink transition-colors"
                 >
-                  <span>Xem {result.reveal.symbol} hiện tại</span>
+                  <span>Xem {result.reveal.symbol}</span>
                   <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
                 </Link>
                 <button
                   type="button"
                   onClick={() => void startNewGame(scenario, barsToPlay)}
-                  className="btn-primary-tone inline-flex h-8.5 items-center gap-1.5 rounded-[7px] px-3.5 text-[12px] font-semibold"
+                  className="btn-primary-tone inline-flex h-8 items-center rounded-[6px] px-3.5 text-[12px] font-semibold"
                 >
-                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Chơi ván mới</span>
+                  Chơi ván mới
                 </button>
               </div>
             </section>
           )}
 
-          {/* Free Daily Limit Reached State */}
+          {/* Free Daily Limit Reached State — calm frameless editorial notice */}
           {dailyLimitReached && !session ? (
             <div className="flex-1 flex items-center justify-center p-6">
-              <div className="w-full max-w-[500px] rounded-[12px] border border-line-strong bg-paper p-6 space-y-4 text-center">
-                <div className="mx-auto grid h-11 w-11 place-items-center rounded-[10px] border border-gold/35 bg-gold/10 text-gold">
-                  <Lock className="h-5 w-5" aria-hidden="true" />
-                </div>
+              <div className="w-full max-w-[460px] space-y-4">
                 <div className="space-y-1.5">
-                  <h2 className="text-[16px] font-semibold text-ink">
-                    Đã dùng hết {entitlements?.dailyLimit ?? 3}/{entitlements?.dailyLimit ?? 3} ván Phòng tập Nến hôm nay
+                  <h2 className="text-[16px] font-semibold tracking-[-0.015em] text-ink">
+                    Đã dùng hết {entitlements?.dailyLimit ?? 3}/{entitlements?.dailyLimit ?? 3} ván hôm nay
                   </h2>
                   <p className="text-[12.5px] text-secondary leading-relaxed">
-                    Lượt tập miễn phí sẽ tự động làm mới vào{" "}
-                    <strong className="font-mono text-ink">
+                    Lượt miễn phí sẽ làm mới vào{" "}
+                    <span className="font-mono font-medium text-ink">
                       {entitlements ? fmtResetTimeVi(entitlements.nextResetAtIso) : "00:00 ngày mai"}
-                    </strong>
-                    . Nâng cấp <strong className="text-ink">Pro (75.000 ₫/tháng)</strong> để luyện tập không giới hạn, mở khóa toàn bộ sóng 2022–2024, độ dài 60P/90P và đặt sẵn Cắt lỗ / Chốt lời tự động.
+                    </span>
+                    . Gói Pro (75.000 ₫/tháng) mở không giới hạn số ván, toàn bộ kịch bản 2022–2024, độ dài 60P/90P và SL/TP tự động.
                   </p>
                 </div>
-                <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                <div className="flex flex-wrap items-center gap-2.5 pt-1">
                   <Link
                     to="/billing"
-                    className="btn-primary-tone inline-flex h-9 items-center gap-1.5 rounded-[8px] px-4 text-[12.5px] font-semibold"
+                    className="btn-primary-tone inline-flex h-8.5 items-center gap-1 rounded-[6px] px-4 text-[12.5px] font-semibold"
                   >
                     <span>Nâng cấp gói Pro</span>
-                    <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
+                    <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
                   </Link>
                   <button
                     type="button"
                     onClick={() => setPageTab("history")}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-[8px] border border-line-strong bg-surface px-3.5 text-[12.5px] font-medium text-ink hover:bg-soft transition-colors"
+                    className="inline-flex h-8.5 items-center rounded-[6px] border border-line-strong bg-surface px-3.5 text-[12.5px] font-medium text-ink hover:bg-soft transition-colors"
                   >
-                    <History className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Xem lịch sử ván tập</span>
+                    Xem lịch sử ván tập
                   </button>
                 </div>
               </div>
@@ -1033,47 +1022,58 @@ export default function ReplayStudioPage() {
 
               {/* RIGHT PANE: Practice 1B Account, Order Ticket, Auto SL/TP & Trade Log */}
               <aside className="flex flex-col min-w-0 bg-surface overflow-y-auto">
-                {/* NAV Summary */}
-                <div className="px-4 py-3.5 border-b border-line space-y-2.5">
-                  <div className="flex items-baseline justify-between gap-2">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-                      NAV ván tập
-                    </span>
-                    <span
-                      className={`font-mono text-[12px] font-semibold tnum ${
-                        liveState.returnPct >= 0 ? "text-gain" : "text-loss"
-                      }`}
-                    >
-                      {signedPctVi(liveState.returnPct, 2)}
-                    </span>
-                  </div>
-                  <div className="font-mono text-[21px] font-bold text-ink tracking-tight tnum">
-                    {fmtVnd(liveState.nav)}
-                  </div>
-                  <div className="grid grid-cols-2 gap-2 text-[11.5px]">
-                    <div className="rounded-[7px] border border-line bg-paper/65 px-2.5 py-1.5">
-                      <div className="text-[10.5px] text-muted">Sức mua tiền mặt</div>
-                      <div className="mt-0.5 font-mono font-semibold text-ink tnum">
-                        {fmtVnd(liveState.cash)}
-                      </div>
-                    </div>
-                    <div className="rounded-[7px] border border-line bg-paper/65 px-2.5 py-1.5">
-                      <div className="text-[10.5px] text-muted">
-                        Đang giữ ({liveState.pendingT2Shares > 0 ? "Chờ T+2.5" : "Sẵn sàng"})
-                      </div>
-                      <div className="mt-0.5 font-mono font-semibold text-ink tnum">
-                        {fmt(liveState.shares)} CP
-                      </div>
-                    </div>
-                  </div>
-                  {liveState.shares > 0 && (
-                    <div className="flex items-center justify-between text-[11px] font-mono text-secondary tnum">
-                      <span>Giá vốn: {fmt(Math.round(liveState.avgCost))} ₫</span>
-                      <span>
-                        Khả dụng: <strong className="text-ink">{fmt(liveState.sellableShares)}</strong>
+                {/* NAV Summary — frameless ledger style matching /trade & /portfolio */}
+                <div className="px-4 py-3.5 border-b border-line space-y-3">
+                  <div>
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-[12px] font-medium text-muted">
+                        Tài sản ván tập
+                      </span>
+                      <span
+                        className={`font-mono text-[12px] font-semibold tnum ${
+                          liveState.returnPct > 0
+                            ? "text-gain"
+                            : liveState.returnPct < 0
+                              ? "text-loss"
+                              : "text-secondary"
+                        }`}
+                      >
+                        {signedPctVi(liveState.returnPct, 2)}
                       </span>
                     </div>
-                  )}
+                    <div className="mt-1 text-[22px] font-semibold leading-none tracking-[-0.02em] text-ink">
+                      {fmtVnd(liveState.nav)}
+                    </div>
+                  </div>
+
+                  <dl className="pt-2.5 border-t border-line/80 space-y-1.5 text-[12px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-muted">Sức mua tiền mặt</dt>
+                      <dd className="font-mono font-medium text-ink tnum whitespace-nowrap">
+                        {fmtVnd(liveState.cash)}
+                      </dd>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-muted">
+                        Đang giữ
+                        {liveState.pendingT2Shares > 0 && (
+                          <span className="ml-1 text-[11px] text-warning">(chờ T+2.5)</span>
+                        )}
+                      </dt>
+                      <dd className="font-mono font-medium text-ink tnum whitespace-nowrap">
+                        {fmt(liveState.shares)} CP
+                      </dd>
+                    </div>
+                    {liveState.shares > 0 && (
+                      <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                        <dt className="text-muted">Giá vốn · Khả dụng</dt>
+                        <dd className="font-mono text-secondary tnum whitespace-nowrap">
+                          {fmt(Math.round(liveState.avgCost))} ₫ ·{" "}
+                          <span className="font-medium text-ink">{fmt(liveState.sellableShares)}</span>
+                        </dd>
+                      </div>
+                    )}
+                  </dl>
                 </div>
 
                 {/* Order Ticket */}
@@ -1174,20 +1174,18 @@ export default function ReplayStudioPage() {
                   )}
                 </div>
 
-                {/* Auto SL / TP Control Box (Pro/Premium active; Free locked cleanly) */}
+                {/* Auto SL / TP Control — frameless section without nested card or badge noise */}
                 <div className="px-4 py-3 border-b border-line space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted">
-                      <ShieldAlert className="h-3.5 w-3.5 text-mineral" aria-hidden="true" />
-                      <span>Cắt lỗ / Chốt lời tự động</span>
+                    <span className="text-[12px] font-semibold text-ink">
+                      Cắt lỗ / Chốt lời tự động
                     </span>
                     {!entitlements?.allowSltp && (
                       <Link
                         to="/billing"
-                        className="inline-flex items-center gap-1 rounded-full border border-gold/40 bg-gold/10 px-2 py-0.5 text-[10px] font-semibold text-gold hover:bg-gold/15"
+                        className="text-[11px] font-medium text-mineral hover:underline whitespace-nowrap"
                       >
-                        <Lock className="h-2.5 w-2.5" aria-hidden="true" />
-                        <span>PRO</span>
+                        Mở khóa Pro
                       </Link>
                     )}
                   </div>
@@ -1196,7 +1194,7 @@ export default function ReplayStudioPage() {
                     <div className="space-y-2">
                       <div className="grid grid-cols-2 gap-2">
                         <div>
-                          <div className="flex items-center justify-between text-[10.5px] text-muted mb-1">
+                          <div className="flex items-center justify-between text-[11px] text-muted mb-1">
                             <span>Cắt lỗ (SL)</span>
                             {currentCandle && (
                               <button
@@ -1222,7 +1220,7 @@ export default function ReplayStudioPage() {
                           />
                         </div>
                         <div>
-                          <div className="flex items-center justify-between text-[10.5px] text-muted mb-1">
+                          <div className="flex items-center justify-between text-[11px] text-muted mb-1">
                             <span>Chốt lời (TP)</span>
                             {currentCandle && (
                               <button
@@ -1253,9 +1251,9 @@ export default function ReplayStudioPage() {
                           type="button"
                           disabled={Boolean(result) || savingSltp}
                           onClick={() => void handleSaveSltp()}
-                          className="flex-1 h-7.5 rounded-[6px] border border-line-strong bg-paper text-[11.5px] font-medium text-ink hover:border-mineral hover:text-mineral disabled:opacity-45 transition-colors"
+                          className="flex-1 h-7.5 rounded-[6px] border border-line-strong bg-surface text-[11.5px] font-medium text-ink hover:bg-soft disabled:opacity-45 transition-colors"
                         >
-                          {savingSltp ? "Đang lưu..." : "Áp dụng SL/TP lên chart"}
+                          {savingSltp ? "Đang lưu..." : "Áp dụng SL/TP"}
                         </button>
                         {(liveState.stopLossPrice || liveState.takeProfitPrice) && (
                           <button
@@ -1270,78 +1268,69 @@ export default function ReplayStudioPage() {
                       </div>
                     </div>
                   ) : (
-                    <div className="rounded-[7px] border border-line bg-paper/55 px-3 py-2 flex items-center justify-between gap-2 text-[11.5px]">
-                      <span className="text-secondary">
-                        Tự động quét giá SL/TP khi hàng về T+2.5
-                      </span>
-                      <Link
-                        to="/billing"
-                        className="font-semibold text-mineral hover:underline whitespace-nowrap"
-                      >
-                        Mở khóa →
-                      </Link>
-                    </div>
+                    <p className="text-[11.5px] text-secondary leading-relaxed">
+                      Tự động quét mức cắt lỗ và chốt lời mỗi phiên mới sau khi hàng về T+2.5.
+                    </p>
                   )}
                 </div>
 
-                {/* Executed Trade Log */}
+                {/* Executed Trade Log — clean aligned tabular ledger */}
                 <div className="flex-1 min-h-[140px] flex flex-col">
-                  <div className="px-4 py-2 border-b border-line bg-paper/45 flex items-center justify-between">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-                      Lệnh trong ván ({liveState.executedTrades.length})
+                  <div className="px-4 py-2.5 border-b border-line flex items-baseline justify-between">
+                    <span className="text-[12px] font-semibold text-ink">
+                      Lệnh trong ván
+                    </span>
+                    <span className="font-mono text-[11px] text-muted tnum">
+                      {liveState.executedTrades.length}
                     </span>
                   </div>
-                  <div className="flex-1 overflow-y-auto divide-y divide-line">
+                  <div className="flex-1 overflow-y-auto">
                     {liveState.executedTrades.length === 0 ? (
-                      <div className="px-4 py-6 text-center text-[11.5px] text-muted">
-                        Chưa có lệnh nào trong ván này. Bấm MUA khi thấy tín hiệu đẹp; sau 2 phiên (T+2.5) sẽ bán được.
-                      </div>
+                      <p className="px-4 py-5 text-[12px] text-muted leading-relaxed">
+                        Chưa có lệnh khớp. Hàng mua về tài khoản sau 2 phiên theo luật T+2.5.
+                      </p>
                     ) : (
-                      [...liveState.executedTrades].reverse().map((t, idx) => (
-                        <div
-                          key={`${t.barIndex}-${idx}`}
-                          className="px-4 py-2 flex items-center justify-between gap-2 font-mono text-[11.5px] tnum"
-                        >
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span
-                              className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                                t.side === "BUY"
-                                  ? "bg-gain/15 text-gain"
-                                  : "bg-loss/15 text-loss"
-                              }`}
-                            >
-                              {t.side === "BUY" ? "MUA" : "BÁN"}
-                            </span>
-                            {t.trigger === "STOP_LOSS" && (
-                              <span className="rounded bg-loss/15 px-1 py-0.5 text-[9.5px] font-bold text-loss">
-                                SL
-                              </span>
-                            )}
-                            {t.trigger === "TAKE_PROFIT" && (
-                              <span className="rounded bg-gain/15 px-1 py-0.5 text-[9.5px] font-bold text-gain">
-                                TP
-                              </span>
-                            )}
-                            <span className="text-ink font-medium">{fmt(t.quantity)}</span>
-                            <span className="text-muted">@ {fmt(t.price)}</span>
-                          </div>
-                          <div className="text-right shrink-0">
-                            {t.pnlPct != null ? (
-                              <span
-                                className={
-                                  t.pnlPct >= 0
-                                    ? "text-gain font-semibold"
-                                    : "text-loss font-semibold"
-                                }
+                      <table className="w-full text-[11.5px] font-mono tnum">
+                        <tbody className="divide-y divide-line">
+                          {[...liveState.executedTrades].reverse().map((t, idx) => (
+                            <tr key={`${t.barIndex}-${idx}`}>
+                              <td className="py-2 pl-4 pr-2 text-muted whitespace-nowrap">
+                                P{t.barIndex + 1}
+                              </td>
+                              <td
+                                className={`py-2 px-1.5 font-sans font-semibold whitespace-nowrap ${
+                                  t.side === "BUY" ? "text-gain" : "text-loss"
+                                }`}
                               >
-                                {signedPctVi(t.pnlPct, 1)}
-                              </span>
-                            ) : (
-                              <span className="text-muted">P{t.barIndex + 1}</span>
-                            )}
-                          </div>
-                        </div>
-                      ))
+                                {t.side === "BUY" ? "Mua" : "Bán"}
+                                {t.trigger === "STOP_LOSS"
+                                  ? " (SL)"
+                                  : t.trigger === "TAKE_PROFIT"
+                                    ? " (TP)"
+                                    : ""}
+                              </td>
+                              <td className="py-2 px-1.5 text-right text-ink whitespace-nowrap">
+                                {fmt(t.quantity)} × {fmt(t.price)}
+                              </td>
+                              <td className="py-2 pr-4 pl-1.5 text-right whitespace-nowrap">
+                                {t.pnlPct != null ? (
+                                  <span
+                                    className={
+                                      t.pnlPct >= 0
+                                        ? "text-gain font-semibold"
+                                        : "text-loss font-semibold"
+                                    }
+                                  >
+                                    {signedPctVi(t.pnlPct, 1)}
+                                  </span>
+                                ) : (
+                                  <span className="text-muted">—</span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
                     )}
                   </div>
                 </div>
@@ -1397,8 +1386,7 @@ export default function ReplayStudioPage() {
               ))}
             </div>
           ) : !historyData || historyData.runs.length === 0 ? (
-            <div className="flex-1 flex flex-col items-center justify-center p-12 text-center space-y-2">
-              <History className="h-8 w-8 text-muted" strokeWidth={1.5} aria-hidden="true" />
+            <div className="flex-1 flex flex-col items-center justify-center p-12 text-center space-y-1.5">
               <p className="text-[13.5px] font-medium text-ink">Chưa có ván thực tập nào được lưu</p>
               <p className="text-[12px] text-secondary max-w-sm">
                 Đi trọn vẹn 100% số phiên ở tab Thực chiến để nhận hạng S/A/B/C/D và ghi danh lên Top điểm cao.
@@ -1501,8 +1489,7 @@ export default function ReplayStudioPage() {
               ))}
             </div>
           ) : !lbData || lbData.entries.length === 0 ? (
-            <div className="flex-1 flex flex-col items-center justify-center p-12 text-center space-y-2">
-              <Trophy className="h-8 w-8 text-gold" strokeWidth={1.5} aria-hidden="true" />
+            <div className="flex-1 flex flex-col items-center justify-center p-12 text-center space-y-1.5">
               <p className="text-[13.5px] font-medium text-ink">Chưa có kỷ lục Phòng tập Nến hợp lệ</p>
               <p className="text-[12px] text-secondary max-w-sm">
                 Hoàn thành trọn vẹn 100% ván tập với ít nhất 2 lệnh khớp để ghi danh lên bảng điểm cao toàn sàn.

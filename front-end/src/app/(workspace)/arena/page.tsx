@@ -5,13 +5,11 @@ import dynamic from "next/dynamic"
 import {
   ArrowLeft,
   ArrowUpRight,
-  BookOpen,
   Cpu,
   Eye,
   EyeOff,
   RefreshCw,
   Search,
-  ShieldCheck,
   Swords,
   Trophy,
   X,
@@ -210,10 +208,9 @@ export default function ArenaPage() {
           <button
             type="button"
             onClick={() => setRulesOpen(true)}
-            className="inline-flex h-7.5 items-center gap-1.5 rounded-[6px] border border-line px-2.5 text-[12px] font-medium text-ink-2 hover:border-ink hover:text-ink transition-colors"
+            className="inline-flex h-7.5 items-center rounded-[6px] border border-line px-2.5 text-[12px] font-medium text-ink-2 hover:border-ink hover:text-ink transition-colors"
           >
-            <BookOpen className="h-3.5 w-3.5 text-mineral" aria-hidden="true" />
-            <span className="hidden sm:inline">Thể lệ</span>
+            Thể lệ
           </button>
           {user && (
             <button
@@ -360,13 +357,13 @@ export default function ArenaPage() {
           )}
         </section>
 
-        {/* Right 4 cols: Crisp Side-by-Side Scorecard */}
+        {/* Right 4 cols: Frameless Accounting Scorecard (zero nested cards) */}
         <section
           aria-label={`Bảng đối chiếu chỉ số với ${activeOpponentName}`}
-          className="lg:col-span-4 min-w-0 px-5 py-4 flex flex-col justify-between gap-4 bg-paper/35"
+          className="lg:col-span-4 min-w-0 flex flex-col justify-between bg-surface"
         >
-          <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
+          <div>
+            <div className="px-5 py-3.5 border-b border-line flex items-center justify-between gap-2">
               <h2 className="text-[13.5px] font-semibold text-ink truncate">
                 Đối chiếu hai tài khoản 1 tỷ
               </h2>
@@ -390,40 +387,44 @@ export default function ArenaPage() {
               )}
             </div>
 
-            <div className="rounded-[9px] border border-line bg-surface overflow-x-auto">
-              <table className="w-full text-[11.5px]">
+            <div className="overflow-x-auto">
+              <table className="w-full text-[12px]">
                 <thead>
-                  <tr className="bg-soft text-[10px] font-semibold uppercase tracking-wider text-muted border-b border-line">
-                    <th className="py-2 px-2.5 text-left">Chỉ tiêu</th>
-                    <th className="py-2 px-2.5 text-right text-gain">Bạn</th>
-                    <th className="py-2 px-2.5 text-right text-mineral max-w-[120px] truncate">
+                  <tr className="border-b border-line bg-paper/55 text-[10.5px] font-medium text-muted">
+                    <th className="py-2 pl-5 pr-2 text-left font-medium">Chỉ tiêu</th>
+                    <th className="py-2 px-2 text-right font-semibold text-gain">Bạn</th>
+                    <th className="py-2 pr-5 pl-2 text-right font-semibold text-mineral max-w-[125px] truncate">
                       {activeOpponentShort}
                     </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line font-mono tnum">
                   <tr>
-                    <td className="py-2 px-2.5 font-sans text-secondary whitespace-nowrap">NAV hiện tại</td>
-                    <td className="py-2 px-2.5 text-right text-[11px] font-semibold text-ink whitespace-nowrap">
+                    <td className="py-2.5 pl-5 pr-2 font-sans text-secondary whitespace-nowrap">
+                      NAV hiện tại
+                    </td>
+                    <td className="py-2.5 px-2 text-right text-[11.5px] font-semibold text-ink whitespace-nowrap">
                       {fmtVnd(h2h?.myNav ?? leaderboard?.me?.navVnd ?? 1_000_000_000)}
                     </td>
-                    <td className="py-2 px-2.5 text-right text-[11px] font-semibold text-ink whitespace-nowrap">
+                    <td className="py-2.5 pr-5 pl-2 text-right text-[11.5px] font-semibold text-ink whitespace-nowrap">
                       {fmtVnd(h2h?.aiNav ?? leaderboard?.aiFund?.navVnd ?? 1_000_000_000)}
                     </td>
                   </tr>
                   <tr>
-                    <td className="py-2 px-2.5 font-sans text-secondary whitespace-nowrap">
-                      {period === "all" ? "Tỷ suất toàn kỳ" : `Tỷ suất ${period === "30d" ? "30 ngày" : "90 ngày"}`}
+                    <td className="py-2.5 pl-5 pr-2 font-sans text-secondary whitespace-nowrap">
+                      {period === "all"
+                        ? "Tỷ suất toàn kỳ"
+                        : `Tỷ suất ${period === "30d" ? "30 ngày" : "90 ngày"}`}
                     </td>
                     <td
-                      className={`py-2 px-2.5 text-right font-semibold whitespace-nowrap ${
+                      className={`py-2.5 px-2 text-right font-semibold whitespace-nowrap ${
                         (h2h?.myReturnPct ?? 0) >= 0 ? "text-gain" : "text-loss"
                       }`}
                     >
                       {signedPctVi(h2h?.myReturnPct ?? leaderboard?.me?.returnPct ?? 0, 2)}
                     </td>
                     <td
-                      className={`py-2 px-2.5 text-right font-semibold whitespace-nowrap ${
+                      className={`py-2.5 pr-5 pl-2 text-right font-semibold whitespace-nowrap ${
                         (h2h?.aiReturnPct ?? 0) >= 0 ? "text-mineral" : "text-loss"
                       }`}
                     >
@@ -431,47 +432,54 @@ export default function ArenaPage() {
                     </td>
                   </tr>
                   <tr>
-                    <td className="py-2 px-2.5 font-sans text-secondary whitespace-nowrap">Hiệu quả R/DD</td>
-                    <td className="py-2 px-2.5 text-right font-semibold text-ink whitespace-nowrap">
+                    <td className="py-2.5 pl-5 pr-2 font-sans text-secondary whitespace-nowrap">
+                      Hiệu quả R/DD
+                    </td>
+                    <td className="py-2.5 px-2 text-right font-semibold text-ink whitespace-nowrap">
                       {fmtRiskScore(myRiskScore)}
                     </td>
-                    <td className="py-2 px-2.5 text-right font-semibold text-mineral whitespace-nowrap">
+                    <td className="py-2.5 pr-5 pl-2 text-right font-semibold text-mineral whitespace-nowrap">
                       {fmtRiskScore(opponentRiskScore)}
                     </td>
                   </tr>
                   <tr>
-                    <td className="py-2 px-2.5 font-sans text-secondary whitespace-nowrap">Lệnh trong kỳ</td>
-                    <td className="py-2 px-2.5 text-right text-ink whitespace-nowrap">
+                    <td className="py-2.5 pl-5 pr-2 font-sans text-secondary whitespace-nowrap">
+                      Lệnh trong kỳ
+                    </td>
+                    <td className="py-2.5 px-2 text-right text-ink whitespace-nowrap">
                       {h2h?.myTrades ?? leaderboard?.me?.totalTrades ?? 0}
                     </td>
-                    <td className="py-2 px-2.5 text-right text-ink whitespace-nowrap">{opponentTrades}</td>
+                    <td className="py-2.5 pr-5 pl-2 text-right text-ink whitespace-nowrap">
+                      {opponentTrades}
+                    </td>
                   </tr>
                   <tr>
-                    <td className="py-2 px-2.5 font-sans text-secondary whitespace-nowrap">Vị thế đang mở</td>
-                    <td className="py-2 px-2.5 text-right text-ink whitespace-nowrap">
+                    <td className="py-2.5 pl-5 pr-2 font-sans text-secondary whitespace-nowrap">
+                      Vị thế đang mở
+                    </td>
+                    <td className="py-2.5 px-2 text-right text-ink whitespace-nowrap">
                       {leaderboard?.me?.openPositionsCount ?? 0} mã
                     </td>
-                    <td className="py-2 px-2.5 text-right text-ink whitespace-nowrap">{opponentOpenPositions} mã</td>
+                    <td className="py-2.5 pr-5 pl-2 text-right text-ink whitespace-nowrap">
+                      {opponentOpenPositions} mã
+                    </td>
                   </tr>
                 </tbody>
               </table>
             </div>
           </div>
 
-          <div className="rounded-[9px] border border-line bg-surface px-3.5 py-3 flex items-start gap-2.5 text-[12px] text-secondary">
-            <ShieldCheck className="h-4 w-4 text-teal shrink-0 mt-0.5" aria-hidden="true" />
-            <p className="leading-relaxed">
-              Vốn gốc <strong className="text-ink">1 tỷ ₫</strong> cố định theo giá HOSE thực &amp; luật T+2.5. Kỳ 30/90 ngày tính từ NAV đầu kỳ; đủ{" "}
-              <strong className="text-ink">{leaderboard?.qualifyMinTrades ?? 3} lệnh khớp</strong> để nhận danh hiệu.{" "}
-              <button
-                type="button"
-                onClick={() => setRulesOpen(true)}
-                className="font-medium text-mineral hover:underline"
-              >
-                Xem thể lệ →
-              </button>
-            </p>
-          </div>
+          <p className="px-5 py-3 border-t border-line text-[11.5px] leading-relaxed text-muted">
+            Vốn gốc <span className="font-medium text-ink">1 tỷ ₫</span> cố định, khớp theo giá HOSE thực &amp; luật T+2.5. Kỳ 30/90 ngày tính từ NAV đầu kỳ; tối thiểu{" "}
+            <span className="font-medium text-ink">{leaderboard?.qualifyMinTrades ?? 3} lệnh khớp</span> để xếp danh hiệu.{" "}
+            <button
+              type="button"
+              onClick={() => setRulesOpen(true)}
+              className="font-medium text-mineral hover:underline"
+            >
+              Xem thể lệ
+            </button>
+          </p>
         </section>
       </div>
 
@@ -749,14 +757,14 @@ export default function ArenaPage() {
 
                       <td className="py-3 px-3 text-right hidden sm:table-cell whitespace-nowrap">
                         <span
-                          className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-medium whitespace-nowrap ${
+                          className={`text-[12px] font-medium whitespace-nowrap ${
                             row.isAiFund
-                              ? "border-mineral/35 bg-mineral/12 text-mineral"
+                              ? "text-mineral font-semibold"
                               : row.beatsAi && row.qualified
-                                ? "border-gain/35 bg-gain/12 text-gain"
+                                ? "text-gain font-semibold"
                                 : row.qualified
-                                  ? "border-line-strong bg-soft text-ink-2"
-                                  : "border-line bg-paper text-muted"
+                                  ? "text-ink-2"
+                                  : "text-muted"
                           }`}
                         >
                           {row.tierBadge}

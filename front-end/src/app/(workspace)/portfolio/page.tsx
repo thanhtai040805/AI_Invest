@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { ArrowUpDown, RefreshCw, SlidersHorizontal, Trophy } from "lucide-react"
+import { ArrowUpDown, RefreshCw, SlidersHorizontal } from "lucide-react"
 import { Link } from "@/lib/router"
 import { portfolioApi, workspaceApi } from "@/lib/api"
 import { arenaApi } from "@/lib/api/arena"
@@ -569,11 +569,10 @@ export default function Portfolio() {
         >
           {/* Quiet 1-line Head-to-Head Arena Strip vs 12 AI Agents Fund */}
           {arenaH2hResource.data && (
-            <div className="px-5 py-2 border-b border-[var(--color-line)] bg-[var(--color-paper)]/55 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[12px]">
+            <div className="px-5 py-2 border-b border-[var(--color-line)] bg-[var(--color-paper)]/45 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[12px]">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
-                <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--color-ink)]">
-                  <Trophy className="h-3.5 w-3.5 text-[var(--color-gold)]" aria-hidden="true" />
-                  <span>Đấu trường 1 Tỷ vs Quỹ 12 AI Agents:</span>
+                <span className="font-semibold text-[var(--color-ink)]">
+                  Đấu trường 1 Tỷ
                 </span>
                 <span className="font-mono tnum text-[var(--color-ink-2)]">
                   Bạn{" "}
@@ -589,7 +588,7 @@ export default function Portfolio() {
                 </span>
                 <span className="text-[var(--color-line-strong)]">·</span>
                 <span className="font-mono tnum text-[var(--color-ink-2)]">
-                  Quỹ AI{" "}
+                  Quỹ 12 AI{" "}
                   <strong className="text-[var(--color-mineral)]">
                     {signedPctVi(arenaH2hResource.data.aiReturnPct, 2)}
                   </strong>
@@ -607,7 +606,7 @@ export default function Portfolio() {
                 </span>
                 {arenaH2hResource.data.myRank && (
                   <span className="hidden md:inline font-mono tnum text-[var(--color-muted)]">
-                    (Hạng #{arenaH2hResource.data.myRank}/{arenaH2hResource.data.totalCompetitors})
+                    · Hạng #{arenaH2hResource.data.myRank}/{arenaH2hResource.data.totalCompetitors}
                   </span>
                 )}
               </div>

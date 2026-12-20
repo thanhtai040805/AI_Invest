@@ -18,7 +18,6 @@ import {
   Newspaper,
   Plus,
   Search,
-  ShieldCheck,
   Smile,
   Tag,
   X,
@@ -882,18 +881,17 @@ export function CreatePostModal({
             )}
 
             {!isEdit && verifiedPreview?.data && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-teal/30 bg-teal/[0.06] px-3 py-2 text-[12px]">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-line bg-paper/70 px-3 py-2 text-[12px]">
                 <label className="inline-flex items-center gap-2 cursor-pointer select-none">
                   <input
                     type="checkbox"
                     checked={attachVerifiedPosition}
                     onChange={(e) => setAttachVerifiedPosition(e.target.checked)}
-                    className="h-3.5 w-3.5 rounded accent-teal"
+                    className="h-3.5 w-3.5 rounded accent-mineral"
                   />
-                  <ShieldCheck className="h-4 w-4 text-teal shrink-0" aria-hidden="true" />
                   <span className="font-medium text-ink">
-                    Đính kèm thẻ vị thế xác thực{" "}
-                    <span className="font-mono font-bold">${verifiedPreview.data.symbol}</span>
+                    Đính kèm vị thế xác thực{" "}
+                    <span className="font-mono font-semibold">${verifiedPreview.data.symbol}</span>
                   </span>
                 </label>
                 <span className="font-mono tnum text-[11.5px] text-secondary">

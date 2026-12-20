@@ -361,17 +361,14 @@ export function WatchlistPanel({ activeSymbol, onSelectSymbol, compact = false }
             ))}
           </div>
         ) : symbols.length === 0 ? (
-          <div className="px-6 py-14 text-center space-y-2">
-            <div className="mx-auto grid h-10 w-10 place-items-center rounded-full bg-soft border border-line text-muted">
-              <Star className="h-4.5 w-4.5" strokeWidth={1.6} aria-hidden="true" />
-            </div>
+          <div className="px-6 py-12 text-center space-y-2">
             <p className="text-[13.5px] font-semibold text-ink">
               {activeList
                 ? `Danh sách "${activeList.name}" chưa có mã nào`
-                : "Bạn chưa có danh sách theo dõi nào"}
+                : "Chưa có danh sách theo dõi nào"}
             </p>
             <p className="text-[12px] text-secondary max-w-sm mx-auto">
-              Gõ mã cổ phiếu HOSE ở ô phía trên (VD: FPT, HPG, MBB, VCB) để gom các mã quan tâm và theo dõi giá trực tiếp.
+              Gõ mã cổ phiếu HOSE ở ô phía trên để gom các mã quan tâm và theo dõi giá trực tiếp.
             </p>
             <div className="pt-2 flex flex-wrap justify-center gap-1.5">
               {["FPT", "HPG", "MBB", "VCB", "MWG"].map((sym) => (
@@ -379,7 +376,7 @@ export function WatchlistPanel({ activeSymbol, onSelectSymbol, compact = false }
                   key={sym}
                   type="button"
                   onClick={() => void handleAddSymbol(sym)}
-                  className="inline-flex items-center gap-1 rounded-full border border-line bg-paper px-2.5 py-1 font-mono text-[11.5px] font-semibold text-ink hover:border-mineral hover:text-mineral transition-colors"
+                  className="inline-flex items-center gap-1 rounded-[6px] border border-line bg-surface px-2.5 py-1 font-mono text-[11.5px] font-semibold text-ink hover:border-mineral hover:text-mineral transition-colors"
                 >
                   <Plus className="h-3 w-3" aria-hidden="true" />
                   {sym}
