@@ -63,7 +63,7 @@ export default async function TopFactorsRankingPage() {
       <ToolsSubHeader activeTab="rankings" metaText={metaText} />
 
       <div className="flex-1">
-        <TopFactorsClient scan={scan} />
+        <TopFactorsClient stocks={qualified} />
       </div>
 
       <footer className="border-t border-line bg-paper/30 px-5 py-3 text-[12px] text-secondary flex flex-wrap items-center justify-between gap-2">

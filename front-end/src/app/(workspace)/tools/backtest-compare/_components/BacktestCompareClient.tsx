@@ -7,6 +7,7 @@ import { stockApi } from "@/lib/api"
 import { useResource } from "@/lib/api/use-resource"
 import {
   computeBacktestSimulation,
+  pickTopLiquidSymbols,
   type BacktestCandle,
 } from "@/lib/tools/valuation-engine"
 import {
@@ -19,12 +20,12 @@ import {
   type ScreenerUniverseItem,
 } from "@/lib/seo/stock-seo-pure"
 
-const SAMPLE_TICKERS = ["FPT", "HPG", "VCB", "PTB", "MBB", "MWG", "SSI", "VNM"] as const
 const CAPITAL_PRESETS = [
   { label: "100 triệu", value: 100_000_000 },
   { label: "500 triệu", value: 500_000_000 },
   { label: "1 tỷ ₫", value: 1_000_000_000 },
 ] as const
+const SAVINGS_RATE_PRESETS = [4, 5, 6, 7, 8] as const
 const PERIOD_PRESETS = [
   { id: "3M", label: "3 Tháng", sessions: 63 },
   { id: "6M", label: "6 Tháng", sessions: 126 },
@@ -64,11 +65,15 @@ export function BacktestCompareClient({
   stocks,
   initialSymbol,
   initialPeriod,
+  initialCandles = [],
+  initialBenchCandles = [],
   aiFund,
 }: {
   stocks: ScreenerUniverseItem[]
   initialSymbol: string
   initialPeriod: PeriodId
+  initialCandles?: BacktestCandle[]
+  initialBenchCandles?: BacktestCandle[]
   aiFund: AgentPortfolioBenchmark | null
 }) {
   const bySymbol = useMemo(() => {
@@ -77,36 +82,58 @@ export function BacktestCompareClient({
     return map
   }, [stocks])
 
-  const [symbol, setSymbol] = useState(
-    bySymbol.has(initialSymbol) ? initialSymbol : stocks[0]?.symbol || "FPT",
-  )
-  const [inputVal, setInputVal] = useState(
-    bySymbol.has(initialSymbol) ? initialSymbol : stocks[0]?.symbol || "FPT",
-  )
+  const quickTickers = useMemo(() => pickTopLiquidSymbols(stocks, 8), [stocks])
+  const startSymbol = bySymbol.has(initialSymbol)
+    ? initialSymbol
+    : quickTickers[0] || stocks[0]?.symbol || ""
+
+  const [symbol, setSymbol] = useState(startSymbol)
+  const [inputVal, setInputVal] = useState(startSymbol)
   const [period, setPeriod] = useState<PeriodId>(initialPeriod)
   const [strategy, setStrategy] = useState<"lump_sum" | "dca_monthly">("lump_sum")
   const [capital, setCapital] = useState<number>(1_000_000_000)
+  const [savingsRatePct, setSavingsRatePct] = useState<number>(6)
   const [hoverIdx, setHoverIdx] = useState<number | null>(null)
   const [copiedSummary, setCopiedSummary] = useState(false)
 
   const ohlcvRes = useResource(
-    () => stockApi.ohlcv(symbol, { interval: "1D", limit: 320 }),
+    () => (symbol ? stockApi.ohlcv(symbol, { interval: "1D", limit: 320 }) : Promise.resolve([])),
     [symbol],
   )
   const vnIndexRes = useResource(
-    () => stockApi.ohlcv("VNINDEX", { interval: "1D", limit: 320 }).catch(() => null),
-    [],
+    () =>
+      initialBenchCandles.length > 0
+        ? Promise.resolve(null)
+        : stockApi.ohlcv("VNINDEX", { interval: "1D", limit: 320 }).catch(() => null),
+    [initialBenchCandles.length],
   )
 
-  const candles = useMemo(() => parseOhlcvResponse(ohlcvRes.data), [ohlcvRes.data])
-  const benchCandles = useMemo(() => parseOhlcvResponse(vnIndexRes.data), [vnIndexRes.data])
+  const candles = useMemo(() => {
+    const fetched = parseOhlcvResponse(ohlcvRes.data)
+    if (fetched.length >= 2) return fetched
+    if (symbol === startSymbol && initialCandles.length >= 2) return initialCandles
+    return fetched
+  }, [ohlcvRes.data, symbol, startSymbol, initialCandles])
+
+  const benchCandles = useMemo(() => {
+    const fetched = parseOhlcvResponse(vnIndexRes.data)
+    return fetched.length >= 2 ? fetched : initialBenchCandles
+  }, [vnIndexRes.data, initialBenchCandles])
+
   const loading = ohlcvRes.loading && candles.length === 0
 
   const periodSpec = PERIOD_PRESETS.find((p) => p.id === period) ?? PERIOD_PRESETS[2]
   const summary = useMemo(
     () =>
-      computeBacktestSimulation(candles, capital, periodSpec.sessions, strategy, benchCandles),
-    [candles, capital, periodSpec.sessions, strategy, benchCandles],
+      computeBacktestSimulation(
+        candles,
+        capital,
+        periodSpec.sessions,
+        strategy,
+        benchCandles,
+        savingsRatePct,
+      ),
+    [candles, capital, periodSpec.sessions, strategy, benchCandles, savingsRatePct],
   )
 
   const selected = bySymbol.get(symbol) ?? null
@@ -214,7 +241,7 @@ export function BacktestCompareClient({
               value={inputVal}
               onChange={(e) => setInputVal(e.target.value.toUpperCase())}
               maxLength={5}
-              placeholder="FPT, HPG…"
+              placeholder="Nhập mã CP…"
               className="h-8 w-24 rounded-[6px] border border-line-strong bg-surface px-2.5 font-mono text-[12.5px] font-semibold text-ink outline-none focus:border-mineral"
             />
             <button
@@ -226,7 +253,7 @@ export function BacktestCompareClient({
           </form>
 
           <div className="flex flex-wrap items-center gap-1">
-            {SAMPLE_TICKERS.map((sym) => (
+            {quickTickers.map((sym) => (
               <button
                 key={sym}
                 type="button"
@@ -314,6 +341,22 @@ export function BacktestCompareClient({
               </button>
             ))}
           </div>
+
+          <label className="inline-flex items-center gap-1.5 rounded-[6px] border border-line bg-surface px-2 h-8 text-[11.5px] text-secondary">
+            <span>Tiết kiệm</span>
+            <select
+              aria-label="Lãi suất gửi tiết kiệm tham chiếu"
+              value={savingsRatePct}
+              onChange={(e) => setSavingsRatePct(Number(e.target.value))}
+              className="bg-transparent font-mono font-semibold text-ink outline-none cursor-pointer"
+            >
+              {SAVINGS_RATE_PRESETS.map((rate) => (
+                <option key={rate} value={rate} className="bg-surface text-ink">
+                  {rate}%/năm
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
       </div>
 
@@ -329,7 +372,8 @@ export function BacktestCompareClient({
         </div>
       ) : !summary || !chartGeom ? (
         <div className="p-10 text-center text-[13px] text-secondary bg-surface">
-          Chưa đủ chuỗi nến lịch sử cho mã <strong className="font-mono text-ink">{symbol}</strong>. Thử chọn FPT, HPG, VCB hoặc PTB ở thanh trên.
+          Chưa đủ chuỗi nến lịch sử cho mã <strong className="font-mono text-ink">{symbol}</strong>.
+          {quickTickers.length > 0 && ` Thử chọn ${quickTickers.slice(0, 4).join(", ")} ở thanh trên.`}
         </div>
       ) : (
         <>
@@ -386,9 +430,11 @@ export function BacktestCompareClient({
               </dd>
             </div>
             <div className="px-3.5 py-3 min-w-0">
-              <dt className="text-[10px] font-semibold uppercase tracking-wider text-muted truncate">Vs Tiết kiệm 6%</dt>
+              <dt className="text-[10px] font-semibold uppercase tracking-wider text-muted truncate">
+                Vs Tiết kiệm {savingsRatePct}%
+              </dt>
               <dd
-                className={`mt-0.5 font-mono text-[13px] font-semibold tnum ${
+                className={`mt-0.5 font-mono text-[13px] font-semibold tnum whitespace-nowrap ${
                   summary.alphaVsSavingsPct >= 0 ? "text-gain" : "text-loss"
                 }`}
               >
@@ -418,7 +464,8 @@ export function BacktestCompareClient({
                         {fmtSignedPct(activePoint.returnPct)}
                       </span>
                       <span>
-                        Tiết kiệm 6%: <strong className="text-ink-2">{fmtVndCompact(activePoint.savingsNavVnd)}</strong>
+                        Tiết kiệm {savingsRatePct}%:{" "}
+                        <strong className="text-ink-2">{fmtVndCompact(activePoint.savingsNavVnd)}</strong>
                       </span>
                       {activePoint.drawdownPct < -0.5 && (
                         <span className="text-loss">DD {fmtSignedPct(activePoint.drawdownPct, 1)}</span>
@@ -530,7 +577,7 @@ export function BacktestCompareClient({
                     </span>
                     <span className="inline-flex items-center gap-1.5">
                       <span className="h-0.5 w-3.5 inline-block border-t border-dashed border-muted" />
-                      Tiết kiệm 6%/năm ({fmtVndCompact(summary.savingsEndingVnd)})
+                      Tiết kiệm {savingsRatePct}%/năm ({fmtVndCompact(summary.savingsEndingVnd)})
                     </span>
                     {chartGeom.benchLine && summary.benchmarkReturnPct != null && (
                       <span className="inline-flex items-center gap-1.5 text-mineral">

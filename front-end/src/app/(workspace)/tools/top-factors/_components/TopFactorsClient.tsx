@@ -9,11 +9,12 @@ import {
   fmtSignedPct,
   fmtViNumber,
   fmtVndPrice,
+  type ScreenerUniverseItem,
 } from "@/lib/seo/stock-seo-pure"
-import type {
-  OpportunityPlaybook,
-  ValuationOpportunityItem,
-  ValuationOpportunityScan,
+import {
+  scanValuationOpportunities,
+  type OpportunityPlaybook,
+  type ValuationOpportunityItem,
 } from "@/lib/tools/valuation-engine"
 
 const PLAYBOOKS: Array<{
@@ -59,8 +60,19 @@ function median(values: number[]): number | null {
   return s.length % 2 === 1 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2
 }
 
-export function TopFactorsClient({ scan }: { scan: ValuationOpportunityScan }) {
+export function TopFactorsClient({ stocks }: { stocks: ScreenerUniverseItem[] }) {
   const [playbook, setPlaybook] = useState<OpportunityPlaybook>("sector_discount")
+  const [bankR, setBankR] = useState<number>(13)
+  const [bankG, setBankG] = useState<number>(5)
+
+  const scan = useMemo(
+    () =>
+      scanValuationOpportunities(stocks, {
+        bankCostOfEquityPct: bankR,
+        bankTerminalGrowthPct: bankG,
+      }),
+    [stocks, bankR, bankG],
+  )
 
   const rows: ValuationOpportunityItem[] = useMemo(() => {
     if (playbook === "sector_discount") return scan.sectorDiscount
@@ -146,8 +158,17 @@ export function TopFactorsClient({ scan }: { scan: ValuationOpportunityScan }) {
           <dt className="text-[10.5px] font-semibold uppercase tracking-wider text-muted">
             Công thức mô hình
           </dt>
-          <dd className="mt-0.5 font-mono text-[12px] font-semibold text-ink truncate" title={activeSpec.formula}>
-            {activeSpec.formula}
+          <dd
+            className="mt-0.5 font-mono text-[12px] font-semibold text-ink truncate"
+            title={
+              playbook === "bank_justified_pb"
+                ? `Justified P/B = (ROE − ${bankG}%) ÷ (${bankR}% − ${bankG}%)`
+                : activeSpec.formula
+            }
+          >
+            {playbook === "bank_justified_pb"
+              ? `Justified P/B = (ROE − ${bankG}%) ÷ (${bankR}% − ${bankG}%)`
+              : activeSpec.formula}
           </dd>
         </div>
         <div className="px-5 py-3 min-w-0">
@@ -192,12 +213,52 @@ export function TopFactorsClient({ scan }: { scan: ValuationOpportunityScan }) {
         </div>
       </dl>
 
-      {/* Row 3: Concise model methodology strip */}
-      <div className="px-5 py-2.5 bg-paper/20 flex flex-wrap items-center justify-between gap-2 text-[12px] text-secondary">
-        <span>{activeSpec.description}</span>
-        <span className="font-mono text-[11px] text-muted shrink-0">
-          Bấm &ldquo;Chỉnh giả định&rdquo; ở bất kỳ mã nào để mở Ma trận Độ nhạy 5×5
+      {/* Row 3: Concise model methodology strip (+ live Bank r/g parameters when Bank playbook active) */}
+      <div className="px-5 py-2.5 bg-paper/20 flex flex-wrap items-center justify-between gap-3 text-[12px] text-secondary">
+        <span>
+          {playbook === "bank_justified_pb"
+            ? `Chuyên biệt cho nhóm Ngân hàng HOSE: đối chiếu P/B thị trường với P/B hợp lý quy đổi từ ROE theo giả định r = ${bankR}% và g = ${bankG}%.`
+            : activeSpec.description}
         </span>
+
+        {playbook === "bank_justified_pb" ? (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <label className="inline-flex items-center gap-1.5 rounded-[5px] border border-line bg-surface px-2 h-7 text-[11.5px] text-secondary">
+              <span>Chi phí vốn r</span>
+              <select
+                aria-label="Chi phí vốn yêu cầu r cho mô hình ngân hàng"
+                value={bankR}
+                onChange={(e) => setBankR(Number(e.target.value))}
+                className="bg-transparent font-mono font-semibold text-ink outline-none cursor-pointer"
+              >
+                {[11, 12, 13, 14, 15].map((v) => (
+                  <option key={v} value={v} className="bg-surface text-ink">
+                    {v}%
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="inline-flex items-center gap-1.5 rounded-[5px] border border-line bg-surface px-2 h-7 text-[11.5px] text-secondary">
+              <span>Tăng trưởng g</span>
+              <select
+                aria-label="Tăng trưởng dài hạn g cho mô hình ngân hàng"
+                value={bankG}
+                onChange={(e) => setBankG(Number(e.target.value))}
+                className="bg-transparent font-mono font-semibold text-ink outline-none cursor-pointer"
+              >
+                {[3, 4, 5, 6, 7].map((v) => (
+                  <option key={v} value={v} className="bg-surface text-ink">
+                    {v}%
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        ) : (
+          <span className="font-mono text-[11px] text-muted shrink-0">
+            Bấm &ldquo;Chỉnh giả định&rdquo; ở bất kỳ mã nào để mở Ma trận Độ nhạy 5×5
+          </span>
+        )}
       </div>
 
       {/* Row 4: Full-Width Valuation Opportunity Table */}
