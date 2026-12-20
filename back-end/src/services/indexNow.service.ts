@@ -1,7 +1,7 @@
 import { getScreenerUniverse } from '../modules/screener/screener.service';
 import { redisService } from './redis.service';
 
-const DEFAULT_INDEXNOW_KEY = 'a11nve5t2026h0se1ndexn0wkey9c4e';
+const DEFAULT_INDEXNOW_KEY = 'aiinvest-hose-indexnow-2026';
 const INDEXNOW_ENDPOINT = 'https://api.indexnow.org/indexnow';
 const VALID_SYMBOL_RE = /^[A-Z0-9]{3,5}$/;
 

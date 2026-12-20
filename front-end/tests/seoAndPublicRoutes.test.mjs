@@ -1,6 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { isPublicReadonlyPath, buildSafeNextHref } from "../src/lib/public-routes.ts"
+import { classifyAcquisitionSource } from "../src/lib/acquisition-attribution.ts"
 import { buildRootEntityJsonLd, serializeJsonLd } from "../src/lib/seo/site.ts"
 import {
   buildStockAnswerSummary,
@@ -118,6 +119,37 @@ test("formatDateVi formats ISO dates cleanly in Vietnamese dd/MM/yyyy", () => {
   assert.equal(formatDateVi("2026-12-03T00:00:00.000Z"), "03/12/2026")
   assert.equal(formatDateVi("2026-12-18"), "18/12/2026")
   assert.equal(formatDateVi(null), "—")
+})
+
+test("classifyAcquisitionSource identifies AI search, organic, social, MCP/GitHub, and direct visits", () => {
+  assert.deepEqual(
+    classifyAcquisitionSource({ referrer: "https://chatgpt.com/c/123", landingPath: "/stock/PTB" }),
+    { channel: "ai_search", platform: "chatgpt", landingRoute: "/stock/PTB", utmSource: undefined },
+  )
+  assert.deepEqual(
+    classifyAcquisitionSource({ referrer: "https://www.perplexity.ai/search/abc", landingPath: "/arena" }),
+    { channel: "ai_search", platform: "perplexity", landingRoute: "/arena", utmSource: undefined },
+  )
+  assert.deepEqual(
+    classifyAcquisitionSource({ referrer: "https://gemini.google.com/app", landingPath: "/stock/FPT" }),
+    { channel: "ai_search", platform: "gemini", landingRoute: "/stock/FPT", utmSource: undefined },
+  )
+  assert.deepEqual(
+    classifyAcquisitionSource({ referrer: "https://claude.ai/chat/1", landingPath: "/agent" }),
+    { channel: "ai_search", platform: "claude", landingRoute: "/agent", utmSource: undefined },
+  )
+  assert.deepEqual(
+    classifyAcquisitionSource({ referrer: "", search: "?utm_source=mcp", landingPath: "/stock/FPT" }),
+    { channel: "developer", platform: "mcp", landingRoute: "/stock/FPT", utmSource: "mcp" },
+  )
+  assert.deepEqual(
+    classifyAcquisitionSource({ referrer: "https://www.youtube.com/watch?v=xyz", landingPath: "/arena" }),
+    { channel: "social", platform: "youtube", landingRoute: "/arena", utmSource: undefined },
+  )
+  assert.deepEqual(
+    classifyAcquisitionSource({ referrer: "https://aiinvest.cloud/discovery", landingPath: "/stock/FPT", ownHost: "aiinvest.cloud" }),
+    { channel: "direct", platform: "direct", landingRoute: "/stock/FPT" },
+  )
 })
 
 test("normalizePercentRatio handles both percentage and decimal ROE inputs", () => {

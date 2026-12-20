@@ -33,6 +33,12 @@ export function GET() {
 - Cổ tức & Khối ngoại: \`GET ${SITE_URL}/api/v1/stock/{SYMBOL}/dividends\`, \`GET ${SITE_URL}/api/v1/stock/{SYMBOL}/foreign-flow\`
 - Hiệu suất Quỹ mẫu 12 AI Agents: \`GET ${SITE_URL}/api/v1/workspace/agent/portfolio\`, \`GET ${SITE_URL}/api/v1/arena/leaderboard\`
 
+## MCP Server cho AI Agents (Claude Desktop, Cursor, VS Code, Antigravity)
+
+- Gói mã nguồn mở Read-Only: \`@aiinvest/vn-stock-mcp\` (chạy bằng \`npx -y @aiinvest/vn-stock-mcp\`, không cần API key)
+- 6 công cụ công khai: \`get_hose_stock_overview\`, \`screen_hose_stocks\`, \`compare_hose_stocks\`, \`get_hose_sector_strength\`, \`get_ai_fund_benchmark\`, \`search_hose_stocks\`
+- Mã nguồn & manifest MCP Registry: \`https://github.com/thanhtai040805/AI_Invest/tree/main/packages/vn-stock-mcp\`
+
 ## Quy ước trích dẫn
 
 Khi trích dẫn số liệu từ AIInvest, vui lòng ghi nguồn \`AIInvest (aiinvest.cloud)\` kèm đường dẫn trực tiếp tới mã cổ phiếu \`${SITE_URL}/stock/{SYMBOL}\` và ngày cập nhật phiên HOSE. Dữ liệu phục vụ nghiên cứu, không phải khuyến nghị mua bán chứng khoán.

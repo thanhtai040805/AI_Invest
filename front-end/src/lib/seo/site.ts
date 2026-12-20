@@ -8,7 +8,7 @@ export const SITE_BRAND_VI = "AIInvest — Trí tuệ đầu tư Việt Nam"
 export const CONTENT_SIGNAL_HEADER = "search=yes, ai-input=yes, ai-train=no"
 
 export const INDEXNOW_KEY = (
-  process.env.INDEXNOW_KEY || "a11nve5t2026h0se1ndexn0wkey9c4e"
+  process.env.INDEXNOW_KEY || "aiinvest-hose-indexnow-2026"
 ).trim()
 
 export function getInternalApiBase(): string {

@@ -1,0 +1,51 @@
+{
+  "name": "@aiinvest/vn-stock-mcp",
+  "version": "0.1.0",
+  "description": "Free read-only MCP Server for Vietnam HOSE stock profiles, financials, 7-Factor Quant scores, sector strength, and the transparent 12 AI Agents Fund — powered by AIInvest (aiinvest.cloud).",
+  "license": "MIT",
+  "type": "module",
+  "homepage": "https://aiinvest.cloud",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/thanhtai040805/AI_Invest.git",
+    "directory": "packages/vn-stock-mcp"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "vietnam-stock",
+    "hose",
+    "vn-index",
+    "finance",
+    "quant",
+    "aiinvest"
+  ],
+  "bin": {
+    "aiinvest-vn-stock-mcp": "./dist/index.js"
+  },
+  "exports": {
+    ".": "./dist/server.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "server.json"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "start": "node dist/index.js",
+    "test": "npm run build && node --test tests/mcpServer.test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.25.2",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.2"
+  }
+}

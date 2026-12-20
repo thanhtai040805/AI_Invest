@@ -22,7 +22,15 @@ export type ActivityEventType =
   | 'SEARCH'
   | 'AI_QUERY'
   | 'ORDER_SUBMIT'
-  | 'LOGIN';
+  | 'LOGIN'
+  | 'SIGNUP';
+
+export interface BeaconAttributionInput {
+  channel: 'ai_search' | 'organic_search' | 'social' | 'developer' | 'referral' | 'direct';
+  platform: string;
+  landingRoute?: string;
+  utmSource?: string;
+}
 
 export interface LiveKnockEvent {
   id: string;
@@ -98,11 +106,15 @@ const VALID_TICKER_RE = /^[A-Z0-9]{2,10}$/;
 const ALLOWED_BEACON_ROUTES = new Set([
   '/',
   '/agent',
+  '/arena',
+  '/stock',
   '/research',
+  '/research-chat',
   '/discovery',
   '/sectors',
   '/trade',
   '/portfolio',
+  '/replay',
   '/login',
   '/signup',
   '/community',
@@ -219,14 +231,35 @@ export function maskIpForDisplay(ip: string): string {
   return ip.slice(0, 14);
 }
 
+const NAMED_AI_AND_SEARCH_BOTS: Array<{ re: RegExp; name: string }> = [
+  { re: /oai-searchbot/i, name: 'OAI-SearchBot' },
+  { re: /chatgpt-user/i, name: 'ChatGPT-User' },
+  { re: /perplexitybot/i, name: 'PerplexityBot' },
+  { re: /perplexity-user/i, name: 'Perplexity-User' },
+  { re: /claudebot/i, name: 'ClaudeBot' },
+  { re: /claude-user/i, name: 'Claude-User' },
+  { re: /google-extended/i, name: 'Google-Extended' },
+  { re: /google-agent/i, name: 'Google-Agent' },
+  { re: /aiinvest-mcp/i, name: 'AIInvest-MCP' },
+  { re: /googlebot/i, name: 'Googlebot' },
+  { re: /bingbot/i, name: 'Bingbot' },
+  { re: /applebot/i, name: 'Applebot' },
+];
+
 export function parseUserAgent(uaRaw: string | undefined): {
   device: DeviceCategory;
   browser: string;
   isBot: boolean;
+  aiBotName: string | null;
 } {
   const ua = (uaRaw ?? '').trim();
+  for (const bot of NAMED_AI_AND_SEARCH_BOTS) {
+    if (bot.re.test(ua)) {
+      return { device: 'BOT', browser: bot.name, isBot: true, aiBotName: bot.name };
+    }
+  }
   if (!ua || BOT_UA_RE.test(ua)) {
-    return { device: 'BOT', browser: 'Bot / Script', isBot: true };
+    return { device: 'BOT', browser: 'Bot / Script', isBot: true, aiBotName: null };
   }
 
   let device: DeviceCategory = 'DESKTOP';
@@ -244,7 +277,7 @@ export function parseUserAgent(uaRaw: string | undefined): {
   else if (/safari/i.test(ua) && !/chrome|crios/i.test(ua)) browser = 'Safari';
   else if (/zalo|fbav|fban|instagram|line/i.test(ua)) browser = 'In-App Browser';
 
-  return { device, browser, isBot: false };
+  return { device, browser, isBot: false, aiBotName: null };
 }
 
 export function resolveGeoFromHeaders(
@@ -663,6 +696,9 @@ class TrafficRadarService {
     this.incrementRollup(dayIct, 'TRAFFIC_CLASS', trafficClass);
     this.incrementRollup(dayIct, 'DEVICE', ua.device);
     this.incrementRollup(dayIct, 'BROWSER', ua.browser);
+    if (ua.aiBotName) {
+      this.incrementRollup(dayIct, 'AI_BOT', ua.aiBotName);
+    }
     if (translated.featureRoute && trafficClass !== 'BOT_PROBE') {
       this.incrementRollup(dayIct, 'PAGE', translated.featureRoute);
     }
@@ -705,6 +741,7 @@ class TrafficRadarService {
       route?: string;
       ticker?: string;
       label?: string;
+      attribution?: BeaconAttributionInput;
     }>,
   ): { accepted: number } {
     const ip = extractClientIp(req);
@@ -734,6 +771,41 @@ class TrafficRadarService {
       // Only allowlisted app routes and strictly-formatted stock symbols enter DB rollups
       if (route) this.incrementRollup(dayIct, 'PAGE', route);
       if (ticker) this.incrementRollup(dayIct, 'TICKER', ticker);
+
+      if (item.attribution) {
+        const channel = item.attribution.channel;
+        const platform = sanitizeControlChars(item.attribution.platform).toLowerCase().slice(0, 24);
+        const landingRoute = normalizeBeaconRoute(item.attribution.landingRoute) ?? route ?? '/';
+        const utmSource = item.attribution.utmSource
+          ? sanitizeControlChars(item.attribution.utmSource).toLowerCase().slice(0, 32)
+          : undefined;
+
+        if (channel !== 'direct') {
+          this.incrementRollup(dayIct, 'REFERRAL_CHANNEL', channel);
+          if (platform) this.incrementRollup(dayIct, 'REFERRAL_PLATFORM', platform);
+        }
+        if (item.eventType === 'SIGNUP') {
+          this.incrementRollup(dayIct, 'SIGNUP_SOURCE', `${channel}:${platform || 'direct'}`);
+        }
+        if (channel !== 'direct' || item.eventType === 'SIGNUP' || item.eventType === 'LOGIN') {
+          // Structured JSON log consumed automatically by Vector -> OpenObserve (`aiinvest_logs`)
+          console.log(
+            JSON.stringify({
+              event: 'ai_attribution',
+              action: item.eventType,
+              channel,
+              platform: platform || 'direct',
+              landingRoute,
+              route: route ?? landingRoute,
+              ...(ticker ? { ticker } : {}),
+              ...(utmSource ? { utmSource } : {}),
+              country: geo.country,
+              device: ua.device,
+              authenticated: Boolean(userId),
+            }),
+          );
+        }
+      }
 
       if (userId) {
         // Update live presence immediately

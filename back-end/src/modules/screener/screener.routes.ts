@@ -58,6 +58,7 @@ router.get('/presets/builtin', (_req, res) => {
 });
 
 router.get('/universe', (req, res, next) => {
+  res.setHeader('Content-Signal', 'search=yes, ai-input=yes, ai-train=no');
   const parsed = universeQuerySchema.safeParse({
     exchange: typeof req.query.exchange === 'string' ? req.query.exchange : undefined,
   });
