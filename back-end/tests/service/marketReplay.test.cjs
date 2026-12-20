@@ -78,8 +78,7 @@ test('L2+L3 Server-Authoritative Anti-Cheat, FREE Tier Gates (403/429), Forfeit 
 
   const originals = {
     userFindUnique: prisma.user.findUnique,
-    queryRaw: prisma.$queryRaw,
-    stockFindUnique: prisma.stock.findUnique,
+    stockFindMany: prisma.stock.findMany,
     ohlcvFindMany: prisma.ohlcv.findMany,
     replayCreate: prisma.marketReplayRun.create,
     replayFindMany: prisma.marketReplayRun.findMany,
@@ -108,14 +107,17 @@ test('L2+L3 Server-Authoritative Anti-Cheat, FREE Tier Gates (403/429), Forfeit 
     status: 'ACTIVE',
     role: 'USER',
   });
-  prisma.$queryRaw = async () => [{ symbol: 'HPG', cnt: 260 }];
-  prisma.stock.findUnique = async () => ({
-    symbol: 'HPG',
-    name: 'Tập đoàn Hòa Phát',
-    sector: 'Thép',
-    industry: 'Thép',
-  });
-  prisma.ohlcv.findMany = async () => mockBars;
+  prisma.stock.findMany = async () => [
+    {
+      symbol: 'HPG',
+      name: 'Tập đoàn Hòa Phát',
+      sector: 'Thép',
+      industry: 'Thép',
+      universe_group: 'A',
+    },
+  ];
+  prisma.ohlcv.findMany = async ({ take }) =>
+    take ? mockBars.slice(0, take) : mockBars;
   prisma.notification.create = async () => ({ id: 'n1' });
   prisma.marketReplayRun.count = async ({ where }) =>
     savedRuns.filter((r) => r.userId === where.userId).length;
@@ -348,8 +350,7 @@ test('L2+L3 Server-Authoritative Anti-Cheat, FREE Tier Gates (403/429), Forfeit 
   } finally {
     await new Promise((resolve) => server.close(resolve));
     prisma.user.findUnique = originals.userFindUnique;
-    prisma.$queryRaw = originals.queryRaw;
-    prisma.stock.findUnique = originals.stockFindUnique;
+    prisma.stock.findMany = originals.stockFindMany;
     prisma.ohlcv.findMany = originals.ohlcvFindMany;
     prisma.marketReplayRun.create = originals.replayCreate;
     prisma.marketReplayRun.findMany = originals.replayFindMany;

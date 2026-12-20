@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import dynamic from "next/dynamic"
 import {
   ArrowUpRight,
   BookOpen,
@@ -18,13 +19,14 @@ import {
 } from "lucide-react"
 import { Link } from "@/lib/router"
 import { fmt } from "@/components/ui"
-import { useResource } from "@/lib/api/use-resource"
 import {
   replayApi,
   type PublicReplaySession,
   type ReplayCandle,
   type ReplayCompletionResult,
   type ReplayEntitlements,
+  type ReplayHistoryResponse,
+  type ReplayLeaderboardResponse,
   type ReplayLiveState,
   type ReplayScenarioMode,
 } from "@/lib/api/replay"
@@ -35,7 +37,11 @@ import {
   type TvOpenOrderOverlay,
   type TvTradingOverlay,
 } from "@/lib/tv-chart"
-import { ReplayRulesModal } from "./_components/ReplayRulesModal"
+
+const ReplayRulesModal = dynamic(
+  () => import("./_components/ReplayRulesModal").then((m) => m.ReplayRulesModal),
+  { ssr: false },
+)
 
 function fmtFullDateVi(iso: string): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso)
@@ -133,8 +139,41 @@ export default function ReplayStudioPage() {
   const epochRef = useRef(0)
   const steppingRef = useRef(false)
 
-  const historyRes = useResource(() => replayApi.history(), [])
-  const lbRes = useResource(() => replayApi.leaderboard(25), [])
+  // Lazy-loaded tab data: NEVER fire history/leaderboard on initial mount while viewing Thực chiến!
+  const [historyData, setHistoryData] = useState<ReplayHistoryResponse | null>(null)
+  const [historyLoading, setHistoryLoading] = useState(false)
+  const [lbData, setLbData] = useState<ReplayLeaderboardResponse | null>(null)
+  const [lbLoading, setLbLoading] = useState(false)
+
+  const reloadHistory = useCallback(async () => {
+    setHistoryLoading(true)
+    try {
+      setHistoryData(await replayApi.history())
+    } catch {
+      // Non-fatal
+    } finally {
+      setHistoryLoading(false)
+    }
+  }, [])
+
+  const reloadLeaderboard = useCallback(async () => {
+    setLbLoading(true)
+    try {
+      setLbData(await replayApi.leaderboard(25))
+    } catch {
+      // Non-fatal
+    } finally {
+      setLbLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (pageTab === "history" && !historyData && !historyLoading) {
+      void reloadHistory()
+    } else if (pageTab === "leaderboard" && !lbData && !lbLoading) {
+      void reloadLeaderboard()
+    }
+  }, [pageTab, historyData, historyLoading, lbData, lbLoading, reloadHistory, reloadLeaderboard])
 
   const applyActiveSession = useCallback((sess: PublicReplaySession) => {
     setSession(sess)
@@ -283,8 +322,8 @@ export default function ReplayStudioPage() {
         if (res.completion) {
           setPlaying(false)
           setResult(res.completion)
-          void historyRes.reload()
-          void lbRes.reload()
+          if (historyData) void reloadHistory()
+          if (lbData) void reloadLeaderboard()
           void replayApi.entitlements().then(setEntitlements).catch(() => {})
         }
       } catch (err: unknown) {
@@ -296,7 +335,7 @@ export default function ReplayStudioPage() {
         if (epochRef.current === epoch) setStepping(false)
       }
     },
-    [session, result, isAtEnd, historyRes, lbRes],
+    [session, result, isAtEnd, historyData, lbData, reloadHistory, reloadLeaderboard],
   )
 
   // Clean sequential server-stepped auto-play loop (never overlaps HTTP calls)
@@ -341,8 +380,8 @@ export default function ReplayStudioPage() {
       setLiveState(res.state)
       setResult(res.completion)
       setConfirmingForfeit(false)
-      void historyRes.reload()
-      void lbRes.reload()
+      if (historyData) void reloadHistory()
+      if (lbData) void reloadLeaderboard()
       void replayApi.entitlements().then(setEntitlements).catch(() => {})
     } catch (err: unknown) {
       if (epochRef.current !== epoch) return
@@ -350,7 +389,7 @@ export default function ReplayStudioPage() {
     } finally {
       if (epochRef.current === epoch) setForfeiting(false)
     }
-  }, [session, forfeiting, result, historyRes, lbRes])
+  }, [session, forfeiting, result, historyData, lbData, reloadHistory, reloadLeaderboard])
 
   const handlePlaceOrder = async () => {
     if (!session || !liveState || !currentCandle || result || ordering) return
@@ -527,7 +566,10 @@ export default function ReplayStudioPage() {
           {(
             [
               { id: "play" as const, label: "Thực chiến" },
-              { id: "history" as const, label: `Lịch sử (${historyRes.data?.totalRuns ?? 0})` },
+              {
+                id: "history" as const,
+                label: historyData ? `Lịch sử (${historyData.totalRuns})` : "Lịch sử",
+              },
               { id: "leaderboard" as const, label: "Top điểm cao" },
             ] as const
           ).map((t) => {
@@ -1312,41 +1354,49 @@ export default function ReplayStudioPage() {
       {/* TAB 2: PERSONAL REPLAY HISTORY */}
       {pageTab === "history" && (
         <section aria-label="Lịch sử phòng tập nến của bạn" className="flex-1 flex flex-col overflow-y-auto">
-          {historyRes.data && (
+          {historyData && (
             <div className="px-5 py-3 border-b border-line bg-paper/45 flex flex-wrap items-center justify-between gap-4 text-[12.5px]">
               <div className="flex flex-wrap items-center gap-6">
                 <span>
                   Tổng số ván:{" "}
-                  <strong className="font-mono text-ink tnum">{historyRes.data.totalRuns}</strong>
+                  <strong className="font-mono text-ink tnum">{historyData.totalRuns}</strong>
                 </span>
-                {historyRes.data.bestReturnPct != null && (
+                {historyData.bestReturnPct != null && (
                   <span>
                     Thành tích tốt nhất:{" "}
                     <strong className="font-mono text-gain tnum">
-                      {signedPctVi(historyRes.data.bestReturnPct, 2)}
+                      {signedPctVi(historyData.bestReturnPct, 2)}
                     </strong>
                   </span>
                 )}
-                {historyRes.data.avgAlphaPct != null && (
+                {historyData.avgAlphaPct != null && (
                   <span>
                     Alpha TB vs Buy &amp; Hold:{" "}
                     <strong
                       className={`font-mono tnum ${
-                        historyRes.data.avgAlphaPct >= 0 ? "text-gain" : "text-loss"
+                        historyData.avgAlphaPct >= 0 ? "text-gain" : "text-loss"
                       }`}
                     >
-                      {signedPctVi(historyRes.data.avgAlphaPct, 2)}
+                      {signedPctVi(historyData.avgAlphaPct, 2)}
                     </strong>
                   </span>
                 )}
               </div>
               <span className="font-mono text-[11px] text-muted">
-                Hiển thị {historyRes.data.visibleCount} / {historyRes.data.totalRuns} (Giới hạn gói {historyRes.data.planCode}: {historyRes.data.historyLimit})
+                Hiển thị {historyData.visibleCount} / {historyData.totalRuns} (Giới hạn gói {historyData.planCode}: {historyData.historyLimit})
               </span>
             </div>
           )}
 
-          {!historyRes.data || historyRes.data.runs.length === 0 ? (
+          {historyLoading && !historyData ? (
+            <div className="p-6 space-y-2.5">
+              {[1, 2, 3, 4].map((i) => (
+                <div key={i} className="h-10 rounded bg-paper relative overflow-hidden">
+                  <span className="skeleton-shimmer" />
+                </div>
+              ))}
+            </div>
+          ) : !historyData || historyData.runs.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center p-12 text-center space-y-2">
               <History className="h-8 w-8 text-muted" strokeWidth={1.5} aria-hidden="true" />
               <p className="text-[13.5px] font-medium text-ink">Chưa có ván thực tập nào được lưu</p>
@@ -1370,7 +1420,7 @@ export default function ReplayStudioPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line font-mono tnum">
-                  {historyRes.data.runs.map((r) => (
+                  {historyData.runs.map((r) => (
                     <tr key={r.id} className="hover:bg-soft/60">
                       <td className="py-2.5 pl-5 pr-3">
                         <span
@@ -1411,12 +1461,12 @@ export default function ReplayStudioPage() {
                 </tbody>
               </table>
 
-              {historyRes.data.lockedOlderCount > 0 && (
+              {historyData.lockedOlderCount > 0 && (
                 <div className="px-5 py-3.5 border-t border-line bg-paper/55 flex flex-wrap items-center justify-between gap-3 text-[12px]">
                   <span className="text-secondary flex items-center gap-2">
                     <Lock className="h-3.5 w-3.5 text-gold" aria-hidden="true" />
                     <span>
-                      Còn <strong className="text-ink">{historyRes.data.lockedOlderCount}</strong> ván cũ hơn đang được lưu trữ. Nâng cấp Pro để xem toàn bộ lịch sử.
+                      Còn <strong className="text-ink">{historyData.lockedOlderCount}</strong> ván cũ hơn đang được lưu trữ. Nâng cấp Pro để xem toàn bộ lịch sử.
                     </span>
                   </span>
                   <Link
@@ -1442,7 +1492,15 @@ export default function ReplayStudioPage() {
               <strong className="text-ink">2 lệnh khớp</strong> và được đối soát từng bước từ server (loại trừ ván bỏ cuộc sớm).
             </span>
           </div>
-          {!lbRes.data || lbRes.data.entries.length === 0 ? (
+          {lbLoading && !lbData ? (
+            <div className="p-6 space-y-2.5">
+              {[1, 2, 3, 4].map((i) => (
+                <div key={i} className="h-10 rounded bg-paper relative overflow-hidden">
+                  <span className="skeleton-shimmer" />
+                </div>
+              ))}
+            </div>
+          ) : !lbData || lbData.entries.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center p-12 text-center space-y-2">
               <Trophy className="h-8 w-8 text-gold" strokeWidth={1.5} aria-hidden="true" />
               <p className="text-[13.5px] font-medium text-ink">Chưa có kỷ lục Phòng tập Nến hợp lệ</p>
@@ -1465,7 +1523,7 @@ export default function ReplayStudioPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line">
-                  {lbRes.data.entries.map((e) => (
+                  {lbData.entries.map((e) => (
                     <tr key={e.id} className="hover:bg-soft/60">
                       <td className="py-2.5 pl-5 pr-3 font-mono font-semibold tnum text-ink">
                         #{e.rank}
@@ -1517,12 +1575,14 @@ export default function ReplayStudioPage() {
         </section>
       )}
 
-      {/* Rules, Grading & Plan Comparison Modal */}
-      <ReplayRulesModal
-        isOpen={rulesOpen}
-        planCode={planCode}
-        onClose={() => setRulesOpen(false)}
-      />
+      {/* Rules, Grading & Plan Comparison Modal (code-split on demand) */}
+      {rulesOpen && (
+        <ReplayRulesModal
+          isOpen={rulesOpen}
+          planCode={planCode}
+          onClose={() => setRulesOpen(false)}
+        />
+      )}
     </div>
   )
 }

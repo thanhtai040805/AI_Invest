@@ -168,17 +168,22 @@ export function NotificationBell() {
     [user?.id, category, unreadOnly],
   )
 
-  // Initial unread summary + periodic sync when tab is visible
+  // Initial unread summary + lightweight safety resync (Socket.IO pushes live updates in real time)
   useEffect(() => {
     if (!user?.id) return
+    let lastVisFetch = Date.now()
     void loadUnreadSummary()
     const interval = window.setInterval(() => {
       if (document.visibilityState === "visible") {
+        lastVisFetch = Date.now()
         void loadUnreadSummary()
       }
-    }, 60_000)
+    }, 180_000)
     const onVisible = () => {
-      if (document.visibilityState === "visible") void loadUnreadSummary()
+      if (document.visibilityState === "visible" && Date.now() - lastVisFetch > 30_000) {
+        lastVisFetch = Date.now()
+        void loadUnreadSummary()
+      }
     }
     document.addEventListener("visibilitychange", onVisible)
     return () => {

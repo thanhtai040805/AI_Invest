@@ -47,7 +47,7 @@ router.get('/', async (req: AuthRequest, res: Response, next: NextFunction) => {
 
 router.get('/unread-count', async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    await notificationsService.syncDerivedNotifications(req.userId!).catch(() => {});
+    notificationsService.syncDerivedNotificationsBackground(req.userId!);
     const summary = await notificationsService.getUnreadSummary(req.userId!);
     res.json(summary);
   } catch (err) {

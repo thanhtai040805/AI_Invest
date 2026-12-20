@@ -1573,7 +1573,7 @@ export async function reviewCommunityPost(params: {
 
   const post = await prisma.post.findUnique({
     where: { id: params.postId },
-    select: { id: true, status: true, metadata: true },
+    select: { id: true, authorId: true, status: true, metadata: true },
   });
   if (!post) {
     throw new CommunityError(404, 'POST_NOT_FOUND', 'Không tìm thấy bài viết cần duyệt.');
@@ -1596,6 +1596,25 @@ export async function reviewCommunityPost(params: {
     },
     select: { id: true, status: true, postKind: true },
   });
+
+  if (post.authorId && post.authorId !== params.adminUserId) {
+    const approved = params.action === 'APPROVE';
+    notificationsService.notifyAsync({
+      userId: post.authorId,
+      category: 'COMMUNITY',
+      type: approved ? 'POST_APPROVED' : 'POST_REJECTED',
+      title: approved
+        ? 'Bài viết cộng đồng của bạn đã được duyệt hiển thị'
+        : 'Bài viết cộng đồng của bạn không được duyệt hiển thị',
+      body: approved
+        ? 'Bài viết đã vượt qua kiểm duyệt và hiển thị công khai trên bảng tin Cộng đồng.'
+        : params.reason?.trim()
+          ? `Lý do kiểm duyệt: ${params.reason.trim().slice(0, 220)}`
+          : 'Bài viết chưa phù hợp tiêu chuẩn cộng đồng. Vui lòng kiểm tra và chỉnh sửa nội dung.',
+      link: '/community',
+      dedupeKey: `post_review:${post.id}:${nextStatus}`,
+    });
+  }
 
   // Sync linked CommunityStory status when approving/rejecting an AI draft
   if (typeof meta.storyId === 'string') {

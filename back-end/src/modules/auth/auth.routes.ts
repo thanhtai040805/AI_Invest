@@ -7,6 +7,7 @@ import nodemailer from 'nodemailer';
 import { z } from 'zod';
 import prisma from '../../config/database';
 import { config } from '../../config';
+import { notificationsService } from '../notifications/notifications.service';
 import { authMiddleware, AuthRequest } from '../../middleware/auth';
 import {
   authLimiter,
@@ -691,6 +692,16 @@ router.post('/reset-password', authLimiter, async (req: Request, res: Response, 
 
     const tokens = await createSessionTokens(updatedUser.id);
     setRefreshTokenCookie(res, tokens.refreshToken);
+
+    notificationsService.notifyAsync({
+      userId: updatedUser.id,
+      category: 'SYSTEM',
+      type: 'SECURITY_PASSWORD_CHANGED',
+      title: 'Mật khẩu tài khoản vừa được đặt lại thành công',
+      body: 'Toàn bộ phiên đăng nhập cũ đã được thu hồi tự động. Nếu không phải bạn thực hiện, vui lòng đổi mật khẩu ngay lập tức.',
+      link: '/portfolio',
+      dedupeKey: `pwd_reset:${updatedUser.id}:${Math.floor(Date.now() / 60_000)}`,
+    });
 
     res.status(200).json({
       user: buildUserResponse(updatedUser),

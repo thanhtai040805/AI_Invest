@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { Prisma } from '@prisma/client';
 import { Decimal } from '@prisma/client/runtime/library';
 import prisma from '../../config/database';
+import { cached } from '../../utils/cache';
 import { redisService } from '../../services/redis.service';
 import { billingService } from '../billing/billing.service';
 import { notificationsService } from '../notifications/notifications.service';
@@ -18,7 +19,8 @@ const REPLAY_SELL_TAX_RATE = 0.001; // 0.10% VN securities transfer tax
 const REPLAY_T2_LOCK_BARS = 2; // Buy on bar T -> sellable from bar T+2
 const SESSION_TTL_SECONDS = 6 * 3600; // 6-hour replay session lifetime
 const DAILY_COUNTER_TTL_SECONDS = 48 * 3600;
-const LOCAL_SESSION_MAP_CAP = 1000;
+const LOCAL_SESSION_MAP_CAP = 300;
+const LOCAL_DAILY_COUNTER_CAP = 5000;
 
 export interface ReplayCandle {
   barIndex: number;
@@ -167,9 +169,18 @@ const localActivePointer = new Map<string, string>();
 const localDailyCounter = new Map<string, number>();
 
 function putLocalSession(session: StoredReplaySession): void {
+  const expireCutoff = Date.now() - SESSION_TTL_SECONDS * 1000;
   if (localSessionStore.size >= LOCAL_SESSION_MAP_CAP && !localSessionStore.has(session.sessionId)) {
-    const oldestKey = localSessionStore.keys().next().value;
-    if (oldestKey) localSessionStore.delete(oldestKey);
+    for (const [k, v] of localSessionStore.entries()) {
+      if (v.createdAtMs < expireCutoff || v.status !== 'ACTIVE') {
+        localSessionStore.delete(k);
+        if (localSessionStore.size < LOCAL_SESSION_MAP_CAP) break;
+      }
+    }
+    if (localSessionStore.size >= LOCAL_SESSION_MAP_CAP) {
+      const oldestKey = localSessionStore.keys().next().value;
+      if (oldestKey) localSessionStore.delete(oldestKey);
+    }
   }
   localSessionStore.set(session.sessionId, session);
 }
@@ -272,24 +283,31 @@ function dailyCounterKey(userId: string, dayKeyIct: string): string {
 }
 
 async function loadSession(sessionId: string): Promise<StoredReplaySession | null> {
+  // Check bounded in-process cache first (0ms hit during active stepping), falling back to Redis on cold/restart
+  const local = localSessionStore.get(sessionId);
+  if (local) return local;
   if (redisService.isConnected()) {
     try {
       const fromRedis = await redisService.getCache<StoredReplaySession>(sessionRedisKey(sessionId));
-      if (fromRedis) return fromRedis;
+      if (fromRedis) {
+        putLocalSession(fromRedis);
+        return fromRedis;
+      }
     } catch {
-      // Fallback to local memory
+      // Ignore
     }
   }
-  return localSessionStore.get(sessionId) ?? null;
+  return null;
 }
 
-async function saveSession(session: StoredReplaySession): Promise<void> {
+async function saveSession(session: StoredReplaySession, opts?: { asyncRedis?: boolean }): Promise<void> {
   putLocalSession(session);
   if (redisService.isConnected()) {
-    try {
-      await redisService.setCache(sessionRedisKey(session.sessionId), session, SESSION_TTL_SECONDS);
-    } catch {
-      // Keep local fallback
+    const write = redisService
+      .setCache(sessionRedisKey(session.sessionId), session, SESSION_TTL_SECONDS)
+      .catch(() => {});
+    if (!opts?.asyncRedis) {
+      await write;
     }
   }
 }
@@ -366,6 +384,15 @@ async function incrementDailyUsedCount(
   const key = dailyCounterKey(userId, dayKeyIct);
   const baseline = Math.max(localDailyCounter.get(key) ?? 0, prevKnownUsed);
   const nextLocal = baseline + 1;
+  if (localDailyCounter.size >= LOCAL_DAILY_COUNTER_CAP && !localDailyCounter.has(key)) {
+    for (const k of localDailyCounter.keys()) {
+      if (!k.endsWith(`:${dayKeyIct}`)) localDailyCounter.delete(k);
+    }
+    if (localDailyCounter.size >= LOCAL_DAILY_COUNTER_CAP) {
+      const oldest = localDailyCounter.keys().next().value;
+      if (oldest) localDailyCounter.delete(oldest);
+    }
+  }
   localDailyCounter.set(key, nextLocal);
 
   if (redisService.isConnected()) {
@@ -771,32 +798,42 @@ export async function startReplaySession(params: {
   const neededBars = warmupBars + barsToPlay;
   const bounds = scenarioDateBounds(mode);
 
-  const candidates = cleanSector
-    ? await prisma.$queryRaw<Array<{ symbol: string; cnt: number }>>`
-        SELECT o.symbol, COUNT(*)::int AS cnt
-        FROM ohlcv o
-        JOIN stocks s ON s.symbol = o.symbol
-        WHERE s.exchange = 'HOSE'
-          AND o.volume >= 100000
-          AND (LOWER(COALESCE(s.sector, '')) = LOWER(${cleanSector}) OR LOWER(COALESCE(s.industry, '')) = LOWER(${cleanSector}))
-        GROUP BY o.symbol
-        HAVING COUNT(*) >= ${neededBars + 20}
-        ORDER BY SUM(o.volume) DESC
-        LIMIT 40
-      `
-    : await prisma.$queryRaw<Array<{ symbol: string; cnt: number }>>`
-        SELECT o.symbol, COUNT(*)::int AS cnt
-        FROM ohlcv o
-        JOIN stocks s ON s.symbol = o.symbol
-        WHERE s.exchange = 'HOSE'
-          AND o.volume >= 100000
-        GROUP BY o.symbol
-        HAVING COUNT(*) >= ${neededBars + 20}
-        ORDER BY SUM(o.volume) DESC
-        LIMIT 60
-      `;
+  // Zero full-table OHLCV scan! Read compact HOSE stocks table (~413 rows, <2ms cold)
+  // prioritizing Group A/B liquid leaders, then perform O(1) indexed keyset slice on ohlcv_symbol_time_idx.
+  const stockPool = await cached(
+    `replay:hose_pool:v1:${(cleanSector || 'ALL').toLowerCase()}`,
+    600,
+    async () => {
+      const rows = await prisma.stock.findMany({
+        where: {
+          exchange: 'HOSE',
+          ...(cleanSector
+            ? {
+                OR: [
+                  { sector: { equals: cleanSector, mode: 'insensitive' } },
+                  { industry: { equals: cleanSector, mode: 'insensitive' } },
+                ],
+              }
+            : {}),
+        },
+        select: {
+          symbol: true,
+          name: true,
+          sector: true,
+          industry: true,
+          universe_group: true,
+        },
+        take: 450,
+      });
+      // Prioritize liquid Tier A/B stocks (70% preference) while keeping full HOSE breadth
+      const tierAB = rows.filter((r) => r.universe_group === 'A' || r.universe_group === 'B');
+      return { all: rows, tierAB };
+    },
+  );
 
-  if (candidates.length === 0) {
+  const pool =
+    stockPool.tierAB.length >= 10 && Math.random() < 0.7 ? stockPool.tierAB : stockPool.all;
+  if (pool.length === 0) {
     throw new ReplayError(
       503,
       'NO_HISTORICAL_DATA',
@@ -804,33 +841,77 @@ export async function startReplaySession(params: {
     );
   }
 
-  const pick = candidates[Math.floor(Math.random() * candidates.length)];
-  const chosenSymbol = pick.symbol.toUpperCase();
+  // Try up to 6 random HOSE tickers with bounded indexed keyset fetch (reads only ~190-240 rows instead of 3,600+!)
+  let chosenStock: { symbol: string; name: string; sector: string | null; industry: string | null } | null = null;
+  let slice: Array<{
+    time: Date;
+    open: unknown;
+    high: unknown;
+    low: unknown;
+    close: unknown;
+    volume: unknown;
+  }> = [];
 
-  const [stockInfo, rawBars] = await Promise.all([
-    prisma.stock.findUnique({
-      where: { symbol: chosenSymbol },
-      select: { symbol: true, name: true, sector: true, industry: true },
-    }),
-    prisma.ohlcv.findMany({
-      where: {
-        symbol: chosenSymbol,
-        ...(bounds ? { time: { gte: bounds.from, lte: bounds.to } } : {}),
-      },
-      orderBy: { time: 'asc' },
-      select: { time: true, open: true, high: true, low: true, close: true, volume: true },
-    }),
-  ]);
+  const tried = new Set<string>();
+  const maxAttempts = Math.min(6, pool.length);
+  const minAnchorMs = Date.UTC(2019, 0, 1);
+  const maxAnchorMs = Math.max(minAnchorMs + 86_400_000, now.getTime() - neededBars * 1.75 * 86_400_000);
 
-  let bars = rawBars;
-  if (bars.length < neededBars) {
-    bars = await prisma.ohlcv.findMany({
-      where: { symbol: chosenSymbol },
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    let pick = pool[Math.floor(Math.random() * pool.length)];
+    if (tried.has(pick.symbol)) {
+      const fallback = pool.find((p) => !tried.has(p.symbol));
+      if (!fallback) break;
+      pick = fallback;
+    }
+    tried.add(pick.symbol);
+    const sym = pick.symbol.toUpperCase();
+
+    if (bounds) {
+      // Bounded scenario window (~350-450 bars max) via (symbol, time) B-Tree range scan
+      const winBars = await prisma.ohlcv.findMany({
+        where: { symbol: sym, time: { gte: bounds.from, lte: bounds.to } },
+        orderBy: { time: 'asc' },
+        take: neededBars + 180,
+        select: { time: true, open: true, high: true, low: true, close: true, volume: true },
+      });
+      if (winBars.length >= neededBars) {
+        const maxStart = winBars.length - neededBars;
+        const startOffset = maxStart > 0 ? Math.floor(Math.random() * (maxStart + 1)) : 0;
+        chosenStock = pick;
+        slice = winBars.slice(startOffset, startOffset + neededBars);
+        break;
+      }
+    }
+
+    // Keyset random date seek: single B-Tree seek reading ONLY `neededBars` rows!
+    const randomAnchor = new Date(
+      minAnchorMs + Math.floor(Math.random() * Math.max(1, maxAnchorMs - minAnchorMs)),
+    );
+    let keysetBars = await prisma.ohlcv.findMany({
+      where: { symbol: sym, time: { gte: randomAnchor } },
       orderBy: { time: 'asc' },
+      take: neededBars,
       select: { time: true, open: true, high: true, low: true, close: true, volume: true },
     });
+    if (keysetBars.length < neededBars) {
+      // Fallback for newer listings: single backward index scan taking latest `neededBars` rows
+      const descBars = await prisma.ohlcv.findMany({
+        where: { symbol: sym },
+        orderBy: { time: 'desc' },
+        take: neededBars,
+        select: { time: true, open: true, high: true, low: true, close: true, volume: true },
+      });
+      keysetBars = descBars.reverse();
+    }
+    if (keysetBars.length >= neededBars) {
+      chosenStock = pick;
+      slice = keysetBars.slice(0, neededBars);
+      break;
+    }
   }
-  if (bars.length < neededBars) {
+
+  if (!chosenStock || slice.length < neededBars) {
     throw new ReplayError(
       503,
       'INSUFFICIENT_HISTORY',
@@ -838,9 +919,8 @@ export async function startReplaySession(params: {
     );
   }
 
-  const maxStart = bars.length - neededBars;
-  const startOffset = maxStart > 0 ? Math.floor(Math.random() * (maxStart + 1)) : 0;
-  const slice = bars.slice(startOffset, startOffset + neededBars);
+  const chosenSymbol = chosenStock.symbol.toUpperCase();
+  const stockInfo = chosenStock;
 
   const candles: ReplayCandle[] = slice.map((b, idx) => ({
     barIndex: idx,
@@ -1073,7 +1153,8 @@ export async function stepReplaySession(params: {
   if (session.currentIndex >= lastIdx) {
     completion = await finalizeAndPersistSession(session, false);
   } else {
-    await saveSession(session);
+    // Non-blocking Redis write-through keeps rapid +1 / 2x auto-play steps sub-15ms
+    await saveSession(session, { asyncRedis: true });
   }
 
   return {

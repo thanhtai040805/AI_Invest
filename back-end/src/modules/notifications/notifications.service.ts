@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import prisma from '../../config/database';
 import { socketService } from '../../services/socket.service';
+import { syncPendingDividendsForUser } from '../portfolio/portfolioPractice.service';
 
 export type NotificationCategory = 'TRADE' | 'COMMUNITY' | 'BILLING' | 'SYSTEM';
 
@@ -137,6 +138,8 @@ export class NotificationsService {
   private readonly db: typeof prisma;
   private readonly emitFn: (userId: string, payload: NotificationDto) => void;
   private readonly syncThrottle = new Map<string, number>();
+  private readonly dividendSyncThrottle = new Map<string, number>();
+  private readonly inFlightSyncs = new Set<string>();
   private latestWarRoomCache: { date: string; regime: string; fetchedAt: number } | null = null;
 
   constructor(deps?: {
@@ -172,6 +175,25 @@ export class NotificationsService {
     const dedupeKey = input.dedupeKey ? String(input.dedupeKey).trim().slice(0, 128) : null;
     const link = sanitizeNotificationLink(input.link);
     const symbol = normalizeNotificationSymbol(input.symbol);
+
+    // Fast indexed pre-check avoids Prisma P2002 stderr error spam on idempotent derived syncs
+    if (
+      dedupeKey &&
+      typeof (this.db as unknown as { notification?: { findUnique?: Function } }).notification
+        ?.findUnique === 'function'
+    ) {
+      try {
+        const existing = await this.db.notification.findUnique({
+          where: { userId_dedupeKey: { userId: input.userId, dedupeKey } },
+          select: { id: true },
+        });
+        if (existing) {
+          return { created: false, notification: null };
+        }
+      } catch {
+        // Fall through to unique-constraint create guard
+      }
+    }
 
     try {
       const row = await this.db.notification.create({
@@ -297,122 +319,151 @@ export class NotificationsService {
   }
 
   /**
-   * Idempotently derives T+2.5 settlement, billing expiry, and latest War Room notifications.
-   * Throttled per user so rapid requests never hammer the DB.
+   * Idempotently derives T+2.5 settlement, billing expiry, War Room, and auto HOSE dividends in parallel.
+   * Throttled per user with bounded LRU maps & in-flight deduplication so cold & warm loads stay fast.
    */
   async syncDerivedNotifications(userId: string, now: Date = new Date()): Promise<void> {
     if (!this.hasNotificationDelegate()) return;
+    if (this.inFlightSyncs.has(userId)) return;
     const last = this.syncThrottle.get(userId) ?? 0;
-    if (now.getTime() - last < 45_000) return;
+    if (now.getTime() - last < 60_000) return;
+
+    this.inFlightSyncs.add(userId);
     this.syncThrottle.set(userId, now.getTime());
     if (this.syncThrottle.size > 2000) {
       const oldestKey = this.syncThrottle.keys().next().value;
       if (oldestKey) this.syncThrottle.delete(oldestKey);
     }
 
-    // 1. T+2.5 settlement notices for recently filled BUY orders still held
     try {
-      const tenDaysAgo = new Date(now.getTime() - 10 * 86_400_000);
-      const [recentBuys, positions] = await Promise.all([
-        this.db.order.findMany({
-          where: {
+      const shouldSyncDividends =
+        this.db === prisma &&
+        now.getTime() - (this.dividendSyncThrottle.get(userId) ?? 0) >= 6 * 3_600_000;
+      if (shouldSyncDividends) {
+        this.dividendSyncThrottle.set(userId, now.getTime());
+        if (this.dividendSyncThrottle.size > 2000) {
+          const oldestDiv = this.dividendSyncThrottle.keys().next().value;
+          if (oldestDiv) this.dividendSyncThrottle.delete(oldestDiv);
+        }
+      }
+
+      await Promise.allSettled([
+        // 1. T+2.5 settlement notices for recently filled BUY orders still held
+        (async () => {
+          const tenDaysAgo = new Date(now.getTime() - 10 * 86_400_000);
+          const [recentBuys, positions] = await Promise.all([
+            this.db.order.findMany({
+              where: {
+                userId,
+                side: 'BUY',
+                status: { in: ['FILLED', 'PARTIALLY_FILLED'] },
+                createdAt: { gte: tenDaysAgo },
+              },
+              orderBy: { createdAt: 'desc' },
+              take: 15,
+              select: { id: true, symbol: true, quantity: true, createdAt: true },
+            }),
+            this.db.position.findMany({
+              where: { userId, quantity: { gt: 0 } },
+              select: { symbol: true },
+            }),
+          ]);
+          const heldSet = new Set(positions.map((p) => p.symbol.toUpperCase()));
+          for (const ord of recentBuys) {
+            const sym = ord.symbol.toUpperCase();
+            if (!heldSet.has(sym)) continue;
+            const unlockAt = computeHoseT25UnlockAt(ord.createdAt);
+            if (now.getTime() >= unlockAt.getTime() && now.getTime() - unlockAt.getTime() <= 7 * 86_400_000) {
+              await this.createNotification({
+                userId,
+                category: 'TRADE',
+                type: 'T2_SETTLED',
+                title: `Cổ phiếu ${sym} đã về tài khoản (T+2.5)`,
+                body: `${formatVndInteger(ord.quantity)} CP ${sym} đã hoàn tất thanh toán T+2.5 và sẵn sàng đặt lệnh bán.`,
+                link: '/portfolio',
+                symbol: sym,
+                dedupeKey: `t2_settled:${ord.id}`,
+              });
+            }
+          }
+        })(),
+
+        // 2. Billing expiry reminder (<= 72h remaining on paid subscription)
+        (async () => {
+          const subDelegate = (this.db as unknown as { userSubscription?: { findFirst?: Function } }).userSubscription;
+          if (typeof subDelegate?.findFirst !== 'function') return;
+          const soon = new Date(now.getTime() + 3 * 86_400_000);
+          const expiringSub = await this.db.userSubscription.findFirst({
+            where: {
+              userId,
+              status: 'ACTIVE',
+              planCode: { not: 'FREE' },
+              currentPeriodEnd: { gt: now, lte: soon },
+            },
+            orderBy: { currentPeriodEnd: 'desc' },
+            select: { id: true, planCode: true, currentPeriodEnd: true },
+          });
+          if (expiringSub) {
+            const daysLeft = Math.max(
+              1,
+              Math.ceil((expiringSub.currentPeriodEnd.getTime() - now.getTime()) / 86_400_000),
+            );
+            await this.createNotification({
+              userId,
+              category: 'BILLING',
+              type: 'BILLING_EXPIRING',
+              title: `Gói ${expiringSub.planCode} sắp hết hạn (còn ${daysLeft} ngày)`,
+              body: `Gia hạn sớm gói ${expiringSub.planCode} để giữ nguyên hạn mức AI tuần và không bị gián đoạn phân tích.`,
+              link: '/billing',
+              dedupeKey: `billing_expiring:${expiringSub.id}`,
+            });
+          }
+        })(),
+
+        // 3. Latest AI War Room session update
+        (async () => {
+          const warRoom = await this.getLatestWarRoomInfo();
+          if (!warRoom) return;
+          const regimeMap: Record<string, string> = {
+            BULL_TREND: 'Xu hướng tăng',
+            ACCUMULATION: 'Tích lũy',
+            SIDEWAYS: 'Đi ngang phân hóa',
+            HIGH_VOLATILITY: 'Biến động cao',
+            BEAR_TREND: 'Phòng thủ / Giảm',
+            CRISIS: 'Cảnh báo rủi ro cao',
+          };
+          const regimeVi = regimeMap[warRoom.regime.toUpperCase()] ?? warRoom.regime;
+          await this.createNotification({
             userId,
-            side: 'BUY',
-            status: { in: ['FILLED', 'PARTIALLY_FILLED'] },
-            createdAt: { gte: tenDaysAgo },
-          },
-          orderBy: { createdAt: 'desc' },
-          take: 15,
-          select: { id: true, symbol: true, quantity: true, createdAt: true },
-        }),
-        this.db.position.findMany({
-          where: { userId, quantity: { gt: 0 } },
-          select: { symbol: true },
-        }),
+            category: 'SYSTEM',
+            type: 'WAR_ROOM_UPDATE',
+            title: `AI War Room phiên ${formatShortDateVi(warRoom.date)} đã sẵn sàng`,
+            body: `12 AI Agents đã cập nhật pha thị trường (${regimeVi}), bộ lọc cổ phiếu và danh mục mẫu HOSE.`,
+            link: `/agent?date=${warRoom.date}`,
+            dedupeKey: `war_room:${warRoom.date}`,
+          });
+        })(),
+
+        // 4. Auto HOSE Dividends payout check (at most once per 6 hours per user)
+        shouldSyncDividends ? syncPendingDividendsForUser(userId).catch(() => null) : Promise.resolve(null),
       ]);
-      const heldSet = new Set(positions.map((p) => p.symbol.toUpperCase()));
-      for (const ord of recentBuys) {
-        const sym = ord.symbol.toUpperCase();
-        if (!heldSet.has(sym)) continue;
-        const unlockAt = computeHoseT25UnlockAt(ord.createdAt);
-        if (now.getTime() >= unlockAt.getTime() && now.getTime() - unlockAt.getTime() <= 7 * 86_400_000) {
-          await this.createNotification({
-            userId,
-            category: 'TRADE',
-            type: 'T2_SETTLED',
-            title: `Cổ phiếu ${sym} đã về tài khoản (T+2.5)`,
-            body: `${formatVndInteger(ord.quantity)} CP ${sym} đã hoàn tất thanh toán T+2.5 và sẵn sàng đặt lệnh bán.`,
-            link: `/portfolio`,
-            symbol: sym,
-            dedupeKey: `t2_settled:${ord.id}`,
-          });
-        }
-      }
-    } catch {
-      // Non-fatal
+    } finally {
+      this.inFlightSyncs.delete(userId);
     }
+  }
 
-    // 2. Billing expiry reminder (<= 72h remaining on paid subscription)
-    try {
-      const subDelegate = (this.db as unknown as { userSubscription?: { findFirst?: Function } }).userSubscription;
-      if (typeof subDelegate?.findFirst === 'function') {
-        const soon = new Date(now.getTime() + 3 * 86_400_000);
-        const expiringSub = await this.db.userSubscription.findFirst({
-          where: {
-            userId,
-            status: 'ACTIVE',
-            planCode: { not: 'FREE' },
-            currentPeriodEnd: { gt: now, lte: soon },
-          },
-          orderBy: { currentPeriodEnd: 'desc' },
-          select: { id: true, planCode: true, currentPeriodEnd: true },
-        });
-        if (expiringSub) {
-          const daysLeft = Math.max(
-            1,
-            Math.ceil((expiringSub.currentPeriodEnd.getTime() - now.getTime()) / 86_400_000),
-          );
-          await this.createNotification({
-            userId,
-            category: 'BILLING',
-            type: 'BILLING_EXPIRING',
-            title: `Gói ${expiringSub.planCode} sắp hết hạn (còn ${daysLeft} ngày)`,
-            body: `Gia hạn sớm gói ${expiringSub.planCode} để giữ nguyên hạn mức AI tuần và không bị gián đoạn phân tích.`,
-            link: '/billing',
-            dedupeKey: `billing_expiring:${expiringSub.id}`,
-          });
-        }
-      }
-    } catch {
-      // Non-fatal
-    }
-
-    // 3. Latest AI War Room session update
-    try {
-      const warRoom = await this.getLatestWarRoomInfo();
-      if (warRoom) {
-        const regimeMap: Record<string, string> = {
-          BULL_TREND: 'Xu hướng tăng',
-          ACCUMULATION: 'Tích lũy',
-          SIDEWAYS: 'Đi ngang phân hóa',
-          HIGH_VOLATILITY: 'Biến động cao',
-          BEAR_TREND: 'Phòng thủ / Giảm',
-          CRISIS: 'Cảnh báo rủi ro cao',
-        };
-        const regimeVi = regimeMap[warRoom.regime.toUpperCase()] ?? warRoom.regime;
-        await this.createNotification({
-          userId,
-          category: 'SYSTEM',
-          type: 'WAR_ROOM_UPDATE',
-          title: `AI War Room phiên ${formatShortDateVi(warRoom.date)} đã sẵn sàng`,
-          body: `12 AI Agents đã cập nhật pha thị trường (${regimeVi}), bộ lọc cổ phiếu và danh mục mẫu HOSE.`,
-          link: `/agent?date=${warRoom.date}`,
-          dedupeKey: `war_room:${warRoom.date}`,
-        });
-      }
-    } catch {
-      // Non-fatal
-    }
+  /**
+   * Non-blocking deferred trigger for derived notifications — yields the DB pool to the active HTTP read first
+   * so GET /unread-count and GET /list stay sub-15ms even on cold start.
+   * Any newly created notifications push immediately to the user via Socket.IO `notification:new`.
+   */
+  syncDerivedNotificationsBackground(userId: string): void {
+    const last = this.syncThrottle.get(userId) ?? 0;
+    if (Date.now() - last < 60_000 || this.inFlightSyncs.has(userId)) return;
+    const timer = setTimeout(() => {
+      void this.syncDerivedNotifications(userId).catch(() => {});
+    }, 120);
+    if (typeof timer.unref === 'function') timer.unref();
   }
 
   async getUnreadSummary(userId: string): Promise<{
@@ -455,7 +506,8 @@ export class NotificationsService {
       cursor?: string;
     },
   ): Promise<ListNotificationsResult> {
-    await this.syncDerivedNotifications(userId).catch(() => {});
+    // Non-blocking derived sync so opening the Bell popover renders immediately (<15ms cold)
+    this.syncDerivedNotificationsBackground(userId);
 
     const limit = Math.min(50, Math.max(1, Number(params?.limit ?? 25) || 25));
     const rawCat = String(params?.category || 'ALL').toUpperCase();

@@ -439,15 +439,17 @@ export const communityController = {
       });
 
       let resolvedParentId: string | null = null;
+      let parentCommentAuthorId: string | null = null;
       if (data.parentCommentId) {
         const parent = await prisma.comment.findUnique({
           where: { id: data.parentCommentId },
-          select: { id: true, postId: true, parentCommentId: true },
+          select: { id: true, postId: true, parentCommentId: true, authorId: true },
         });
         if (!parent || parent.postId !== thread.id) {
           return res.status(404).json({ error: 'Parent comment not found' });
         }
         resolvedParentId = parent.parentCommentId ?? parent.id;
+        parentCommentAuthorId = parent.authorId;
       }
 
       const comment = await prisma.$transaction(async (tx: any) => {
@@ -477,6 +479,21 @@ export const communityController = {
               })
               .catch(() => null)
           : null;
+
+      if (parentCommentAuthorId && parentCommentAuthorId !== req.userId!) {
+        const actorName = comment.author?.displayName?.trim() || 'Một thành viên';
+        const snippet = String(data.content || '').trim().slice(0, 140);
+        notificationsService.notifyAsync({
+          userId: parentCommentAuthorId,
+          category: 'COMMUNITY',
+          type: 'NEWS_COMMENT_REPLY',
+          title: `${actorName} đã trả lời bình luận tin tức của bạn`,
+          body: snippet || `Có phản hồi mới trong mục thảo luận tin ${doc.symbol.toUpperCase()}.`,
+          link: '/community',
+          symbol: doc.symbol.toUpperCase(),
+          dedupeKey: `news_reply:${comment.id}`,
+        });
+      }
 
       res.status(201).json({
         comment: {
@@ -914,6 +931,23 @@ export const communityController = {
       }
 
       const likesCount = await prisma.reaction.count({ where: { commentId } });
+      if (action === 'added' && comment.authorId && comment.authorId !== userId) {
+        void prisma.user
+          .findUnique({ where: { id: userId }, select: { displayName: true, email: true } })
+          .then((actor) => {
+            const actorName = actor?.displayName?.trim() || actor?.email?.split('@')[0] || 'Một thành viên';
+            notificationsService.notifyAsync({
+              userId: comment.authorId,
+              category: 'COMMUNITY',
+              type: 'COMMENT_REACTION',
+              title: `${actorName} đã thích bình luận của bạn`,
+              body: String(comment.content || '').trim().slice(0, 140) || 'Bình luận của bạn vừa nhận thêm lượt đồng tình.',
+              link: '/community',
+              dedupeKey: `comment_react:${commentId}:${userId}`,
+            });
+          })
+          .catch(() => {});
+      }
       res.json({ success: true, action, likesCount });
     } catch (error) {
       handleCommunityError(error, res, next);
