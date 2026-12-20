@@ -213,5 +213,5 @@ fi
 
 elapsed="$(( $(date +%s) - start_epoch ))"
 echo "[DR] Off-site encrypted backup completed successfully in ${elapsed}s"
-restic stats --mode restore-size --latest 1 --quiet || true
+restic stats --mode raw-data --quiet || true
 notify_chatops "OK" "Encrypted R2 backup succeeded on $(hostname) in ${elapsed}s (Core PG + SAG PG + Host Configs)."

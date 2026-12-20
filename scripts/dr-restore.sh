@@ -88,10 +88,21 @@ case "$cmd" in
     [[ -n "$core_pg_cid" ]] || { echo "[DR Verify] Core postgres container not running to validate pg_restore TOC" >&2; exit 3; }
 
     echo "[DR Verify] 2/2 Streaming latest encrypted Core PG snapshot from R2 into pg_restore --list (zero writes)..."
-    toc_lines="$(restic dump latest /aiinvest-core.dump --tag postgres-core \
-      | docker exec -i "$core_pg_cid" pg_restore --list | wc -l | tr -d ' ')"
+    toc_tmp="$(mktemp)"
+    trap 'rm -f "${toc_tmp:-}"' RETURN
+    set +e
+    restic dump --no-lock --tag postgres-core latest /aiinvest-core.dump \
+      | docker exec -i "$core_pg_cid" pg_restore --list >"$toc_tmp"
+    pipe_rc=("${PIPESTATUS[@]}")
+    set -e
+    # pg_restore --list closes stdin as soon as the header TOC is read, so restic dump normally exits 141 (SIGPIPE).
+    if [[ "${pipe_rc[1]}" -ne 0 || ( "${pipe_rc[0]}" -ne 0 && "${pipe_rc[0]}" -ne 141 ) ]]; then
+      echo "[DR Verify] FAILED (restic_rc=${pipe_rc[0]}, pg_restore_rc=${pipe_rc[1]})" >&2
+      exit 4
+    fi
+    toc_lines="$(wc -l <"$toc_tmp" | tr -d ' ')"
     [[ "$toc_lines" -gt 20 ]] || { echo "[DR Verify] Unexpectedly short pg_restore TOC (${toc_lines} lines)" >&2; exit 4; }
-    echo "[DR Verify] PASS — Decrypted & validated PostgreSQL archive TOC (${toc_lines} catalog entries) with zero writes to PROD!"
+    echo "[DR Verify] PASS — Decrypted & validated PostgreSQL archive TOC (${toc_lines} lines) from Cloudflare R2 with zero writes to PROD!"
     ;;
 
   restore-core)
@@ -105,7 +116,7 @@ case "$cmd" in
     core_pg_cid="$(docker ps -qf 'label=com.docker.compose.project=aiinvest' -f 'label=com.docker.compose.service=postgres' | head -n1)"
     [[ -n "$core_pg_cid" ]] || { echo "[DR Restore] Core postgres container is not running" >&2; exit 3; }
     echo "[DR Restore] Streaming snapshot '$snap' -> Core PostgreSQL (aiinvest)..."
-    restic dump "$snap" /aiinvest-core.dump --tag postgres-core \
+    restic dump --tag postgres-core "$snap" /aiinvest-core.dump \
       | docker exec -i "$core_pg_cid" pg_restore -U postgres -d aiinvest --clean --if-exists --no-owner --no-privileges
     echo "[DR Restore] Core PostgreSQL restore complete."
     ;;
@@ -121,7 +132,7 @@ case "$cmd" in
     sag_pg_cid="$(docker ps -qf 'label=com.docker.compose.project=aiinvest' -f 'label=com.docker.compose.service=sag-postgres' | head -n1)"
     [[ -n "$sag_pg_cid" ]] || { echo "[DR Restore] SAG postgres container is not running" >&2; exit 3; }
     echo "[DR Restore] Streaming snapshot '$snap' -> SAG PostgreSQL (${SAG_DB_NAME})..."
-    restic dump "$snap" /aiinvest-sag.dump --tag postgres-sag \
+    restic dump --tag postgres-sag "$snap" /aiinvest-sag.dump \
       | docker exec -i "$sag_pg_cid" pg_restore -U "$SAG_DB_USER" -d "$SAG_DB_NAME" --clean --if-exists --no-owner --no-privileges
     echo "[DR Restore] SAG PostgreSQL restore complete."
     ;;
