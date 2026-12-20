@@ -1,43 +1,62 @@
 "use client"
 
 import { useEffect, useRef } from "react"
-import { ShieldCheck, Trophy, X } from "lucide-react"
+import { X } from "lucide-react"
 
 interface ArenaRulesModalProps {
   isOpen: boolean
   onClose: () => void
 }
 
+const RULE_ITEMS = [
+  {
+    title: "Vốn gốc 1 tỷ ₫ cố định",
+    desc: "Mỗi tài khoản khởi đầu đúng 1.000.000.000 ₫, khớp theo giá HOSE thực và quy tắc thanh toán T+2.5. Hệ thống không hỗ trợ reset tài khoản để giữ nguyên tính xác thực của bảng xếp hạng và huy hiệu Cộng đồng.",
+  },
+  {
+    title: "Lợi nhuận tính đúng theo kỳ (30 ngày / 90 ngày)",
+    desc: "Kỳ Toàn kỳ tính từ mốc 1 tỷ ₫. Kỳ 30 ngày và 90 ngày tính bằng (NAV hiện tại − NAV đầu kỳ) / NAV đầu kỳ, giúp nhà đầu tư mới tham gia vẫn đua thứ hạng theo mùa sòng phẳng.",
+  },
+  {
+    title: "Điều kiện đủ chuẩn và 3 tiêu chí xếp hạng",
+    desc: "Cần tối thiểu 3 lệnh khớp trong kỳ để vào nhóm Đủ điều kiện (luôn xếp trên nhóm Tân binh). BXH hỗ trợ xếp theo Lợi nhuận %, Hiệu quả rủi ro R/DD = Return / max(3%, |Max DD|), hoặc Ít sụt giảm nhất.",
+  },
+  {
+    title: "So kè 1–1 và Soi danh mục",
+    desc: "Mọi tài khoản đều được đưa bất kỳ nhà đầu tư công khai nào lên biểu đồ So kè 1–1 và xem đầy đủ giao dịch của Quỹ mẫu 12 AI Agents miễn phí. Chi tiết tỷ trọng và 8 lệnh gần nhất của cao thủ khác thuộc gói Pro trở lên.",
+  },
+] as const
+
 const TIER_ROWS = [
   {
     name: "Chuẩn 12 AI Agents",
-    cls: "border-mineral/40 bg-mineral/12 text-mineral",
-    cond: "Mốc chuẩn Quỹ mẫu AIInvest (12 AI Agents vận hành thực chiến T+2.5)",
+    tone: "text-mineral",
+    cond: "Mốc chuẩn Quỹ mẫu AIInvest vận hành tự động theo luật T+2.5",
   },
   {
     name: "Chinh phục AI",
-    cls: "border-gold/45 bg-gold/12 text-gold",
+    tone: "text-gold",
     cond: "Đủ ≥ 3 lệnh trong kỳ, vượt Quỹ AI và tỷ suất kỳ ≥ +10%",
   },
   {
     name: "Vượt Quỹ AI",
-    cls: "border-gain/40 bg-gain/12 text-gain",
+    tone: "text-gain",
     cond: "Đủ ≥ 3 lệnh trong kỳ và tỷ suất kỳ cao hơn Quỹ mẫu 12 AI Agents",
   },
   {
     name: "Kỷ luật Vàng",
-    cls: "border-line-strong bg-soft text-ink",
-    cond: "Đủ ≥ 3 lệnh trong kỳ và đạt tỷ suất kỳ ≥ +5%",
+    tone: "text-ink",
+    cond: "Đủ ≥ 3 lệnh trong kỳ và tỷ suất kỳ ≥ +5%",
   },
   {
     name: "Ổn định",
-    cls: "border-line bg-paper text-ink-2",
-    cond: "Đủ ≥ 3 lệnh trong kỳ và giữ vốn dương (≥ 0%)",
+    tone: "text-ink-2",
+    cond: "Đủ ≥ 3 lệnh trong kỳ và giữ hiệu suất dương (≥ 0%)",
   },
   {
     name: "Tân binh",
-    cls: "border-line bg-paper text-muted",
-    cond: "Chưa đủ 3 lệnh khớp trong kỳ — tự động xếp dưới nhóm Đủ điều kiện",
+    tone: "text-muted",
+    cond: "Chưa đủ 3 lệnh khớp trong kỳ — xếp sau nhóm Đủ điều kiện",
   },
 ] as const
 
@@ -61,7 +80,7 @@ export function ArenaRulesModal({ isOpen, onClose }: ArenaRulesModalProps) {
 
   return (
     <div
-      className="backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
+      className="backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
       onClick={onClose}
     >
       <div
@@ -69,15 +88,18 @@ export function ArenaRulesModal({ isOpen, onClose }: ArenaRulesModalProps) {
         aria-modal="true"
         aria-labelledby="arena-rules-title"
         onClick={(e) => e.stopPropagation()}
-        className="modal-enter w-full max-w-[650px] rounded-[12px] border border-line-strong bg-surface shadow-2xl overflow-hidden flex flex-col max-h-[86dvh]"
+        className="modal-enter w-full max-w-[580px] rounded-[10px] border border-line-strong bg-surface shadow-2xl overflow-hidden flex flex-col max-h-[86dvh]"
       >
-        <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
+        <div className="flex items-start justify-between gap-3 border-b border-line px-6 py-4">
           <div>
-            <h2 id="arena-rules-title" className="text-[15px] font-semibold text-ink">
-              Thể lệ Đấu trường 1 Tỷ &amp; Hệ thống Danh hiệu
+            <h2
+              id="arena-rules-title"
+              className="text-[15.5px] font-semibold tracking-[-0.015em] text-ink"
+            >
+              Thể lệ Đấu trường 1 Tỷ
             </h2>
-            <p className="mt-0.5 text-[12px] text-secondary">
-              Mọi tài khoản đều thi đấu công bằng trên giá thực sàn HOSE, không reset vốn và miễn phí tham gia 100%.
+            <p className="mt-0.5 text-[12px] text-muted">
+              Quy tắc tính điểm theo mùa và tiêu chí 6 danh hiệu trên bảng xếp hạng.
             </p>
           </div>
           <button
@@ -85,70 +107,50 @@ export function ArenaRulesModal({ isOpen, onClose }: ArenaRulesModalProps) {
             type="button"
             onClick={onClose}
             aria-label="Đóng thể lệ Đấu trường"
-            className="grid h-7.5 w-7.5 shrink-0 place-items-center rounded-[6px] text-muted hover:bg-soft hover:text-ink transition-colors"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[5px] text-muted hover:bg-soft hover:text-ink transition-colors"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
-        <div className="p-5 overflow-y-auto overscroll-contain space-y-5 flex-1 text-[12.5px]">
-          <section className="space-y-2">
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted">
-              <ShieldCheck className="h-3.5 w-3.5 text-mineral" aria-hidden="true" />
-              <span>1. Quy tắc tính điểm công bằng theo kỳ</span>
-            </div>
-            <ul className="space-y-1.5 text-ink-2 leading-relaxed">
-              <li>
-                <strong className="text-ink">Vốn gốc 1 tỷ ₫ vĩnh viễn (không cho Reset):</strong> Mỗi tài khoản khởi đầu đúng{" "}
-                <span className="font-mono tnum text-ink">1.000.000.000 ₫</span>, khớp theo giá HOSE và luật T+2.5 để thành tích trên BXH và huy hiệu Cộng đồng mang giá trị thực chứng.
-              </li>
-              <li>
-                <strong className="text-ink">Lợi nhuận theo mùa (30 ngày / 90 ngày):</strong> Tính theo công thức{" "}
-                <span className="font-mono text-ink">(NAV hiện tại − NAV đầu kỳ) / NAV đầu kỳ</span> — giúp nhà đầu tư mới tham gia vẫn đua Top 30 ngày / Top Quý sòng phẳng mà không cần làm mới tài khoản.
-              </li>
-              <li>
-                <strong className="text-ink">Điều kiện đủ chuẩn xếp hạng:</strong> Cần tối thiểu{" "}
-                <strong className="text-ink">3 lệnh khớp</strong> trong kỳ đang chọn. Nhóm đủ điều kiện luôn được xếp trên nhóm Tân binh.
-              </li>
-              <li>
-                <strong className="text-ink">3 góc xếp hạng:</strong>{" "}
-                <span className="text-ink font-medium">Lợi nhuận %</span> (tốc độ tăng trưởng),{" "}
-                <span className="text-ink font-medium">Hiệu quả rủi ro</span> (<span className="font-mono">Return / max(3%, |Max DD|)</span> — thưởng người đánh chắc tay, phạt người đánh liều tụt sâu), và{" "}
-                <span className="text-ink font-medium">Ít sụt giảm nhất (Max DD)</span>.
-              </li>
-              <li>
-                <strong className="text-ink">So kè 1–1 &amp; Soi danh mục:</strong> Bấm <span className="font-mono">So kè</span> trên bất kỳ nhà đầu tư công khai nào để đưa đường cong NAV của họ lên biểu đồ đối chiếu (miễn phí). Bấm <span className="font-mono">Soi</span> để xem cơ cấu tỷ trọng &amp; lệnh gần đây (miễn phí cho Quỹ 12 AI Agents; đặc quyền Pro+ với cao thủ khác).
-              </li>
-            </ul>
-          </section>
+        <div className="overflow-y-auto overscroll-contain flex-1">
+          <div className="divide-y divide-line px-6">
+            {RULE_ITEMS.map((item) => (
+              <div key={item.title} className="py-3.5">
+                <div className="text-[12.5px] font-semibold text-ink">{item.title}</div>
+                <p className="mt-1 text-[12px] leading-relaxed text-ink-2">{item.desc}</p>
+              </div>
+            ))}
+          </div>
 
-          <section className="space-y-2.5">
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted">
-              <Trophy className="h-3.5 w-3.5 text-gold" aria-hidden="true" />
-              <span>2. Bảng tiêu chí 6 danh hiệu Đấu trường</span>
+          <div className="border-t border-line">
+            <div className="px-6 pt-4 pb-2 text-[12px] font-semibold text-ink">
+              Hệ thống 6 danh hiệu
             </div>
-            <div className="rounded-[9px] border border-line overflow-hidden divide-y divide-line">
-              {TIER_ROWS.map((row) => (
-                <div key={row.name} className="px-3.5 py-2.5 flex items-center justify-between gap-3 bg-paper/45">
-                  <span
-                    className={`inline-flex shrink-0 items-center rounded-full border px-2.5 py-0.5 text-[11px] font-medium whitespace-nowrap ${row.cls}`}
-                  >
-                    {row.name}
-                  </span>
-                  <span className="text-[11.5px] text-secondary text-right">{row.cond}</span>
-                </div>
-              ))}
-            </div>
-          </section>
+            <table className="w-full text-[12px]">
+              <tbody className="divide-y divide-line">
+                {TIER_ROWS.map((row) => (
+                  <tr key={row.name}>
+                    <td className={`py-2.5 pl-6 pr-3 font-semibold whitespace-nowrap ${row.tone}`}>
+                      {row.name}
+                    </td>
+                    <td className="py-2.5 pr-6 pl-3 text-secondary text-right">
+                      {row.cond}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
 
-        <div className="flex items-center justify-end border-t border-line px-5 py-3 bg-paper/55">
+        <div className="flex items-center justify-end border-t border-line px-6 py-3 bg-surface">
           <button
             type="button"
             onClick={onClose}
-            className="h-8 rounded-[7px] border border-line-strong bg-surface px-4 text-[12px] font-medium text-ink hover:bg-soft transition-colors"
+            className="btn-primary-tone h-8 rounded-[6px] px-4 text-[12px] font-semibold"
           >
-            Đã hiểu
+            Đã hiểu (Esc)
           </button>
         </div>
       </div>
