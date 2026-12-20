@@ -79,8 +79,8 @@ jobs:
             --redact \
             --verbose
 
-      - name: Scan working tree for leaked secrets on main (Gitleaks — hard fail)
-        if: github.event_name == 'push'
+      - name: Scan working tree for leaked secrets (Gitleaks — hard fail)
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
         run: |
           set -euo pipefail
           gitleaks detect \
