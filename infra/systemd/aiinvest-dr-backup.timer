@@ -1,0 +1,11 @@
+[Unit]
+Description=Run AIInvest Off-Site Encrypted R2 Backup daily at 03:15 ICT (20:15 UTC)
+
+[Timer]
+OnCalendar=*-*-* 20:15:00 UTC
+RandomizedDelaySec=15m
+Persistent=true
+Unit=aiinvest-dr-backup.service
+
+[Install]
+WantedBy=timers.target
