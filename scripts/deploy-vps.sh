@@ -36,11 +36,19 @@ verify_release_health() {
   echo "[Smoke] Checking public HTTPS root (https://aiinvest.cloud/)..."
   curl --retry 12 --retry-delay 5 --retry-connrefused --max-time 15 -fsSI https://aiinvest.cloud/ >/dev/null
 
-  echo "[Smoke] Checking public Backend API health JSON..."
+  echo "[Smoke] Checking public Backend liveness (/api/health)..."
   local health_json
   health_json="$(curl --retry 12 --retry-delay 5 --retry-connrefused --max-time 15 -fsS https://aiinvest.cloud/api/health)"
   grep -q '"status":"ok"' <<<"$health_json" || {
     echo "[Smoke] Unexpected /api/health payload: $health_json" >&2
+    return 1
+  }
+
+  echo "[Smoke] Checking public Backend readiness (/api/ready — DB + drain gate)..."
+  local ready_json
+  ready_json="$(curl --retry 12 --retry-delay 5 --retry-connrefused --max-time 15 -fsS https://aiinvest.cloud/api/ready)"
+  grep -q '"status":"ready"' <<<"$ready_json" && grep -q '"postgres":"ok"' <<<"$ready_json" || {
+    echo "[Smoke] Unexpected /api/ready payload: $ready_json" >&2
     return 1
   }
 
@@ -71,11 +79,139 @@ rollback_to_previous() {
 
   echo "[Rollback] Deployment $release_sha failed verification! Rolling back stateless app containers to $prev_sha..." >&2
   compose_for_sha "$prev_sha" up -d --no-deps --no-build --pull never --wait --wait-timeout 180 \
+    --scale backend=1 --scale frontend=1 \
     sag-api ai-engine backend frontend nginx
   if curl --retry 12 --retry-delay 5 --retry-connrefused --max-time 15 -fsS https://aiinvest.cloud/api/health >/dev/null; then
     echo "[Rollback] Recovered production cleanly on previous release $prev_sha" >&2
   else
     echo "[Rollback] WARNING: /api/health still failing after rollback to $prev_sha!" >&2
+  fi
+}
+
+reload_nginx_gracefully() {
+  local nginx_cid
+  nginx_cid="$(compose ps -q nginx | awk 'NF {print; exit}')"
+  if [[ -z "$nginx_cid" ]]; then
+    return 0
+  fi
+  docker exec "$nginx_cid" nginx -t >/dev/null
+  docker exec "$nginx_cid" nginx -s reload
+}
+
+wait_for_container_healthy() {
+  local cid="$1"
+  local timeout_sec="${2:-120}"
+  local elapsed=0
+  local status=""
+  while (( elapsed < timeout_sec )); do
+    status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$cid" 2>/dev/null || echo "missing")"
+    case "$status" in
+      healthy)
+        return 0
+        ;;
+      unhealthy|exited|dead|missing)
+        echo "[Rollout] Container ${cid:0:12} failed readiness (status=$status). Recent logs:" >&2
+        docker logs --tail 40 "$cid" >&2 || true
+        return 1
+        ;;
+    esac
+    sleep 2
+    elapsed=$((elapsed + 2))
+  done
+  echo "[Rollout] Timed out waiting for container ${cid:0:12} (last status=$status). Recent logs:" >&2
+  docker logs --tail 40 "$cid" >&2 || true
+  return 1
+}
+
+zero_downtime_rollout_service() {
+  local service="$1"
+  local timeout_sec="${2:-120}"
+  local -a stale_stopped=()
+  local -a old_ids=()
+  local -a all_ids=()
+  local -a new_ids=()
+  local cid existing is_old target_scale
+
+  # Remove any previously exited/dead containers for this service so --no-recreate only preserves live ones.
+  mapfile -t stale_stopped < <(compose ps -a --status exited --status dead --status created -q "$service" | awk 'NF')
+  if ((${#stale_stopped[@]} > 0)); then
+    docker rm -f "${stale_stopped[@]}" >/dev/null 2>&1 || true
+  fi
+
+  mapfile -t old_ids < <(compose ps -q "$service" | awk 'NF')
+  if ((${#old_ids[@]} == 0)); then
+    echo "[Rollout] No live '$service' container found; starting fresh replica..."
+    compose up -d --no-deps --no-build --pull never --wait --wait-timeout "$timeout_sec" "$service"
+    return $?
+  fi
+
+  target_scale=$((${#old_ids[@]} + 1))
+  echo "[Rollout] Zero-downtime surge for '$service' (maxSurge=1: ${#old_ids[@]} -> ${target_scale})..."
+  if ! compose up -d --no-deps --no-build --pull never --scale "${service}=${target_scale}" --no-recreate "$service"; then
+    echo "[Rollout] Failed to launch surge replica for '$service'" >&2
+    return 1
+  fi
+
+  mapfile -t all_ids < <(compose ps -q "$service" | awk 'NF')
+  for cid in "${all_ids[@]}"; do
+    is_old=false
+    for existing in "${old_ids[@]}"; do
+      if [[ "$cid" == "$existing" ]]; then
+        is_old=true
+        break
+      fi
+    done
+    if [[ "$is_old" == "false" ]]; then
+      new_ids+=("$cid")
+    fi
+  done
+
+  if ((${#new_ids[@]} == 0)); then
+    echo "[Rollout] Surge produced no new '$service' container; reconciling cleanly..."
+    compose up -d --no-deps --no-build --pull never --wait --wait-timeout "$timeout_sec" "$service"
+    return $?
+  fi
+
+  for cid in "${new_ids[@]}"; do
+    echo "[Rollout] Waiting for new '$service' replica (${cid:0:12}) readiness probe..."
+    if ! wait_for_container_healthy "$cid" "$timeout_sec"; then
+      echo "[Rollout] Removing failed '$service' replica while keeping existing live container untouched..." >&2
+      docker rm -f "${new_ids[@]}" >/dev/null 2>&1 || true
+      reload_nginx_gracefully || true
+      return 1
+    fi
+  done
+
+  echo "[Rollout] New '$service' replica is READY; reloading Nginx with zero dropped connections..."
+  reload_nginx_gracefully || true
+  sleep 2
+
+  echo "[Rollout] Gracefully draining and stopping old '$service' container(s)..."
+  docker stop --time 25 "${old_ids[@]}" >/dev/null 2>&1 || true
+  docker rm -f "${old_ids[@]}" >/dev/null 2>&1 || true
+
+  echo "[Rollout] Final Nginx reload to purge drained '$service' upstream IP(s)..."
+  reload_nginx_gracefully || true
+}
+
+rollout_nginx_safely() {
+  local target_image="ghcr.io/thanhtai040805/aiinvest-nginx:${release_sha}"
+  local target_image_id=""
+  local running_cid=""
+  local running_image_id=""
+
+  target_image_id="$(docker image inspect --format '{{.Id}}' "$target_image" 2>/dev/null || true)"
+  running_cid="$(compose ps -q nginx | awk 'NF {print; exit}')"
+  if [[ -n "$running_cid" ]]; then
+    running_image_id="$(docker inspect --format '{{.Image}}' "$running_cid" 2>/dev/null || true)"
+  fi
+
+  if [[ -n "$running_cid" && -n "$target_image_id" && "$running_image_id" == "$target_image_id" ]]; then
+    echo "[Rollout] Nginx image unchanged; executing zero-drop graceful reload..."
+    reload_nginx_gracefully
+  else
+    echo "[Rollout] Nginx image updated or absent; starting updated Nginx container..."
+    compose up -d --no-deps --no-build --pull never --wait --wait-timeout 60 nginx
   fi
 }
 
@@ -182,7 +318,13 @@ compose up -d --no-deps --no-build sag-postgres sag-qdrant
 compose run --rm --no-deps migrate
 
 rollout_ok=true
-if ! compose up -d --no-deps --no-build --pull never --wait --wait-timeout 240 sag-api ai-engine backend frontend nginx; then
+if ! compose up -d --no-deps --no-build --pull never --wait --wait-timeout 180 sag-api ai-engine; then
+  rollout_ok=false
+elif ! zero_downtime_rollout_service backend 120; then
+  rollout_ok=false
+elif ! zero_downtime_rollout_service frontend 120; then
+  rollout_ok=false
+elif ! rollout_nginx_safely; then
   rollout_ok=false
 elif ! verify_release_health "$release_sha"; then
   rollout_ok=false

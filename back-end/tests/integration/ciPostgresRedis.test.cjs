@@ -19,6 +19,7 @@ const jwt = require('jsonwebtoken');
 const { config } = require('../../dist/config');
 const prisma = require('../../dist/config/database').default;
 const { redisService } = require('../../dist/services/redis.service');
+const { ReadinessState, createReadinessHandler } = require('../../dist/services/readiness.service');
 const { notificationsService } = require('../../dist/modules/notifications/notifications.service');
 const arenaRoutes = require('../../dist/modules/arena/arena.routes').default;
 const notificationsRoutes = require('../../dist/modules/notifications/notifications.routes').default;
@@ -31,8 +32,19 @@ test('Real PostgreSQL + Redis integration: schema migrations, cache round-trip, 
   const cacheKey = `ci:integration:probe:${uniqueSuffix}`;
   let createdUserId = null;
 
+  const readinessState = new ReadinessState();
   const app = express();
   app.use(express.json());
+  app.get(
+    '/api/ready',
+    createReadinessHandler({
+      checkPostgres: async () => {
+        await prisma.$queryRaw`SELECT 1`;
+      },
+      isRedisConnected: () => redisService.isConnected(),
+      state: readinessState,
+    }),
+  );
   app.use('/api/v1/arena', arenaRoutes);
   app.use('/api/v1/notifications', notificationsRoutes);
   app.use('/api/v1/replay', replayRoutes);
@@ -156,6 +168,20 @@ test('Real PostgreSQL + Redis integration: schema migrations, cache round-trip, 
       headers: authHeaders,
     });
     assert.equal(resetRes.status, 404, 'Virtual account reset route must remain permanently disabled');
+
+    // 7. Verify real Readiness Probe against live PostgreSQL 18 + Redis 7 and draining transition
+    const readyRes = await fetch(`http://127.0.0.1:${port}/api/ready`);
+    assert.equal(readyRes.status, 200);
+    const readyJson = await readyRes.json();
+    assert.equal(readyJson.status, 'ready');
+    assert.equal(readyJson.checks.postgres, 'ok');
+    assert.equal(readyJson.checks.redis, 'connected');
+
+    readinessState.beginDrain();
+    const drainRes = await fetch(`http://127.0.0.1:${port}/api/ready`);
+    assert.equal(drainRes.status, 503);
+    const drainJson = await drainRes.json();
+    assert.equal(drainJson.status, 'draining');
   } finally {
     if (createdUserId) {
       await prisma.notification.deleteMany({ where: { userId: createdUserId } }).catch(() => {});
