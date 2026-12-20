@@ -113,6 +113,7 @@ export function NotificationBell() {
 
   const containerRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
+  const tabListRef = useRef<HTMLDivElement>(null)
   const toastTimerRef = useRef<number | null>(null)
   const openRef = useRef(open)
 
@@ -234,6 +235,21 @@ export function NotificationBell() {
     void loadNotifications()
   }, [open, user?.id, loadNotifications])
 
+  // Translate vertical mouse-wheel scrolling to horizontal scroll on narrow screens without passive warning
+  useEffect(() => {
+    if (!open) return
+    const el = tabListRef.current
+    if (!el) return
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth > el.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault()
+        el.scrollLeft += e.deltaY
+      }
+    }
+    el.addEventListener("wheel", onWheel, { passive: false })
+    return () => el.removeEventListener("wheel", onWheel)
+  }, [open])
+
   // Light dismiss on outside click & Escape with focus return
   useEffect(() => {
     if (!open) return
@@ -347,27 +363,41 @@ export function NotificationBell() {
       {open && (
         <section
           aria-label="Trung tâm thông báo"
-          className="popover-enter origin-top-right fixed sm:absolute right-3 sm:right-0 top-[54px] sm:top-auto sm:mt-2 w-[calc(100vw-24px)] sm:w-[412px] rounded-[12px] border border-line-strong bg-surface shadow-2xl shadow-black/25 z-50 overflow-hidden flex flex-col"
+          className="popover-enter origin-top-right fixed sm:absolute right-3 sm:right-0 top-[54px] sm:top-auto sm:mt-2 w-[calc(100vw-24px)] sm:w-[432px] rounded-[12px] border border-line-strong bg-surface shadow-2xl shadow-black/25 z-50 overflow-hidden flex flex-col"
         >
           {/* Header */}
-          <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-line">
+          <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-line">
             <div className="flex items-center gap-2 min-w-0">
-              <h2 className="text-[13.5px] font-semibold text-ink tracking-tight">Thông báo</h2>
+              <h2 className="text-[13.5px] font-semibold text-ink tracking-tight whitespace-nowrap">Thông báo</h2>
               {unreadCount > 0 && (
-                <span className="tnum font-mono rounded-full bg-soft border border-line px-2 py-0.5 text-[10.5px] font-medium text-ink">
+                <span className="tnum font-mono rounded-full bg-soft border border-line px-2 py-0.5 text-[10.5px] font-medium text-ink whitespace-nowrap">
                   {unreadCount} mới
                 </span>
               )}
             </div>
-            <div className="flex items-center gap-1 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setUnreadOnly((v) => !v)}
+                aria-pressed={unreadOnly}
+                className={`rounded-full px-2 py-0.5 text-[11px] font-medium border transition-colors whitespace-nowrap ${
+                  unreadOnly
+                    ? "border-mineral/45 bg-mineral/12 text-mineral"
+                    : "border-line bg-paper text-secondary hover:text-ink"
+                }`}
+              >
+                Chưa đọc
+              </button>
               {unreadCount > 0 && (
                 <button
                   type="button"
                   onClick={() => void handleMarkAllRead()}
-                  className="inline-flex items-center gap-1 rounded-[7px] px-2 py-1 text-[11.5px] font-medium text-mineral hover:bg-soft transition-colors focus-visible:outline-2 focus-visible:outline-mineral"
+                  title="Đánh dấu tất cả đã đọc"
+                  aria-label="Đánh dấu tất cả đã đọc"
+                  className="inline-flex items-center gap-1 rounded-[7px] px-2 py-1 text-[11.5px] font-medium text-mineral hover:bg-soft transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-mineral"
                 >
-                  <CheckCheck className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
-                  <span>Đọc tất cả</span>
+                  <CheckCheck className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} aria-hidden="true" />
+                  <span className="hidden sm:inline">Đọc tất cả</span>
                 </button>
               )}
               <button
@@ -384,12 +414,13 @@ export function NotificationBell() {
             </div>
           </div>
 
-          {/* Category tabs + unread toggle */}
-          <div className="flex items-center justify-between gap-2 px-3 border-b border-line bg-paper/55">
+          {/* Full-width category tabs (all 5 fit cleanly; mouse-wheel translates horizontally on narrow screens) */}
+          <div className="border-b border-line bg-paper/55">
             <div
+              ref={tabListRef}
               role="tablist"
               aria-label="Lọc nhóm thông báo"
-              className="flex items-center gap-3 overflow-x-auto no-scrollbar min-w-0"
+              className="flex items-center justify-between gap-2.5 sm:gap-3.5 px-3.5 overflow-x-auto touch-pan-x scroll-smooth no-scrollbar"
             >
               {CATEGORY_TABS.map((tab) => {
                 const active = category === tab.id
@@ -400,8 +431,15 @@ export function NotificationBell() {
                     type="button"
                     role="tab"
                     aria-selected={active}
-                    onClick={() => setCategory(tab.id)}
-                    className={`relative py-2.5 text-[12px] whitespace-nowrap transition-colors flex items-center gap-1.5 ${
+                    onClick={(e) => {
+                      setCategory(tab.id)
+                      e.currentTarget.scrollIntoView({
+                        behavior: "smooth",
+                        block: "nearest",
+                        inline: "nearest",
+                      })
+                    }}
+                    className={`relative shrink-0 py-2.5 text-[11.5px] sm:text-[12px] whitespace-nowrap transition-colors flex items-center gap-1 ${
                       active
                         ? "font-semibold text-ink after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-ink"
                         : "font-medium text-secondary hover:text-ink"
@@ -417,18 +455,6 @@ export function NotificationBell() {
                 )
               })}
             </div>
-            <button
-              type="button"
-              onClick={() => setUnreadOnly((v) => !v)}
-              aria-pressed={unreadOnly}
-              className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium border transition-colors ${
-                unreadOnly
-                  ? "border-mineral/45 bg-mineral/12 text-mineral"
-                  : "border-line bg-surface text-secondary hover:text-ink"
-              }`}
-            >
-              Chưa đọc
-            </button>
           </div>
 
           {/* List body */}
