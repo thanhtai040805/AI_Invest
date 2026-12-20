@@ -63,7 +63,7 @@ jobs:
       - name: Install pinned Gitleaks (Go binary)
         run: |
           set -euo pipefail
-          GITLEAKS_VERSION="8.24.2"
+          GITLEAKS_VERSION="8.30.1"
           curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -o /tmp/gitleaks.tar.gz
           tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
           sudo install -m 0755 /tmp/gitleaks /usr/local/bin/gitleaks
@@ -91,7 +91,7 @@ jobs:
             --verbose
 
       - name: Scan dependencies and IaC configs (Trivy FS — Go)
-        uses: aquasecurity/trivy-action@0.30.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: 'fs'
           scan-ref: '.'
@@ -372,7 +372,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ matrix.cache_scope }}
 
       - name: Scan built image for OS & package CVEs (Trivy — Go)
-        uses: aquasecurity/trivy-action@0.30.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ghcr.io/thanhtai040805/${{ matrix.image }}@${{ steps.build.outputs.digest }}
           severity: 'CRITICAL,HIGH'
@@ -391,7 +391,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Generate SPDX SBOM (Syft — Go)
-        uses: anchore/sbom-action@v0
+        uses: anchore/sbom-action@v0.24.4
         with:
           image: ghcr.io/thanhtai040805/${{ matrix.image }}@${{ steps.build.outputs.digest }}
           format: spdx-json
@@ -406,7 +406,7 @@ jobs:
           retention-days: 30
 
       - name: Install Cosign (Sigstore — Go)
-        uses: sigstore/cosign-installer@v3.8.1
+        uses: sigstore/cosign-installer@v4.1.4
 
       - name: Sign immutable image digest & attach SBOM attestation (Keyless OIDC)
         env:
