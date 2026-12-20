@@ -81,6 +81,47 @@ export async function fetchStockUniverse(): Promise<StockUniversePayload> {
   return data
 }
 
+export async function fetchStockOhlcv(
+  rawSymbol: string,
+  limit = 320,
+): Promise<Array<{ date: string; close: number; volume?: number }>> {
+  const symbol = normalizeSymbol(rawSymbol)
+  if (!symbol) return []
+  const raw = await fetchBackendJson<unknown>(
+    `/stock/${encodeURIComponent(symbol)}/ohlcv?interval=1D&limit=${Math.max(10, Math.min(500, limit))}`,
+    300,
+  )
+  const arr = Array.isArray(raw)
+    ? raw
+    : Array.isArray((raw as { data?: unknown[] } | null)?.data)
+      ? (raw as { data: unknown[] }).data
+      : Array.isArray((raw as { candles?: unknown[] } | null)?.candles)
+        ? (raw as { candles: unknown[] }).candles
+        : []
+
+  const out: Array<{ date: string; close: number; volume?: number }> = []
+  for (const item of arr as Array<Record<string, unknown>>) {
+    const close = Number(item.close ?? item.c)
+    const vol = Number(item.volume ?? item.v)
+    const rawDate = item.date ?? item.timestamp ?? item.time
+    let dateStr = ""
+    if (typeof rawDate === "string") {
+      dateStr = rawDate.slice(0, 10)
+    } else if (typeof rawDate === "number" && Number.isFinite(rawDate)) {
+      const ms = rawDate > 1e12 ? rawDate : rawDate * 1000
+      dateStr = new Date(ms).toISOString().slice(0, 10)
+    }
+    if (dateStr && Number.isFinite(close) && close > 0) {
+      out.push({
+        date: dateStr,
+        close,
+        volume: Number.isFinite(vol) ? vol : undefined,
+      })
+    }
+  }
+  return out
+}
+
 export async function fetchAgentPortfolioBenchmark(): Promise<AgentPortfolioBenchmark | null> {
   const raw = await fetchBackendJson<{
     summary?: {

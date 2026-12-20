@@ -30,11 +30,11 @@ export default async function ValuationToolPage({
   searchParams: Promise<{ symbol?: string }>
 }) {
   const sp = await searchParams
-  const initialSymbol = sp.symbol ? normalizeSymbol(sp.symbol) : "FPT"
   const universe = await fetchStockUniverse()
   const stocks = universe.stocks
     .filter((s) => isIndexableStock(s))
     .sort((a, b) => Number(b.marketCap ?? 0) - Number(a.marketCap ?? 0))
+  const initialSymbol = sp.symbol ? normalizeSymbol(sp.symbol) : stocks[0]?.symbol || ""
 
   const metaText = `${stocks.length} mã HOSE · Phiên ${universe.asOf ? formatDateVi(universe.asOf) : "gần nhất"}`
 

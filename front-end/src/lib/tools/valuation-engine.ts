@@ -300,15 +300,66 @@ export function normalizeOhlcvPriceVnd(rawClose: number, seriesMax: number): num
   return seriesMax > 0 && seriesMax < 500 ? rawClose * 1000 : rawClose
 }
 
-const ANNUAL_SAVINGS_RATE = 0.06 // 6%/năm benchmark gửi tiết kiệm ngân hàng VN
+const DEFAULT_ANNUAL_SAVINGS_RATE_PCT = 6
 const SESSIONS_PER_YEAR = 250
 const SESSIONS_PER_MONTH = 21
+
+/**
+ * Selects top quick-pick HOSE tickers directly from the live DB universe,
+ * prioritizing largest market cap / liquidity while encouraging sector diversity.
+ */
+export function pickTopLiquidSymbols(
+  stocks: ReadonlyArray<{
+    symbol: string
+    sector?: string | null
+    marketCap?: number | null
+    volume?: number | null
+    price?: number | null
+  }>,
+  count = 8,
+): string[] {
+  const valid = stocks
+    .filter((s) => s && s.symbol && Number(s.price ?? 0) > 0)
+    .sort((a, b) => {
+      const capDiff = Number(b.marketCap ?? 0) - Number(a.marketCap ?? 0)
+      if (capDiff !== 0) return capDiff
+      return Number(b.volume ?? 0) - Number(a.volume ?? 0)
+    })
+
+  const picked: string[] = []
+  const seen = new Set<string>()
+  const sectorCounts = new Map<string, number>()
+
+  // First pass: at most 2 leaders per sector for broad market coverage
+  for (const s of valid) {
+    if (picked.length >= count) break
+    const sym = s.symbol.toUpperCase()
+    if (seen.has(sym)) continue
+    const sec = (s.sector || "OTHER").toUpperCase()
+    const c = sectorCounts.get(sec) ?? 0
+    if (c >= 2) continue
+    seen.add(sym)
+    sectorCounts.set(sec, c + 1)
+    picked.push(sym)
+  }
+
+  // Second pass: fill remaining slots by cap/volume if universe is narrow
+  for (const s of valid) {
+    if (picked.length >= count) break
+    const sym = s.symbol.toUpperCase()
+    if (seen.has(sym)) continue
+    seen.add(sym)
+    picked.push(sym)
+  }
+
+  return picked
+}
 
 /**
  * Simulates either:
  * - `lump_sum`: deploying `totalCapitalVnd` on day 1
  * - `dca_monthly`: deploying equal tranches every 21 HOSE sessions (~1 trading month)
- * Includes VN bank savings (6%/year) + optional VN-Index benchmark comparison, CAGR, Volatility, and MaxDD.
+ * Includes configurable savings rate benchmark + optional VN-Index comparison, CAGR, Volatility, and MaxDD.
  */
 export function computeBacktestSimulation(
   rawCandles: BacktestCandle[],
@@ -316,6 +367,7 @@ export function computeBacktestSimulation(
   windowSessions: number,
   strategy: "lump_sum" | "dca_monthly" = "lump_sum",
   benchmarkCandles: BacktestCandle[] = [],
+  annualSavingsRatePct = DEFAULT_ANNUAL_SAVINGS_RATE_PCT,
 ): BacktestSummary | null {
   const capital = pos(totalCapitalVnd) ?? 1_000_000_000
   const cleaned = rawCandles
@@ -353,7 +405,10 @@ export function computeBacktestSimulation(
     dcaIndices.add(0)
   }
   const trancheVnd = capital / Math.max(1, dcaIndices.size)
-  const dailySavingsFactor = Math.pow(1 + ANNUAL_SAVINGS_RATE, 1 / SESSIONS_PER_YEAR)
+  const safeSavingsRate = Number.isFinite(annualSavingsRatePct)
+    ? Math.max(0, Math.min(25, annualSavingsRatePct)) / 100
+    : DEFAULT_ANNUAL_SAVINGS_RATE_PCT / 100
+  const dailySavingsFactor = Math.pow(1 + safeSavingsRate, 1 / SESSIONS_PER_YEAR)
 
   let shares = 0
   let totalInvested = 0
@@ -543,17 +598,29 @@ function isFinancialSector(sectorCode: string | null | undefined): boolean {
   )
 }
 
+export interface ValuationOpportunityOptions {
+  bankCostOfEquityPct?: number
+  bankTerminalGrowthPct?: number
+}
+
 /**
  * Cross-sectional HOSE Valuation Opportunity Scanner.
  * Computes derived intrinsic value models NOT available in the raw /discovery screener:
  * 1. Sector Relative Value (P/E & P/B discount vs own sector median + ROE >= sector median)
  * 2. Magic Formula VN (Joel Greenblatt: Rank(Earnings Yield) + Rank(ROE))
- * 3. Bank Justified P/B = (ROE - 5%) / (13% - 5%) vs Market P/B
+ * 3. Bank Justified P/B = (ROE - g) / (r - g) vs Market P/B
  * 4. Benjamin Graham Margin of Safety = (sqrt(22.5 * EPS * BVPS) - Price) / Graham (non-financials)
  */
 export function scanValuationOpportunities(
   stocks: OpportunityInputStock[],
+  options: ValuationOpportunityOptions = {},
 ): ValuationOpportunityScan {
+  const bankR = Number.isFinite(options.bankCostOfEquityPct)
+    ? Math.max(9, Math.min(20, Number(options.bankCostOfEquityPct)))
+    : 13
+  const bankG = Number.isFinite(options.bankTerminalGrowthPct)
+    ? Math.max(1, Math.min(bankR - 2, Number(options.bankTerminalGrowthPct)))
+    : 5
   // 1. Compute sector medians from valid stocks per sector
   const sectorBuckets = new Map<string, { pe: number[]; pb: number[]; roe: number[] }>()
   for (const s of stocks) {
@@ -609,10 +676,10 @@ export function scanValuationOpportunities(
         !isFinancialSector(sector) && impliedEps && impliedBvps
           ? Math.sqrt(22.5 * impliedEps * impliedBvps)
           : null
-      // Bank Justified P/B: r = 13%, g = 5% => (ROE - 5) / 8
+      // Bank Justified P/B: (ROE - g) / (r - g)
       const justifiedPb =
-        isBankSector(sector) && roe != null && roe > 6
-          ? Math.max(0.5, Math.min(4.5, (roe - 5) / (13 - 5)))
+        isBankSector(sector) && roe != null && roe > bankG + 0.5
+          ? Math.max(0.5, Math.min(4.5, (roe - bankG) / (bankR - bankG)))
           : null
 
       return {

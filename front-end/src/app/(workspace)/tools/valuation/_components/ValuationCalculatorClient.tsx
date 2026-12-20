@@ -5,7 +5,7 @@ import NextLink from "next/link"
 import { ArrowUpRight, Check, MessageSquareText, RotateCcw, Share2 } from "lucide-react"
 import { useAuth } from "@/lib/auth"
 import { openSoftAuthModal } from "@/components/SoftAuthModal"
-import { computeStockValuation } from "@/lib/tools/valuation-engine"
+import { computeStockValuation, pickTopLiquidSymbols } from "@/lib/tools/valuation-engine"
 import { formatSectorName } from "@/lib/sector-weights"
 import {
   fmtExactVnd,
@@ -15,8 +15,6 @@ import {
   fmtVndPrice,
   type ScreenerUniverseItem,
 } from "@/lib/seo/stock-seo-pure"
-
-const POPULAR_PICKS = ["FPT", "PTB", "HPG", "VCB", "MBB", "TCB", "MWG", "SSI"] as const
 
 function medianOf(nums: number[]): number | null {
   if (nums.length === 0) return null
@@ -39,7 +37,10 @@ export function ValuationCalculatorClient({
     return map
   }, [stocks])
 
-  const defaultSym = bySymbol.has(initialSymbol) ? initialSymbol : stocks[0]?.symbol || "FPT"
+  const quickSymbols = useMemo(() => pickTopLiquidSymbols(stocks, 8), [stocks])
+  const defaultSym = bySymbol.has(initialSymbol)
+    ? initialSymbol
+    : quickSymbols[0] || stocks[0]?.symbol || ""
   const [symbol, setSymbol] = useState(defaultSym)
   const [query, setQuery] = useState(defaultSym)
   const [customTargetPe, setCustomTargetPe] = useState<number | null>(null)
@@ -190,7 +191,7 @@ export function ValuationCalculatorClient({
                   selectStock(query)
                 }
               }}
-              placeholder="Gõ mã CP (FPT, VCB, PTB)…"
+              placeholder="Gõ mã cổ phiếu HOSE…"
               className="h-8 w-full rounded-[6px] border border-line-strong bg-surface px-2.5 font-mono text-[12.5px] font-semibold text-ink outline-none focus:border-mineral"
             />
             {suggestions.length > 0 && (
@@ -211,7 +212,7 @@ export function ValuationCalculatorClient({
           </div>
 
           <div className="flex flex-wrap items-center gap-1">
-            {POPULAR_PICKS.filter((p) => bySymbol.has(p)).map((sym) => (
+            {quickSymbols.map((sym) => (
               <button
                 key={sym}
                 type="button"

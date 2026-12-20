@@ -6,6 +6,7 @@ import {
   computeStockValuation,
   isBankSector,
   normalizeOhlcvPriceVnd,
+  pickTopLiquidSymbols,
   scanValuationOpportunities,
 } from "../src/lib/tools/valuation-engine.ts"
 
@@ -119,4 +120,18 @@ test("scanValuationOpportunities computes Sector Discount, Magic Formula, Bank J
   assert.equal(scan.bankJustifiedPb[0].symbol, "MBB") // MBB ROE 20% -> Justified P/B 1.875x vs 1.29x = higher upside than VCB
   assert.ok(scan.grahamMos.some((x) => x.symbol === "PTB"))
   assert.equal(scan.grahamMos.some((x) => x.symbol === "MBB"), false) // financials excluded from Graham
+
+  // Adjustable Bank r/g changes Justified P/B dynamically
+  const strictScan = scanValuationOpportunities(sample, {
+    bankCostOfEquityPct: 15,
+    bankTerminalGrowthPct: 4,
+  })
+  assert.ok(
+    (strictScan.bankJustifiedPb[0].justifiedPb ?? 0) < (scan.bankJustifiedPb[0].justifiedPb ?? 0),
+  )
+
+  // Dynamic DB-driven quick-pick selector respects sector diversity + liquidity/cap
+  const picks = pickTopLiquidSymbols(sample, 5)
+  assert.equal(picks.length, 5)
+  assert.ok(picks.includes("MBB"))
 })
