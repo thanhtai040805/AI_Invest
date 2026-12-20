@@ -1452,6 +1452,65 @@ export function renderChartFrame(params: RenderFrameParams): RenderFrameMetrics 
       renderSingleDrawing(ctx, draftDrawing, coordConverter, true, false)
     }
 
+    // 2.7 Execution Trade Markers (Buy "M" / Sell "B" arrows & badges for Replay / Audit)
+    if (trading?.tradeMarkers && trading.tradeMarkers.length > 0) {
+      const markersByBar = new Map<number, typeof trading.tradeMarkers>()
+      for (const mk of trading.tradeMarkers) {
+        if (mk.barIndex < iStart || mk.barIndex > iEnd) continue
+        const arr = markersByBar.get(mk.barIndex) ?? []
+        arr.push(mk)
+        markersByBar.set(mk.barIndex, arr)
+      }
+      ctx.save()
+      ctx.font = "700 9.5px 'JetBrains Mono', monospace"
+      ctx.textAlign = "center"
+      ctx.textBaseline = "middle"
+      for (const [barIdx, list] of markersByBar.entries()) {
+        const bar = displayCandles[barIdx]
+        if (!bar) continue
+        const cx = coordConverter.barIndexToX(barIdx)
+        if (cx < plotLeft - 12 || cx > plotRight + 12) continue
+        list.forEach((mk, slotIdx) => {
+          const isBuy = mk.side === "BUY"
+          const color = isBuy ? upColor : downColor
+          const yLow = coordConverter.priceToY(bar.low)
+          const yHigh = coordConverter.priceToY(bar.high)
+          const offset = 15 + slotIdx * 18
+          const cy = isBuy
+            ? Math.min(mainPane.bottom - 12, yLow + offset)
+            : Math.max(mainPane.top + 12, yHigh - offset)
+
+          // Pointer triangle
+          ctx.fillStyle = color
+          ctx.beginPath()
+          if (isBuy) {
+            ctx.moveTo(cx, cy - 11)
+            ctx.lineTo(cx - 4.5, cy - 6)
+            ctx.lineTo(cx + 4.5, cy - 6)
+          } else {
+            ctx.moveTo(cx, cy + 11)
+            ctx.lineTo(cx - 4.5, cy + 6)
+            ctx.lineTo(cx + 4.5, cy + 6)
+          }
+          ctx.closePath()
+          ctx.fill()
+
+          // Circular badge
+          ctx.beginPath()
+          ctx.arc(cx, cy, 7.5, 0, Math.PI * 2)
+          ctx.fillStyle = color
+          ctx.fill()
+          ctx.lineWidth = 1.5
+          ctx.strokeStyle = bgColor
+          ctx.stroke()
+
+          ctx.fillStyle = "#FFFFFF"
+          ctx.fillText(isBuy ? "M" : "B", cx, cy + 0.5)
+        })
+      }
+      ctx.restore()
+    }
+
     ctx.restore()
 
     /* ----------------------------------------------------------------------

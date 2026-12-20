@@ -3,6 +3,7 @@ import prisma from '../../config/database';
 import { config } from '../../config';
 import { redisService } from '../../services/redis.service';
 import { socketService } from '../../services/socket.service';
+import { notificationsService } from '../notifications/notifications.service';
 import { estimateAiCostUsd } from '../admin/adminFinops.service';
 import { maskEmail } from '../admin/admin.crypto';
 import {
@@ -608,8 +609,26 @@ export class BillingService implements ResearchChatBillingLifecycle {
 
     if (freshMeter.usedPct >= 100) {
       void this.recordFunnelEvent(params.userId, 'METER_100', freshMeter.planCode).catch(() => {});
+      notificationsService.notifyAsync({
+        userId: params.userId,
+        category: 'BILLING',
+        type: 'QUOTA_WARNING',
+        title: `Đã dùng hết 100% hạn mức AI tuần (${freshMeter.planCode})`,
+        body: 'Hạn mức token sẽ tự động làm mới vào đầu tuần tới hoặc bạn có thể nâng cấp gói ngay.',
+        link: '/billing',
+        dedupeKey: `quota_100:${weekKeyIct}:${freshMeter.planCode}`,
+      });
     } else if (freshMeter.usedPct >= 80) {
       void this.recordFunnelEvent(params.userId, 'METER_80', freshMeter.planCode).catch(() => {});
+      notificationsService.notifyAsync({
+        userId: params.userId,
+        category: 'BILLING',
+        type: 'QUOTA_WARNING',
+        title: `Đã dùng ${Math.round(freshMeter.usedPct)}% hạn mức AI tuần`,
+        body: `Bạn đã dùng phần lớn hạn mức gói ${freshMeter.planCode} tuần này. Theo dõi chi tiết tại Gói & Hạn mức.`,
+        link: '/billing',
+        dedupeKey: `quota_80:${weekKeyIct}:${freshMeter.planCode}`,
+      });
     }
 
     return freshMeter;
@@ -1602,6 +1621,27 @@ export class BillingService implements ResearchChatBillingLifecycle {
               tokenMeter: freshMeter,
             },
           );
+          notificationsService.notifyAsync({
+            userId: outcome.userIdToNotify,
+            category: 'BILLING',
+            type: 'BILLING_ACTIVATED',
+            title: `Kích hoạt gói ${outcome.updatedOrder.planCode} thành công`,
+            body: `Đơn ${outcome.updatedOrder.orderCode} (${outcome.updatedOrder.cycleMonths} tháng) đã thanh toán và mở toàn bộ hạn mức tuần mới.`,
+            link: '/billing',
+            dedupeKey: `billing_activated:${outcome.updatedOrder.orderCode}`,
+          });
+          if (outcome.orderStatus === 'OVERPAID_FLAGGED' && (outcome.updatedOrder.surplusVnd ?? 0) > 0) {
+            const surplusVnd = outcome.updatedOrder.surplusVnd;
+            notificationsService.notifyAsync({
+              userId: outcome.userIdToNotify,
+              category: 'BILLING',
+              type: 'BILLING_OVERPAID',
+              title: `Đơn ${outcome.updatedOrder.orderCode} có khoản chuyển dư ${surplusVnd.toLocaleString('vi-VN')} ₫`,
+              body: 'Gói đã kích hoạt. Bạn có thể vào Gói & Hạn mức để quy đổi tiền dư sang ngày sử dụng hoặc yêu cầu hoàn tiền.',
+              link: '/billing',
+              dedupeKey: `billing_overpaid:${outcome.updatedOrder.orderCode}:${surplusVnd}`,
+            });
+          }
         } else {
           this.emitEvent(
             outcome.userIdToNotify,
@@ -1612,6 +1652,32 @@ export class BillingService implements ResearchChatBillingLifecycle {
               tokenMeter: freshMeter,
             },
           );
+          if (outcome.processStatus === 'UNDERPAID_PARTIAL') {
+            const deltaVnd = Math.max(
+              0,
+              outcome.updatedOrder.finalAmountVnd - outcome.updatedOrder.paidAmountVnd,
+            );
+            notificationsService.notifyAsync({
+              userId: outcome.userIdToNotify,
+              category: 'BILLING',
+              type: 'BILLING_UNDERPAID',
+              title: `Đơn ${outcome.updatedOrder.orderCode} chuyển thiếu ${deltaVnd.toLocaleString('vi-VN')} ₫`,
+              body: `Hệ thống đã ghi nhận ${outcome.updatedOrder.paidAmountVnd.toLocaleString('vi-VN')} ₫. Vui lòng quét mã QR bù chênh lệch tại Gói & Hạn mức để kích hoạt ngay.`,
+              link: '/billing',
+              dedupeKey: `billing_underpaid:${outcome.updatedOrder.orderCode}:${outcome.updatedOrder.paidAmountVnd}`,
+            });
+          } else if (outcome.processStatus === 'OVERPAID_EXTRA' || outcome.orderStatus === 'OVERPAID_FLAGGED') {
+            const surplusVnd = Math.max(0, outcome.updatedOrder.surplusVnd ?? 0);
+            notificationsService.notifyAsync({
+              userId: outcome.userIdToNotify,
+              category: 'BILLING',
+              type: 'BILLING_OVERPAID',
+              title: `Phát hiện khoản chuyển dư ${surplusVnd.toLocaleString('vi-VN')} ₫ (Đơn ${outcome.updatedOrder.orderCode})`,
+              body: 'Vào trang Gói & Hạn mức để quy đổi khoản tiền dư sang ngày sử dụng hoặc gửi thông tin nhận hoàn tiền.',
+              link: '/billing',
+              dedupeKey: `billing_overpaid:${outcome.updatedOrder.orderCode}:${surplusVnd}`,
+            });
+          }
         }
       }
 
@@ -1764,6 +1830,15 @@ export class BillingService implements ResearchChatBillingLifecycle {
       });
 
       this.invalidateUserMeterCache(params.userId);
+      notificationsService.notifyAsync({
+        userId: params.userId,
+        category: 'BILLING',
+        type: 'BILLING_SURPLUS_EXTENDED',
+        title: `Đã quy đổi khoản dư thành +${surplusInfo.proRataExtendDays} ngày sử dụng`,
+        body: `Khoản chuyển dư ${order.surplusVnd.toLocaleString('vi-VN')} ₫ ở đơn ${order.orderCode} đã được cộng thẳng vào chu kỳ gói hiện tại.`,
+        link: '/billing',
+        dedupeKey: `billing_surplus_ext:${order.orderCode}`,
+      });
       return {
         surplusStatus: 'EXTENDED_DAYS',
         addedDays: surplusInfo.proRataExtendDays,
@@ -1791,6 +1866,16 @@ export class BillingService implements ResearchChatBillingLifecycle {
           requestedAtIso: now.toISOString(),
         } as Prisma.InputJsonValue,
       },
+    });
+
+    notificationsService.notifyAsync({
+      userId: params.userId,
+      category: 'BILLING',
+      type: 'BILLING_REFUND_REQUESTED',
+      title: `Đã tiếp nhận yêu cầu hoàn trả ${order.surplusVnd.toLocaleString('vi-VN')} ₫`,
+      body: `Yêu cầu hoàn tiền dư đơn ${order.orderCode} về ${params.refundBankName.trim()} đã được ghi nhận và chuyển bộ phận kế toán đối soát.`,
+      link: '/billing',
+      dedupeKey: `billing_refund_req:${order.orderCode}`,
     });
 
     return {
@@ -2480,6 +2565,15 @@ export class BillingService implements ResearchChatBillingLifecycle {
         },
       });
       this.invalidateUserMeterCache(params.targetUserId);
+      notificationsService.notifyAsync({
+        userId: params.targetUserId,
+        category: 'BILLING',
+        type: 'BILLING_QUOTA_RESET',
+        title: 'Hạn mức AI tuần của bạn vừa được làm mới về 0%',
+        body: 'Quản trị viên đã đặt lại đồng hồ token tuần này. Bạn có thể tiếp tục phân tích doanh nghiệp ngay.',
+        link: '/billing',
+        dedupeKey: `billing_meter_reset:${weekInfo.weekKeyIct}:${after.resetGeneration}`,
+      });
       return { before, after };
     }
 
@@ -2536,6 +2630,15 @@ export class BillingService implements ResearchChatBillingLifecycle {
         order: this.serializeOrderForClient(after),
         tokenMeter: freshMeter,
       });
+      notificationsService.notifyAsync({
+        userId: order.userId,
+        category: 'BILLING',
+        type: 'BILLING_ACTIVATED',
+        title: `Gói ${order.planCode} đã được kích hoạt (Đơn ${order.orderCode})`,
+        body: `Đơn hàng ${order.orderCode} (${order.cycleMonths} tháng) đã hoàn tất đối soát và mở khóa toàn bộ quyền lợi gói ${order.planCode}.`,
+        link: '/billing',
+        dedupeKey: `billing_manual_settle:${order.orderCode}`,
+      });
       return { before: order, after };
     }
 
@@ -2546,6 +2649,15 @@ export class BillingService implements ResearchChatBillingLifecycle {
           surplusStatus: 'REFUNDED',
           status: 'PAID',
         },
+      });
+      notificationsService.notifyAsync({
+        userId: order.userId,
+        category: 'BILLING',
+        type: 'BILLING_SURPLUS_REFUNDED',
+        title: `Đã hoàn tiền dư ${order.surplusVnd.toLocaleString('vi-VN')} ₫ (Đơn ${order.orderCode})`,
+        body: `Khoản chuyển dư ở đơn ${order.orderCode} đã được kế toán AIInvest chuyển hoàn về tài khoản ngân hàng của bạn.`,
+        link: '/billing',
+        dedupeKey: `billing_surplus_refunded:${order.orderCode}`,
       });
       return { before: order, after };
     }
@@ -2565,6 +2677,15 @@ export class BillingService implements ResearchChatBillingLifecycle {
       });
     });
     this.invalidateUserMeterCache(order.userId);
+    notificationsService.notifyAsync({
+      userId: order.userId,
+      category: 'BILLING',
+      type: 'BILLING_ORDER_REFUNDED',
+      title: `Đơn hàng ${order.orderCode} đã được hoàn tiền`,
+      body: `Hệ thống đã hoàn tất xử lý hoàn tiền cho đơn ${order.orderCode} và điều chỉnh trạng thái gói tương ứng.`,
+      link: '/billing',
+      dedupeKey: `billing_order_refunded:${order.orderCode}`,
+    });
     return { before: order, after };
   }
 }

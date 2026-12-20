@@ -22,6 +22,7 @@ import {
   Tag,
   X,
 } from "lucide-react"
+import { arenaApi, type VerifiedPositionSnapshot } from "@/lib/api/arena"
 import {
   communityApi,
   extractApiErrorMessage,
@@ -108,6 +109,11 @@ export function CreatePostModal({
 
   // Optional tool panels
   const [showPoll, setShowPoll] = useState(() => !editingPost && initialMode === "poll")
+  const [attachVerifiedPosition, setAttachVerifiedPosition] = useState(false)
+  const [verifiedPreview, setVerifiedPreview] = useState<{
+    symbol: string
+    data: VerifiedPositionSnapshot | null
+  } | null>(null)
   const [pollOptions, setPollOptions] = useState<string[]>(["", ""])
   const [pollDays, setPollDays] = useState<number>(3)
   const [showQuotePicker, setShowQuotePicker] = useState(
@@ -425,6 +431,7 @@ export function CreatePostModal({
           allowAiReply: false,
           images,
           poll: showPoll ? { options: cleanPollOptions, durationDays: pollDays } : null,
+          attachVerifiedPosition: attachVerifiedPosition && Boolean(verifiedPreview?.data),
         })
         onSubmitted({
           mode: "create",
@@ -439,6 +446,39 @@ export function CreatePostModal({
       setSubmitting(false)
     }
   }
+
+  const mentionedPrimarySymbol = useMemo(() => {
+    const syms = extractMentionedTickers(content)
+    return syms[0] ?? null
+  }, [content])
+
+  useEffect(() => {
+    if (!open || isEdit || !mentionedPrimarySymbol) {
+      setVerifiedPreview(null)
+      setAttachVerifiedPosition(false)
+      return
+    }
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      arenaApi
+        .verifiedPosition(mentionedPrimarySymbol)
+        .then((res) => {
+          if (cancelled) return
+          setVerifiedPreview({
+            symbol: mentionedPrimarySymbol,
+            data: res.verifiedPosition ?? null,
+          })
+          if (!res.verifiedPosition) setAttachVerifiedPosition(false)
+        })
+        .catch(() => {
+          if (!cancelled) setVerifiedPreview(null)
+        })
+    }, 260)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [open, isEdit, mentionedPrimarySymbol])
 
   const isCompactText = content.length < 120 && images.length === 0 && !showPoll
 
@@ -837,6 +877,30 @@ export function CreatePostModal({
                     ))
                   )}
                 </div>
+              </div>
+            )}
+
+            {!isEdit && verifiedPreview?.data && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-line bg-paper/70 px-3 py-2 text-[12px]">
+                <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={attachVerifiedPosition}
+                    onChange={(e) => setAttachVerifiedPosition(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded accent-mineral"
+                  />
+                  <span className="font-medium text-ink">
+                    Đính kèm vị thế xác thực{" "}
+                    <span className="font-mono font-semibold">${verifiedPreview.data.symbol}</span>
+                  </span>
+                </label>
+                <span className="font-mono tnum text-[11.5px] text-secondary">
+                  {verifiedPreview.data.status === "HOLDING" ? "Đang giữ" : "Đã chốt"} ·{" "}
+                  <strong className={verifiedPreview.data.pnlPct >= 0 ? "text-gain" : "text-loss"}>
+                    {verifiedPreview.data.pnlPct >= 0 ? "+" : ""}
+                    {verifiedPreview.data.pnlPct.toFixed(2).replace(".", ",")}%
+                  </strong>
+                </span>
               </div>
             )}
 

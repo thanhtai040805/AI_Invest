@@ -38,6 +38,9 @@ import communityRoutes from './modules/community/community.routes';
 import workspaceRoutes from './modules/workspace/workspace.routes';
 import billingRoutes, { RawBodyRequest } from './modules/billing/billing.routes';
 import { billingService } from './modules/billing/billing.service';
+import notificationsRoutes from './modules/notifications/notifications.routes';
+import arenaRoutes from './modules/arena/arena.routes';
+import replayRoutes from './modules/replay/replay.routes';
 import adminRoutes from './modules/admin/admin.routes';
 import { adminTelemetryCollector } from './modules/admin/adminTelemetry.collector';
 import { trafficRadarService } from './modules/admin/trafficRadar.service';
@@ -155,6 +158,9 @@ app.use('/api/v1/ai', aiReadLimiter, aiLimiter, aiRoutes);
 app.use('/api/v1/community', portfolioLimiter, communityRoutes);
 app.use('/api/v1/workspace', portfolioLimiter, workspaceRoutes);
 app.use('/api/v1/billing', portfolioLimiter, billingRoutes);
+app.use('/api/v1/notifications', portfolioLimiter, notificationsRoutes);
+app.use('/api/v1/arena', portfolioLimiter, arenaRoutes);
+app.use('/api/v1/replay', portfolioLimiter, replayRoutes);
 app.use('/api/v1/admin', adminApiLimiter, adminRoutes);
 
 // ── Error Handler ─────────────────────────────────────

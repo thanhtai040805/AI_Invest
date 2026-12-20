@@ -11,6 +11,8 @@ import {
   toVndPrice,
   type RawInputCandle,
 } from "../adapters/aiinvest-datafeed"
+import { workspaceApi } from "@/lib/api"
+import { tokenStore } from "@/lib/api/client"
 import { hitTestDrawing } from "../drawings/drawing-renderer"
 import { TV_DRAWING_TOOL_MAP } from "../drawings/tool-groups"
 import {
@@ -71,6 +73,9 @@ import type {
 export interface TradingViewChartProps {
   symbol: string
   seedCandles?: RawInputCandle[]
+  controlledCandles?: TvCandle[]
+  controlledSessionKey?: string
+  externalReplayMode?: boolean
   trading?: TvTradingOverlay
   initialTimeframe?: TvTimeframe
   initialStyle?: TvChartStyle
@@ -232,6 +237,9 @@ const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffec
 export const TradingViewChart: React.FC<TradingViewChartProps> = ({
   symbol,
   seedCandles,
+  controlledCandles,
+  controlledSessionKey,
+  externalReplayMode = false,
   trading,
   initialTimeframe = "1D",
   initialStyle = "candles",
@@ -284,17 +292,25 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
     [timeframe, seedCandles, trading?.symbol, activeSymbol]
   )
 
+  const isControlled = Array.isArray(controlledCandles)
+  const drawingStorageKey = isControlled
+    ? `replay:${controlledSessionKey || activeSymbol}`
+    : activeSymbol
+
   const [candleState, setCandleState] = useState<{ key: string; candles: TvCandle[] }>(() => ({
     key: chartKey,
     candles: matchingSeed ? normalizeRawCandles(matchingSeed, timeframe, isIndex) : [],
   }))
   const [settledKey, setSettledKey] = useState<string>("")
-  const loadingData = settledKey !== chartKey
+  const loadingData = isControlled ? false : settledKey !== chartKey
 
   const tradingSym = trading?.symbol
   const tradingLivePrice = trading?.currentPrice
 
   const candles = useMemo(() => {
+    if (isControlled && controlledCandles) {
+      return controlledCandles
+    }
     const baseList =
       candleState.key === chartKey
         ? candleState.candles
@@ -360,6 +376,8 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
     next[next.length - 1] = mergedLast
     return next
   }, [
+    isControlled,
+    controlledCandles,
     candleState,
     chartKey,
     matchingSeed,
@@ -483,15 +501,18 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
   const [comparisons, setComparisons] = useState<TvComparisonSeries[]>([])
 
   // Drawings & Toolbar State (Keyed by activeSymbol to avoid synchronous setState in useEffect)
-  const loadStoredDrawings = useCallback((sym: string): TvDrawingObject[] => {
-    if (typeof window === "undefined") return []
-    try {
-      const saved = window.localStorage.getItem(`aiinvest_tv_drawings_${sym}`)
-      return saved ? (JSON.parse(saved) as TvDrawingObject[]) : []
-    } catch {
-      return []
-    }
-  }, [])
+  const loadStoredDrawings = useCallback(
+    (sym: string): TvDrawingObject[] => {
+      if (isControlled || typeof window === "undefined") return []
+      try {
+        const saved = window.localStorage.getItem(`aiinvest_tv_drawings_${sym}`)
+        return saved ? (JSON.parse(saved) as TvDrawingObject[]) : []
+      } catch {
+        return []
+      }
+    },
+    [isControlled]
+  )
 
   const [activeTool, setActiveTool] = useState<TvDrawingToolId>("cursor_cross")
   const [magnetMode, setMagnetMode] = useState<TvMagnetMode>("off")
@@ -504,23 +525,25 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
     undo: TvDrawingObject[][]
     redo: TvDrawingObject[][]
   }>(() => ({
-    symbol: activeSymbol,
-    items: loadStoredDrawings(activeSymbol),
+    symbol: drawingStorageKey,
+    items: loadStoredDrawings(drawingStorageKey),
     undo: [],
     redo: [],
   }))
   const drawings = useMemo(
     () =>
-      drawingStore.symbol === activeSymbol ? drawingStore.items : loadStoredDrawings(activeSymbol),
-    [drawingStore, activeSymbol, loadStoredDrawings]
+      drawingStore.symbol === drawingStorageKey
+        ? drawingStore.items
+        : loadStoredDrawings(drawingStorageKey),
+    [drawingStore, drawingStorageKey, loadStoredDrawings]
   )
   const undoStack = useMemo(
-    () => (drawingStore.symbol === activeSymbol ? drawingStore.undo : []),
-    [drawingStore, activeSymbol]
+    () => (drawingStore.symbol === drawingStorageKey ? drawingStore.undo : []),
+    [drawingStore, drawingStorageKey]
   )
   const redoStack = useMemo(
-    () => (drawingStore.symbol === activeSymbol ? drawingStore.redo : []),
-    [drawingStore, activeSymbol]
+    () => (drawingStore.symbol === drawingStorageKey ? drawingStore.redo : []),
+    [drawingStore, drawingStorageKey]
   )
   const [draftDrawing, setDraftDrawing] = useState<TvDrawingObject | null>(null)
   const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null)
@@ -637,59 +660,119 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
     }
   }, [customScripts])
 
-  const persistSymbolDrawings = useCallback((sym: string, next: TvDrawingObject[]) => {
-    try {
-      window.localStorage.setItem(`aiinvest_tv_drawings_${sym}`, JSON.stringify(next))
-    } catch {
-      // ignore
+  const cloudDrawingSaveTimerRef = useRef<number | null>(null)
+  const cloudHydratedKeyRef = useRef<string>("")
+
+  // Hydrate drawings from Cloud DB whenever symbol or timeframe changes (when authenticated)
+  useEffect(() => {
+    if (isControlled) return
+    const sym = activeSymbol.trim().toUpperCase()
+    const tf = String(timeframe || "1D")
+    const key = `${sym}:${tf}`
+    if (!sym || !tokenStore.get() || cloudHydratedKeyRef.current === key) return
+    let cancelled = false
+    cloudHydratedKeyRef.current = key
+    workspaceApi
+      .getChartDrawings(sym, tf)
+      .then((res) => {
+        if (cancelled) return
+        const cloudItems = Array.isArray(res?.drawings) ? (res.drawings as TvDrawingObject[]) : []
+        const localItems = loadStoredDrawings(sym)
+        if (cloudItems.length > 0) {
+          try {
+            window.localStorage.setItem(`aiinvest_tv_drawings_${sym}`, JSON.stringify(cloudItems))
+          } catch {
+            // ignore storage errors
+          }
+          setDrawingStore({ symbol: sym, items: cloudItems, undo: [], redo: [] })
+        } else if (localItems.length > 0) {
+          // One-time seamless migration of local drawings up to Cloud DB
+          void workspaceApi.saveChartDrawings(sym, tf, localItems).catch(() => {})
+        }
+      })
+      .catch(() => {
+        // Fallback silently to localStorage cache
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [isControlled, activeSymbol, timeframe, loadStoredDrawings])
+
+  useEffect(() => {
+    return () => {
+      if (cloudDrawingSaveTimerRef.current !== null) {
+        window.clearTimeout(cloudDrawingSaveTimerRef.current)
+      }
     }
   }, [])
 
+  const persistSymbolDrawings = useCallback(
+    (sym: string, next: TvDrawingObject[]) => {
+      if (isControlled) return
+      try {
+        window.localStorage.setItem(`aiinvest_tv_drawings_${sym}`, JSON.stringify(next))
+      } catch {
+        // ignore
+      }
+      if (!tokenStore.get()) return
+      if (cloudDrawingSaveTimerRef.current !== null) {
+        window.clearTimeout(cloudDrawingSaveTimerRef.current)
+      }
+      const tf = String(timeframe || "1D")
+      cloudDrawingSaveTimerRef.current = window.setTimeout(() => {
+        cloudDrawingSaveTimerRef.current = null
+        void workspaceApi.saveChartDrawings(sym, tf, next).catch(() => {})
+      }, 850)
+    },
+    [isControlled, timeframe]
+  )
+
   const commitDrawings = useCallback(
     (next: TvDrawingObject[], recordUndo = true) => {
-      persistSymbolDrawings(activeSymbol, next)
+      persistSymbolDrawings(drawingStorageKey, next)
       setDrawingStore((prev) => {
-        const curItems = prev.symbol === activeSymbol ? prev.items : loadStoredDrawings(activeSymbol)
-        const curUndo = prev.symbol === activeSymbol ? prev.undo : []
-        const curRedo = prev.symbol === activeSymbol ? prev.redo : []
+        const curItems =
+          prev.symbol === drawingStorageKey ? prev.items : loadStoredDrawings(drawingStorageKey)
+        const curUndo = prev.symbol === drawingStorageKey ? prev.undo : []
+        const curRedo = prev.symbol === drawingStorageKey ? prev.redo : []
         return {
-          symbol: activeSymbol,
+          symbol: drawingStorageKey,
           items: next,
           undo: recordUndo ? [...curUndo.slice(-29), curItems] : curUndo,
           redo: recordUndo ? [] : curRedo,
         }
       })
     },
-    [activeSymbol, loadStoredDrawings, persistSymbolDrawings]
+    [drawingStorageKey, loadStoredDrawings, persistSymbolDrawings]
   )
 
   const performUndo = useCallback(() => {
     setDrawingStore((prev) => {
-      if (prev.symbol !== activeSymbol || prev.undo.length === 0) return prev
+      if (prev.symbol !== drawingStorageKey || prev.undo.length === 0) return prev
       const target = prev.undo[prev.undo.length - 1]
-      persistSymbolDrawings(activeSymbol, target)
+      persistSymbolDrawings(drawingStorageKey, target)
       return {
-        symbol: activeSymbol,
+        symbol: drawingStorageKey,
         items: target,
         undo: prev.undo.slice(0, -1),
         redo: [...prev.redo, prev.items],
       }
     })
-  }, [activeSymbol, persistSymbolDrawings])
+  }, [drawingStorageKey, persistSymbolDrawings])
 
   const performRedo = useCallback(() => {
     setDrawingStore((prev) => {
-      if (prev.symbol !== activeSymbol || prev.redo.length === 0) return prev
+      if (prev.symbol !== drawingStorageKey || prev.redo.length === 0) return prev
       const target = prev.redo[prev.redo.length - 1]
-      persistSymbolDrawings(activeSymbol, target)
+      persistSymbolDrawings(drawingStorageKey, target)
       return {
-        symbol: activeSymbol,
+        symbol: drawingStorageKey,
         items: target,
         undo: [...prev.undo, prev.items],
         redo: prev.redo.slice(0, -1),
       }
     })
-  }, [activeSymbol, persistSymbolDrawings])
+  }, [drawingStorageKey, persistSymbolDrawings])
 
   const activeDateRangeRef = useRef<TvDateRange | null>(activeDateRange)
   const rightOffsetRef = useRef<number>(settings.rightOffsetBars)
@@ -708,8 +791,57 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
     chartStyleRef.current = chartStyle
   }, [chartStyle])
 
+  // Smooth viewport auto-follow for externally controlled Replay Studio candles
+  const prevControlledRef = useRef<{ sessionKey: string; length: number }>({
+    sessionKey: "",
+    length: 0,
+  })
+  useEffect(() => {
+    if (!isControlled || !controlledCandles || controlledCandles.length === 0) return
+    const key = controlledSessionKey || activeSymbol
+    const len = controlledCandles.length
+    const prev = prevControlledRef.current
+    const rightOff = Math.max(4, rightOffsetRef.current)
+
+    if (prev.sessionKey !== key || prev.length === 0) {
+      const defaultSpan = Math.min(len, 68)
+      setViewport((vp) => ({
+        ...vp,
+        startIndex: Math.max(0, len - defaultSpan),
+        endIndex: len - 1 + rightOff,
+        autoScale: true,
+        manualPriceScaleFactor: 1,
+        manualPricePanDelta: 0,
+      }))
+    } else if (len !== prev.length) {
+      const delta = len - prev.length
+      setViewport((vp) => {
+        if (delta > 15 || delta < 0) {
+          const span = Math.max(45, Math.min(95, Math.round(vp.endIndex - vp.startIndex)))
+          return {
+            ...vp,
+            startIndex: Math.max(0, len - span),
+            endIndex: len - 1 + rightOff,
+            autoScale: true,
+          }
+        }
+        // Preserve user's exact zoom span while advancing smoothly if near latest bar
+        if (vp.endIndex >= prev.length - 4) {
+          return {
+            ...vp,
+            startIndex: vp.startIndex + delta,
+            endIndex: vp.endIndex + delta,
+          }
+        }
+        return vp
+      })
+    }
+    prevControlledRef.current = { sessionKey: key, length: len }
+  }, [isControlled, controlledCandles, controlledSessionKey, activeSymbol])
+
   // Fetch Multi-Timeframe Candles when activeSymbol or timeframe changes
   useEffect(() => {
+    if (isControlled) return
     let cancelled = false
     const wantDeepImmediately =
       activeDateRangeRef.current === "5Y" || activeDateRangeRef.current === "ALL"
@@ -757,10 +889,11 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
     return () => {
       cancelled = true
     }
-  }, [activeSymbol, timeframe, chartKey, compact])
+  }, [isControlled, activeSymbol, timeframe, chartKey, compact])
 
   // Progressive background deep-history hydration (5000 bars) when panning left or selecting 5Y / ALL
   useEffect(() => {
+    if (isControlled) return
     if (timeframe !== "1D" && timeframe !== "1W") return
     if (candleState.key !== chartKey || candleState.candles.length === 0) return
     if (deepLoadedKey === chartKey || deepLoadingRef.current === chartKey) return
@@ -812,6 +945,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
       cancelled = true
     }
   }, [
+    isControlled,
     timeframe,
     candleState.key,
     candleState.candles.length,
@@ -825,7 +959,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
 
   // Subscribe to Live Socket.IO OHLC Stream (+ market:indices stream for VNINDEX/VN30/VN100)
   useEffect(() => {
-    if (!activeSymbol) return
+    if (isControlled || !activeSymbol) return
     const sock = getSocket()
     const release = retainOhlc(activeSymbol, "1D")
     const onOhlcUpdate = (payload: {
@@ -906,7 +1040,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
       }
       release()
     }
-  }, [activeSymbol, isIndex, chartKey])
+  }, [isControlled, activeSymbol, isIndex, chartKey])
 
   // Bar Replay Timer
   useEffect(() => {
@@ -1052,6 +1186,14 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
         .join("|") ?? "",
     [openOrdersList]
   )
+  const tradeMarkersList = trading?.tradeMarkers
+  const tradeMarkersSig = useMemo(
+    () =>
+      tradeMarkersList
+        ?.map((m) => `${m.barIndex}:${m.side}:${m.price}:${m.quantity}`)
+        .join("|") ?? "",
+    [tradeMarkersList]
+  )
   const hasTrading = Boolean(trading)
   const tSymbol = trading?.symbol ?? ""
   const tStockName = trading?.stockName
@@ -1094,6 +1236,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
       positionAvgPrice: tPositionAvgPrice,
       positionQuantity: tPositionQuantity,
       openOrders: openOrdersList,
+      tradeMarkers: tradeMarkersList,
       onPickPriceFromChart: () => {},
       onClearOrderPrice: hasClearOrder ? () => {} : undefined,
     }
@@ -1118,6 +1261,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
     tPositionAvgPrice,
     tPositionQuantity,
     openOrdersSig,
+    tradeMarkersSig,
     hasClearOrder,
   ])
 
@@ -2323,6 +2467,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
           isDark={isDark}
           hideSymbolSearch={hideSymbolSearch}
           minimalChrome={minimalChrome && !isFullscreen}
+          externalReplayMode={externalReplayMode}
           showDrawingTools={showDrawingTools}
           onToggleDrawingTools={() => setShowDrawingTools((v) => !v)}
           onSymbolChange={(nextSym) => {
@@ -2709,8 +2854,8 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
         }
       />
 
-      {/* 3. Bottom Date Ranges & Scale Mode Toolbar (Omitted in Minimal Execution Mode) */}
-      {!isEmbeddedCompact && (!minimalChrome || isFullscreen) && (
+      {/* 3. Bottom Date Ranges & Scale Mode Toolbar (Omitted in Minimal Execution Mode or External Replay) */}
+      {!isEmbeddedCompact && !externalReplayMode && (!minimalChrome || isFullscreen) && (
         <BottomToolbar
           activeRange={activeDateRange}
           scaleMode={viewport.scaleMode}

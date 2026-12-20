@@ -7,6 +7,8 @@ import { Link } from "@/lib/router"
 import { Button, EmptyState, Panel, PanelHead, Pill } from "@/components/ui"
 import { PlanIdentityBadge } from "@/components/billing/PlanIdentityBadge"
 import { communityApi, type AnalystProfileResponse } from "@/lib/api"
+import { arenaApi, type ArenaPublicProfileResponse } from "@/lib/api/arena"
+import { fmtVnd, signedPctVi } from "@/lib/portfolio-analytics"
 import { useResource } from "@/lib/api/use-resource"
 
 function countText(value: unknown): string {
@@ -16,7 +18,12 @@ function countText(value: unknown): string {
 
 function AnalystProfileView({ id }: { id: string }) {
   const profileRes = useResource<AnalystProfileResponse>(() => communityApi.profile(id), [id])
+  const arenaRes = useResource<ArenaPublicProfileResponse | null>(
+    () => arenaApi.profile(id).catch(() => null),
+    [id],
+  )
   const profile = profileRes.data
+  const arenaStats = arenaRes.data?.stats ?? null
 
   return (
     <Page
@@ -113,6 +120,89 @@ function AnalystProfileView({ id }: { id: string }) {
               </div>
             </div>
           </Panel>
+
+          {arenaStats && (
+            <Panel>
+              <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-line pb-3">
+                <div className="flex flex-wrap items-baseline gap-2.5">
+                  <h3 className="text-[14px] font-semibold text-ink">Đấu trường 1 Tỷ</h3>
+                  <span
+                    className={`text-[12px] font-medium ${
+                      arenaStats.beatsAi ? "text-gain" : "text-mineral"
+                    }`}
+                  >
+                    {arenaStats.tierBadge}
+                  </span>
+                  <span className="font-mono text-[11.5px] text-muted tnum">
+                    · {arenaStats.totalTrades} lệnh khớp
+                  </span>
+                </div>
+                <Link
+                  to="/arena"
+                  className="text-[12px] font-medium text-mineral hover:underline"
+                >
+                  Bảng xếp hạng →
+                </Link>
+              </div>
+
+              <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-line">
+                <div className="py-2 sm:pr-4">
+                  <div className="text-[11px] text-muted">Thứ hạng</div>
+                  <div className="mt-1 font-mono tnum text-[17px] font-semibold text-ink">
+                    {arenaStats.rank ? `#${arenaStats.rank}` : "—"}{" "}
+                    <span className="text-[12px] font-normal text-muted">
+                      / {arenaStats.totalCompetitors}
+                    </span>
+                  </div>
+                </div>
+                <div className="py-2 sm:px-4">
+                  <div className="text-[11px] text-muted">Tài sản ròng (NAV)</div>
+                  <div className="mt-1 font-mono tnum text-[16px] font-semibold text-ink whitespace-nowrap">
+                    {fmtVnd(arenaStats.navVnd)}
+                  </div>
+                </div>
+                <div className="py-2 sm:px-4">
+                  <div className="text-[11px] text-muted">Tỷ suất vốn</div>
+                  <div
+                    className={`mt-1 font-mono tnum text-[17px] font-semibold ${
+                      arenaStats.returnPct >= 0 ? "text-gain" : "text-loss"
+                    }`}
+                  >
+                    {signedPctVi(arenaStats.returnPct, 2)}
+                  </div>
+                </div>
+                <div className="py-2 sm:pl-4">
+                  <div className="text-[11px] text-muted">So với Quỹ AI</div>
+                  <div
+                    className={`mt-1 font-mono tnum text-[17px] font-semibold ${
+                      arenaStats.alphaVsAiPct >= 0 ? "text-gain" : "text-loss"
+                    }`}
+                  >
+                    {signedPctVi(arenaStats.alphaVsAiPct, 2)}
+                  </div>
+                </div>
+              </div>
+
+              {arenaStats.openPositions.length > 0 && (
+                <div className="mt-3 pt-3 border-t border-line flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12px]">
+                  <span className="text-muted">Đang nắm giữ:</span>
+                  {arenaStats.openPositions.map((p) => (
+                    <Link
+                      key={p.symbol}
+                      to={`/trade?symbol=${encodeURIComponent(p.symbol)}`}
+                      className="inline-flex items-baseline gap-1.5 font-mono tnum hover:underline"
+                    >
+                      <strong className="text-ink">{p.symbol}</strong>
+                      <span className="text-muted text-[11px]">{p.weightPct}%</span>
+                      <span className={p.pnlPct >= 0 ? "text-gain font-medium" : "text-loss font-medium"}>
+                        {signedPctVi(p.pnlPct, 1)}
+                      </span>
+                    </Link>
+                  ))}
+                </div>
+              )}
+            </Panel>
+          )}
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <Panel>

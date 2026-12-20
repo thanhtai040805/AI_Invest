@@ -28,6 +28,11 @@ import {
 } from './memberModeration';
 import { isValidCommunityMediaKey } from './communityMedia.service';
 import { hasAdminPermission, isAdminRole } from '../admin/admin.types';
+import { notificationsService } from '../notifications/notifications.service';
+import {
+  lookupVerifiedPositionForSymbol,
+  type VerifiedPositionSnapshot,
+} from '../arena/arena.service';
 
 export type StreamTabType = 'hot' | 'new' | 'following' | 'needs_view' | 'saved';
 export type WireFilterType = 'material' | 'all';
@@ -240,6 +245,7 @@ export interface StreamPostEntry {
   editedAt: string | null;
   images: PostImageAttachment[];
   poll: PostPollDto | null;
+  verifiedPosition: VerifiedPositionSnapshot | null;
   commentsCount: number;
   topComments: StreamCommentPreview[];
   reactions: ReturnType<typeof computeNewsReactionBreakdown> | null;
@@ -804,6 +810,10 @@ export async function getCommunityStream(params: {
       editedAt: typeof meta.editedAt === 'string' ? meta.editedAt : null,
       images,
       poll,
+      verifiedPosition:
+        meta.verifiedPosition && typeof meta.verifiedPosition === 'object' && !Array.isArray(meta.verifiedPosition)
+          ? (meta.verifiedPosition as VerifiedPositionSnapshot)
+          : null,
       commentsCount: p._count.comments,
       topComments: orderedComments,
       reactions,
@@ -965,6 +975,7 @@ export async function createMemberPost(params: {
   allowAiReply?: boolean;
   images?: PostImageAttachment[];
   poll?: { options: string[]; durationDays?: number } | null;
+  attachVerifiedPosition?: boolean;
 }) {
   const cleanContent = params.content.trim();
   const safeImages = sanitizeImagesMetadata(params.images);
@@ -1019,10 +1030,14 @@ export async function createMemberPost(params: {
 
   // Freeze point-in-time valuation snapshot for primary tagged symbol
   let dataSnapshot: Record<string, unknown> | null = null;
+  let verifiedPosition: VerifiedPositionSnapshot | null = null;
   if (taggedSymbols.length > 0) {
     const valMap = await getStockValuationSnapshots([taggedSymbols[0]]);
     const snap = valMap.get(taggedSymbols[0]);
     if (snap) dataSnapshot = snap as unknown as Record<string, unknown>;
+    if (params.attachVerifiedPosition) {
+      verifiedPosition = await lookupVerifiedPositionForSymbol(params.userId, taggedSymbols[0]).catch(() => null);
+    }
   }
 
   const allowAiReply = params.allowAiReply !== false;
@@ -1045,6 +1060,7 @@ export async function createMemberPost(params: {
         moderationFlags: mod.flags,
         images: safeImages,
         poll: storedPoll,
+        verifiedPosition,
       } as unknown as object,
     },
     include: {
@@ -1203,7 +1219,7 @@ export async function togglePostReaction(params: {
 }) {
   const post = await prisma.post.findUnique({
     where: { id: params.postId },
-    select: { id: true, status: true },
+    select: { id: true, status: true, authorId: true, taggedSymbols: true, content: true },
   });
   if (!post || (post.status && post.status !== 'PUBLISHED')) {
     throw new CommunityError(404, 'POST_NOT_FOUND', 'Không tìm thấy bài viết.');
@@ -1259,6 +1275,26 @@ export async function togglePostReaction(params: {
     where: { postId: params.postId },
     select: { type: true },
   });
+
+  if (action === 'added' && post.authorId && post.authorId !== params.userId) {
+    const actor = await prisma.user
+      .findUnique({ where: { id: params.userId }, select: { displayName: true } })
+      .catch(() => null);
+    const actorName = actor?.displayName?.trim() || 'Thành viên cộng đồng';
+    const preview = String(post.content || '').trim().slice(0, 90);
+    notificationsService.notifyAsync({
+      userId: post.authorId,
+      category: 'COMMUNITY',
+      type: 'POST_REACTION',
+      title: `${actorName} đã bày tỏ cảm xúc bài viết của bạn`,
+      body: preview
+        ? `"${preview}${preview.length >= 90 ? '…' : ''}"`
+        : 'Bài viết luận điểm của bạn vừa nhận được tương tác mới.',
+      link: `/community?post=${encodeURIComponent(params.postId)}`,
+      symbol: Array.isArray(post.taggedSymbols) && post.taggedSymbols[0] ? post.taggedSymbols[0] : null,
+      dedupeKey: `post_react:${params.postId}:${params.userId}`,
+    });
+  }
 
   return {
     success: true,
@@ -1537,7 +1573,7 @@ export async function reviewCommunityPost(params: {
 
   const post = await prisma.post.findUnique({
     where: { id: params.postId },
-    select: { id: true, status: true, metadata: true },
+    select: { id: true, authorId: true, status: true, metadata: true },
   });
   if (!post) {
     throw new CommunityError(404, 'POST_NOT_FOUND', 'Không tìm thấy bài viết cần duyệt.');
@@ -1560,6 +1596,25 @@ export async function reviewCommunityPost(params: {
     },
     select: { id: true, status: true, postKind: true },
   });
+
+  if (post.authorId && post.authorId !== params.adminUserId) {
+    const approved = params.action === 'APPROVE';
+    notificationsService.notifyAsync({
+      userId: post.authorId,
+      category: 'COMMUNITY',
+      type: approved ? 'POST_APPROVED' : 'POST_REJECTED',
+      title: approved
+        ? 'Bài viết cộng đồng của bạn đã được duyệt hiển thị'
+        : 'Bài viết cộng đồng của bạn không được duyệt hiển thị',
+      body: approved
+        ? 'Bài viết đã vượt qua kiểm duyệt và hiển thị công khai trên bảng tin Cộng đồng.'
+        : params.reason?.trim()
+          ? `Lý do kiểm duyệt: ${params.reason.trim().slice(0, 220)}`
+          : 'Bài viết chưa phù hợp tiêu chuẩn cộng đồng. Vui lòng kiểm tra và chỉnh sửa nội dung.',
+      link: '/community',
+      dedupeKey: `post_review:${post.id}:${nextStatus}`,
+    });
+  }
 
   // Sync linked CommunityStory status when approving/rejecting an AI draft
   if (typeof meta.storyId === 'string') {

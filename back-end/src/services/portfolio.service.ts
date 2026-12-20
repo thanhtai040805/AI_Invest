@@ -4,6 +4,7 @@ import prisma from '../config/database';
 import { aiEngineService } from './aiEngine.service';
 import { redisService } from './redis.service';
 import { socketService } from './socket.service';
+import { notificationsService } from '../modules/notifications/notifications.service';
 import { accountLedger, portfolioRisk, quoteMark, NavPoint, ExecutionReceipt } from './portfolioAccounting';
 import {
   liveOrderGateway,
@@ -556,7 +557,20 @@ async function settleRestingOrderFill(event: {
   );
 
   if (result) {
-    socketService.emitOrderUpdated(event.userId, enrichOrderRecord(result.order, result.ctx));
+    const enrichedResting = enrichOrderRecord(result.order, result.ctx);
+    socketService.emitOrderUpdated(event.userId, enrichedResting);
+    void notificationsService
+      .notifyOrderEvent({
+        userId: event.userId,
+        orderId: enrichedResting.id,
+        symbol: enrichedResting.symbol,
+        side: enrichedResting.side,
+        status: enrichedResting.status,
+        filledQuantity: enrichedResting.filledQuantity,
+        totalQuantity: enrichedResting.quantity,
+        avgPrice: enrichedResting.avgFillPrice ?? enrichedResting.price,
+      })
+      .catch(() => {});
     void broadcastSymbolBook(symbol);
   }
 }
@@ -1065,6 +1079,20 @@ export async function placeOrder(
 
   const enriched = enrichOrderRecord(createdOrder, decisionContext);
   socketService.emitOrderUpdated(userId, enriched);
+  if (enriched.status === 'FILLED' || (enriched.status === 'PARTIALLY_FILLED' && enriched.filledQuantity > 0)) {
+    void notificationsService
+      .notifyOrderEvent({
+        userId,
+        orderId: enriched.id,
+        symbol: enriched.symbol,
+        side: enriched.side,
+        status: enriched.status,
+        filledQuantity: enriched.filledQuantity,
+        totalQuantity: enriched.quantity,
+        avgPrice: enriched.avgFillPrice ?? enriched.price,
+      })
+      .catch(() => {});
+  }
   return enriched;
 }
 
@@ -1101,6 +1129,18 @@ export async function cancelOrder(userId: string, orderId: string) {
   liveOrderGateway.cancelRestingOrder(orderId);
   const enriched = enrichOrderRecord(result.order, result.ctx);
   socketService.emitOrderUpdated(userId, enriched);
+  void notificationsService
+    .notifyOrderEvent({
+      userId,
+      orderId: enriched.id,
+      symbol: enriched.symbol,
+      side: enriched.side,
+      status: 'CANCELLED',
+      filledQuantity: enriched.filledQuantity,
+      totalQuantity: enriched.quantity,
+      avgPrice: enriched.avgFillPrice ?? enriched.price,
+    })
+    .catch(() => {});
   void broadcastSymbolBook(enriched.symbol);
   return enriched;
 }

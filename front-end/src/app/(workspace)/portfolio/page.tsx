@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { ArrowUpDown, RefreshCw, SlidersHorizontal } from "lucide-react"
 import { Link } from "@/lib/router"
 import { portfolioApi, workspaceApi } from "@/lib/api"
+import { arenaApi } from "@/lib/api/arena"
 import { useResource } from "@/lib/api/use-resource"
 import { usePortfolio, type PortfolioSnapshot } from "@/lib/use-portfolio"
 import { localizeRegime } from "@/lib/war-room-analytics"
@@ -72,6 +73,10 @@ export default function Portfolio() {
     () => workspaceApi.research(),
     []
   )
+  const arenaH2hResource = useResource(
+    () => arenaApi.headToHead("all").catch(() => null),
+    []
+  )
   const snapshot = usePortfolio(snapshotResource.data, snapshotResource.reload)
   const summary = snapshot?.summary
 
@@ -121,6 +126,58 @@ export default function Portfolio() {
   }, [])
 
   const accountId = summary?.accountId || "default"
+
+  // Hydrate PersonalCharter from Cloud DB (migrating localStorage if DB is still default)
+  useEffect(() => {
+    let cancelled = false
+    portfolioApi
+      .getCharter()
+      .then((res) => {
+        if (cancelled || !res?.charter) return
+        if (res.isCustom) {
+          const normalized: PersonalCharter = {
+            styleTarget: res.charter.styleTarget,
+            favoriteSectors: Array.from(
+              new Set(res.charter.favoriteSectors.map((s) => normalizeCharterSectorCode(String(s)))),
+            ).slice(0, 3),
+            maxPosWeightPct: Number(res.charter.maxPosWeightPct) || DEFAULT_CHARTER.maxPosWeightPct,
+            maxStopLossPct: Number(res.charter.maxStopLossPct) || DEFAULT_CHARTER.maxStopLossPct,
+          }
+          setCharterOverride(normalized)
+          try {
+            window.localStorage.setItem(`aiinvest:charter:${accountId}`, JSON.stringify(normalized))
+          } catch {
+            // ignore
+          }
+        } else if (typeof window !== "undefined") {
+          try {
+            const localRaw = window.localStorage.getItem(`aiinvest:charter:${accountId}`)
+            if (localRaw) {
+              const parsed = JSON.parse(localRaw) as Partial<PersonalCharter>
+              if (parsed.styleTarget && parsed.maxPosWeightPct && parsed.maxStopLossPct) {
+                void portfolioApi
+                  .saveCharter({
+                    styleTarget: parsed.styleTarget,
+                    favoriteSectors: Array.isArray(parsed.favoriteSectors)
+                      ? parsed.favoriteSectors.slice(0, 3)
+                      : DEFAULT_CHARTER.favoriteSectors,
+                    maxPosWeightPct: Number(parsed.maxPosWeightPct),
+                    maxStopLossPct: Number(parsed.maxStopLossPct),
+                  })
+                  .catch(() => {})
+              }
+            }
+          } catch {
+            // ignore
+          }
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [accountId])
+
   const charter = useMemo<PersonalCharter>(() => {
     if (charterOverride) return charterOverride
     if (typeof window === "undefined") return DEFAULT_CHARTER
@@ -158,9 +215,18 @@ export default function Portfolio() {
     } catch {
       // Ignore browser storage access errors
     }
-    showToast(
-      `Đã lưu kỷ luật rủi ro (Tỷ trọng tối đa ${next.maxPosWeightPct}% · Cắt lỗ −${next.maxStopLossPct}%).`
-    )
+    void portfolioApi
+      .saveCharter(next)
+      .then(() => {
+        showToast(
+          `Đã lưu & đồng bộ kỷ luật rủi ro (Tỷ trọng tối đa ${next.maxPosWeightPct}% · Cắt lỗ −${next.maxStopLossPct}%).`
+        )
+      })
+      .catch(() => {
+        showToast(
+          `Đã lưu kỷ luật rủi ro cục bộ (Tỷ trọng tối đa ${next.maxPosWeightPct}% · Cắt lỗ −${next.maxStopLossPct}%).`
+        )
+      })
   }
 
   const rawOrders = useMemo(() => snapshot?.orders ?? [], [snapshot?.orders])
@@ -501,6 +567,57 @@ export default function Portfolio() {
           aria-labelledby="tab-overview"
           className="flex-1 min-w-0 flex flex-col"
         >
+          {/* Quiet 1-line Head-to-Head Arena Strip vs 12 AI Agents Fund */}
+          {arenaH2hResource.data && (
+            <div className="px-5 py-2 border-b border-[var(--color-line)] bg-[var(--color-paper)]/45 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[12px]">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
+                <span className="font-semibold text-[var(--color-ink)]">
+                  Đấu trường 1 Tỷ
+                </span>
+                <span className="font-mono tnum text-[var(--color-ink-2)]">
+                  Bạn{" "}
+                  <strong
+                    className={
+                      arenaH2hResource.data.myReturnPct >= 0
+                        ? "text-[var(--color-gain)]"
+                        : "text-[var(--color-loss)]"
+                    }
+                  >
+                    {signedPctVi(arenaH2hResource.data.myReturnPct, 2)}
+                  </strong>
+                </span>
+                <span className="text-[var(--color-line-strong)]">·</span>
+                <span className="font-mono tnum text-[var(--color-ink-2)]">
+                  Quỹ 12 AI{" "}
+                  <strong className="text-[var(--color-mineral)]">
+                    {signedPctVi(arenaH2hResource.data.aiReturnPct, 2)}
+                  </strong>
+                </span>
+                <span className="text-[var(--color-line-strong)]">·</span>
+                <span
+                  className={`font-mono tnum font-semibold ${
+                    arenaH2hResource.data.alphaVsAiPct >= 0
+                      ? "text-[var(--color-gain)]"
+                      : "text-[var(--color-loss)]"
+                  }`}
+                >
+                  {arenaH2hResource.data.alphaVsAiPct >= 0 ? "Dẫn trước" : "Bám đuổi"}{" "}
+                  {signedPctVi(arenaH2hResource.data.alphaVsAiPct, 2)}
+                </span>
+                {arenaH2hResource.data.myRank && (
+                  <span className="hidden md:inline font-mono tnum text-[var(--color-muted)]">
+                    · Hạng #{arenaH2hResource.data.myRank}/{arenaH2hResource.data.totalCompetitors}
+                  </span>
+                )}
+              </div>
+              <Link
+                to="/arena"
+                className="font-medium text-[var(--color-mineral)] hover:underline whitespace-nowrap shrink-0"
+              >
+                Mở Đấu trường →
+              </Link>
+            </div>
+          )}
           {/* Top Analytical Band: Left 8 cols Hero NAV & Chart | Right 4 cols Accounting Receipt, Allocation & Risk */}
           <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--color-line)] border-b border-[var(--color-line)]">
             {/* LEFT 8/12: Hero NAV + Honest Linear Equity & Drawdown Chart */}

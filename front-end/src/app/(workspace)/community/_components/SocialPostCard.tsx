@@ -512,6 +512,43 @@ export function SocialPostCard({
           )
         )}
 
+        {/* Server-Verified Arena Position Strip (aligned with native valuation strip) */}
+        {entry.verifiedPosition && (
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-[8px] border border-line bg-paper/70 px-3 py-1.5 text-[12px]">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+              <span className="font-medium text-ink-2">Vị thế xác thực</span>
+              <span className="font-mono font-semibold text-ink">
+                ${entry.verifiedPosition.symbol}
+              </span>
+              <span className="text-muted">·</span>
+              <span className="text-secondary">
+                {entry.verifiedPosition.status === "HOLDING" ? "Đang nắm giữ" : "Đã chốt"}
+              </span>
+              <span className="font-mono tnum text-muted">
+                · Giá vốn {fmt(entry.verifiedPosition.avgPrice)} ₫
+              </span>
+            </div>
+            <div className="flex items-center gap-2.5 font-mono tnum shrink-0">
+              <span
+                className={`font-semibold ${
+                  entry.verifiedPosition.pnlPct >= 0 ? "text-gain" : "text-loss"
+                }`}
+              >
+                {entry.verifiedPosition.pnlPct >= 0 ? "+" : ""}
+                {entry.verifiedPosition.pnlPct.toFixed(2).replace(".", ",")}%
+              </span>
+              {entry.verifiedPosition.arenaRank != null && (
+                <Link
+                  to="/arena"
+                  className="text-[11.5px] font-medium text-mineral hover:underline"
+                >
+                  Hạng #{entry.verifiedPosition.arenaRank}
+                </Link>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Quiet 1-line Live Valuation Context Strip (only when symbol has real DB numbers) */}
         {primarySymbol && val && (val.price != null || val.pe != null) && (
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-xl bg-soft/45 px-3 py-2 font-mono tnum text-[12px] text-secondary">

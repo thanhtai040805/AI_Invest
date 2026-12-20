@@ -468,6 +468,14 @@ export interface TvOpenOrderOverlay {
   status: string
 }
 
+export interface TvTradeMarker {
+  barIndex: number
+  side: "BUY" | "SELL"
+  price: number
+  quantity: number
+  pnlPct?: number | null
+}
+
 export interface TvTradingOverlay {
   symbol: string
   stockName?: string
@@ -488,6 +496,7 @@ export interface TvTradingOverlay {
   positionAvgPrice?: number | null
   positionQuantity?: number | null
   openOrders?: TvOpenOrderOverlay[]
+  tradeMarkers?: TvTradeMarker[]
   onPickPriceFromChart: (price: number) => void
   onClearOrderPrice?: () => void
   onChangeOrderSide?: (side: "BUY" | "SELL") => void

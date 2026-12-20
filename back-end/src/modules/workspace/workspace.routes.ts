@@ -312,6 +312,85 @@ router.delete('/watchlists/:id', authMiddleware, async (req: AuthRequest, res, n
   } catch (error) { next(error); }
 });
 
+const chartDrawingSymbolSchema = z.string().trim().regex(/^[A-Za-z0-9.-]{1,16}$/).transform((s) => s.toUpperCase());
+const chartDrawingTimeframeSchema = z.string().trim().min(1).max(16).default('1D');
+const saveChartDrawingsSchema = z.object({
+  timeframe: chartDrawingTimeframeSchema.optional().default('1D'),
+  drawings: z.array(z.record(z.string(), z.unknown())).max(150),
+});
+
+router.get('/chart-drawings/:symbol', authMiddleware, async (req: AuthRequest, res, next) => {
+  try {
+    const symbol = chartDrawingSymbolSchema.parse(req.params.symbol);
+    const timeframe = chartDrawingTimeframeSchema.parse(req.query.timeframe ?? '1D');
+    const row = await db.chartDrawing.findUnique({
+      where: {
+        userId_symbol_timeframe: {
+          userId: req.userId!,
+          symbol,
+          timeframe,
+        },
+      },
+      select: { symbol: true, timeframe: true, drawings: true, updatedAt: true },
+    });
+    res.json({
+      symbol,
+      timeframe,
+      drawings: Array.isArray(row?.drawings) ? row.drawings : [],
+      updatedAt: row?.updatedAt ? row.updatedAt.toISOString() : null,
+    });
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      res.status(400).json({ error: 'Tham số biểu đồ không hợp lệ.' });
+      return;
+    }
+    next(error);
+  }
+});
+
+router.put('/chart-drawings/:symbol', authMiddleware, async (req: AuthRequest, res, next) => {
+  try {
+    const symbol = chartDrawingSymbolSchema.parse(req.params.symbol);
+    const body = saveChartDrawingsSchema.parse(req.body ?? {});
+    const serializedBytes = Buffer.byteLength(JSON.stringify(body.drawings), 'utf8');
+    if (serializedBytes > 512 * 1024) {
+      res.status(413).json({ error: 'Dữ liệu bản vẽ vượt quá giới hạn 512KB.' });
+      return;
+    }
+    const saved = await db.chartDrawing.upsert({
+      where: {
+        userId_symbol_timeframe: {
+          userId: req.userId!,
+          symbol,
+          timeframe: body.timeframe,
+        },
+      },
+      create: {
+        userId: req.userId!,
+        symbol,
+        timeframe: body.timeframe,
+        drawings: body.drawings as any,
+      },
+      update: {
+        drawings: body.drawings as any,
+      },
+      select: { symbol: true, timeframe: true, drawings: true, updatedAt: true },
+    });
+    res.json({
+      symbol: saved.symbol,
+      timeframe: saved.timeframe,
+      drawings: Array.isArray(saved.drawings) ? saved.drawings : [],
+      updatedAt: saved.updatedAt.toISOString(),
+    });
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      res.status(400).json({ error: 'Dữ liệu bản vẽ không hợp lệ.' });
+      return;
+    }
+    next(error);
+  }
+});
+
 const NO_CONTROL_CHARS_RE = /^[^\u0000-\u001F\u007F]*$/;
 const VALID_BEACON_ROUTE_RE = /^\/[a-z0-9/_-]{0,60}$/i;
 const VALID_BEACON_TICKER_RE = /^[A-Za-z0-9]{2,10}$/;

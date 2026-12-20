@@ -997,6 +997,22 @@ AIInvest is an autonomous quantitative investment and stock-research organizatio
   - Isolated `<FOLLOW_UPS>...</FOLLOW_UPS>` extraction into `metadata.follow_up_suggestions` before Stage 7 (persisted verbatim in existing PostgreSQL JSONB with 0 Prisma migrations) and rendered as clickable next-step buttons.
   - Replaced cramped 2-column raw `fact_sheet` tiles in the `420px` Evidence Inspector drawer with a sticky-header/sticky-column scrollable Vietnamese financial matrix (`Chỉ tiêu × Kỳ`, scaled to `tỷ đồng`) and clean single-column formatted `CALC-#` / Macro cards.
 
+## 2026-12-20 — Virtual Arena Suite (0-LLM-Cost Paper Trading, Notifications Center, 1B Arena & Market Replay Studio)
+
+- **Prisma Schema & Migrations (`20261220100000_user_notifications_center`, `20261220110000_virtual_arena_practice_and_replay`)**:
+  - Added `notifications` (`uq_notifications_user_dedupe`), `portfolio_reset_archives`, `portfolio_dividend_payouts`, `market_replay_runs`, plus `users.personal_charter` and `users.arena_public` (zero changes to `SAG/` or `ai-engine/`, preserving Rule 06 separation).
+- **Phase 1 — In-App Notifications Center (`back-end/src/modules/notifications/*`, `socket.service.ts`, `NotificationBell.tsx`, `Shell.tsx`)**:
+  - Real-time notification inbox (`/api/v1/notifications`) with Socket.IO `subscribe:notifications` / `notification:new` push, deduplicated event hooks across order fills/cancellations, community replies/reactions/AI mentions, billing activation/quota thresholds, and throttled derived sync (T+2.5 settlement unlock, subscription expiring ≤3d, latest AI War Room brief).
+- **Phase 2 — Virtual Account & Trade Standardization (`portfolioPractice.service.ts`, `workspace.routes.ts`, `TradingViewChart.tsx`, `WatchlistPanel.tsx`)**:
+  - Wired `WatchlistPanel` into `/trade` and `/discovery`, synced TradingView chart drawings to PostgreSQL `chart_drawings` (`/api/v1/workspace/chart-drawings/:symbol`), migrated `PersonalCharter` to DB (`/api/v1/portfolio/charter`), and added automatic HOSE cash/stock dividend entitlement support from `corporate_actions` (virtual account reset permanently disabled to preserve 1B Arena fairness).
+- **Phase 3 — 1B Arena & Server-Verified Community Position Proof (`back-end/src/modules/arena/*`, `community.controller.ts`, `communityStream.service.ts`, `/arena`, `ArenaRulesModal.tsx`, `RivalInsightModal.tsx`, `/portfolio`, `/profile/[id]`, `SocialPostCard.tsx`, `CreatePostModal.tsx`)**:
+  - Built `/api/v1/arena/{leaderboard,head-to-head,rival/:targetId,privacy,profile/:userId,verified-position/:symbol}` ranking opted-in virtual 1B VND portfolios (excluding internal synthetic replay/bot accounts) against the live Multi-Agent 12-AI Fund (`MULTI_AGENT_ACCOUNT_ID`, `portfolio_account` + `portfolio_nav_history` + `orders`/`positions`).
+  - Features true period-anchored returns (`30d` / `90d` from batched `UNNEST + CROSS JOIN LATERAL` baseline NAV; `all` from 1B VND), NAV Max Drawdown & Risk-Adjusted Score (`Return / max(3%, |Max DD|)`), 3 leaderboard sort modes (`return | risk | drawdown`), 1-v-1 Rival Duel (`opponentId` on `/head-to-head`, 100% free), Top Trader Rival Insight (`/rival/:targetId`: free for `AI_12_AGENTS_FUND` & self, Pro+ tier gate for detailed weights & last 8 trades of human rivals), `ArenaRulesModal` (6 tier badges), privacy toggle, monthly Beat-AI / Top-10 milestone notifications, and server-verified `verifiedPosition` holding badges on community posts.
+- **Phase 4 — Market Replay Studio (`back-end/src/modules/replay/*`, `/replay`, `ReplayRulesModal.tsx`, `TradingViewChart.tsx`)**:
+  - Built server-authoritative blind HOSE historical candlestick replay (`/api/v1/replay/{entitlements,active,session,session/:id/order,session/:id/sltp,session/:id/step,session/:id/forfeit,history,leaderboard}`) powered by AIInvest's native High-DPI `TradingViewChart` Canvas engine (`150` warmup bars, 287+ indicators, 68 drawing tools, canvas `▲ M` / `▼ B` execution markers & SL/TP price tags).
+  - Strict anti-cheat & plan tiering synced with `billingService`: server slices candles strictly up to `currentIndex` (zero future candles leaked to client), single-use session lock (`409` on replay), page-refresh resume without double-charging quota, mid-game forfeit persisted as `FORFEIT` and excluded from `Top điểm cao`, HOSE T+2.5 + 0.15% fee + 0.10% sell tax + server-side auto SL/TP (`PRO`/`PREMIUM`), and `FREE` tier gates (3 games/day ICT, `RANDOM` 40P, 5-run history) vs `PRO`/`PREMIUM` unlimited.
+
+
 
 
 

@@ -139,6 +139,62 @@ export const portfolioApi = {
       return r.data
     }),
   engineStats: () => clientCached("portfolio:engine-stats", 15_000, () => apiClient.get("/portfolio/engine-stats").then(r => r.data)),
+  getCharter: () =>
+    clientCached("portfolio:charter", 30_000, () =>
+      apiClient
+        .get<{
+          charter: {
+            styleTarget: "T_PLUS" | "SWING" | "POSITION"
+            favoriteSectors: string[]
+            maxPosWeightPct: number
+            maxStopLossPct: number
+          }
+          isCustom: boolean
+        }>("/portfolio/charter")
+        .then((r) => r.data),
+    ),
+  saveCharter: (body: {
+    styleTarget: "T_PLUS" | "SWING" | "POSITION"
+    favoriteSectors: string[]
+    maxPosWeightPct: number
+    maxStopLossPct: number
+  }) =>
+    apiClient.put("/portfolio/charter", body).then((r) => {
+      invalidateClientCache("portfolio:charter")
+      return r.data
+    }),
+  getDividends: () =>
+    clientCached("portfolio:dividends", 20_000, () =>
+      apiClient
+        .get<{
+          items: Array<{
+            id: string
+            symbol: string
+            actionDate: string
+            actionType: string
+            sharesHeld: number
+            cashAmountVnd: number
+            bonusShares: number
+            note: string | null
+            paidAt: string
+          }>
+          totalCashVnd: number
+          totalBonusShares: number
+        }>("/portfolio/dividends")
+        .then((r) => r.data),
+    ),
+  syncDividends: () =>
+    apiClient
+      .post<{
+        creditedCount: number
+        creditedCashVnd: number
+        creditedBonusShares: number
+        payouts: unknown[]
+      }>("/portfolio/dividends/sync")
+      .then((r) => {
+        invalidateClientCache("portfolio:")
+        return r.data
+      }),
 }
 export const workspaceApi = {
   agentPortfolio: () => clientCached("workspace:agentPortfolio", 15_000, () => apiClient.get("/workspace/agent/portfolio").then(r => r.data)),
@@ -185,6 +241,50 @@ export const workspaceApi = {
       return todayRes
     }),
   research: () => clientCached("workspace:research", 30_000, () => apiClient.get("/workspace/research").then(r => r.data)),
+  watchlists: () =>
+    clientCached("workspace:watchlists", 15_000, () =>
+      apiClient
+        .get<Array<{ id: string; name: string; symbols: string[]; createdAt: string }>>("/workspace/watchlists")
+        .then((r) => r.data),
+    ),
+  createWatchlist: (name: string, symbols: string[] = []) =>
+    apiClient
+      .post<{ id: string; name: string; symbols: string[]; createdAt: string }>("/workspace/watchlists", {
+        name,
+        symbols,
+      })
+      .then((r) => {
+        invalidateClientCache("workspace:watchlists")
+        return r.data
+      }),
+  updateWatchlist: (id: string, body: { name?: string; symbols?: string[] }) =>
+    apiClient
+      .patch<{ id: string; name: string; symbols: string[]; createdAt: string }>(
+        `/workspace/watchlists/${encodeURIComponent(id)}`,
+        body,
+      )
+      .then((r) => {
+        invalidateClientCache("workspace:watchlists")
+        return r.data
+      }),
+  deleteWatchlist: (id: string) =>
+    apiClient.delete(`/workspace/watchlists/${encodeURIComponent(id)}`).then(() => {
+      invalidateClientCache("workspace:watchlists")
+    }),
+  getChartDrawings: (symbol: string, timeframe = "1D") =>
+    apiClient
+      .get<{ symbol: string; timeframe: string; drawings: unknown[]; updatedAt: string | null }>(
+        `/workspace/chart-drawings/${encodeURIComponent(symbol.toUpperCase())}`,
+        { params: { timeframe } },
+      )
+      .then((r) => r.data),
+  saveChartDrawings: (symbol: string, timeframe: string, drawings: unknown[]) =>
+    apiClient
+      .put<{ symbol: string; timeframe: string; drawings: unknown[]; updatedAt: string }>(
+        `/workspace/chart-drawings/${encodeURIComponent(symbol.toUpperCase())}`,
+        { timeframe, drawings },
+      )
+      .then((r) => r.data),
 }
 export const screenerApi = {
   universe: (exchange?: string) =>

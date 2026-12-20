@@ -12,6 +12,7 @@ import {
 } from "@/components/ui"
 import { marketApi, screenerApi } from "@/lib/api"
 import { SuperStocksTable, type SuperStocksPayload } from "@/components/SuperStocksTable"
+import { WatchlistPanel } from "@/components/WatchlistPanel"
 import { useResource } from "@/lib/api/use-resource"
 import { useRealtimeMarket } from "@/lib/use-realtime"
 import {
@@ -306,12 +307,13 @@ function ScreenerDeltaChip({ value }: { value: number }) {
   )
 }
 
-type DiscoveryMode = "sieu_pham" | "trading" | "screener"
+type DiscoveryMode = "sieu_pham" | "trading" | "screener" | "watchlist"
 
 const DISCOVERY_MODES: Array<{ value: DiscoveryMode; label: string }> = [
   { value: "sieu_pham", label: "Siêu phẩm VSA" },
   { value: "trading", label: "Trading R2" },
   { value: "screener", label: "Đa tiêu chí" },
+  { value: "watchlist", label: "Theo dõi" },
 ]
 
 function DiscoveryWorkspace({
@@ -699,7 +701,9 @@ function DiscoveryWorkspace({
       </header>
 
       {/* Main Edge-to-Edge Body */}
-      {mode !== "screener" ? (
+      {mode === "watchlist" ? (
+        <WatchlistPanel />
+      ) : mode !== "screener" ? (
         superStocksResource.error && !superStocksResource.data ? (
           <div className="flex-1 flex flex-col items-center justify-center text-center px-6 py-16 space-y-3">
             <div className="text-[13.5px] text-loss">
@@ -1290,7 +1294,13 @@ function DiscoveryRouteBridge() {
   const urlTab = searchParams.get("tab")
   const urlSector = searchParams.get("sector") || ""
   const initialMode: DiscoveryMode =
-    urlTab === "screener" ? "screener" : urlTab === "trading" ? "trading" : "sieu_pham"
+    urlTab === "screener"
+      ? "screener"
+      : urlTab === "trading"
+        ? "trading"
+        : urlTab === "watchlist"
+          ? "watchlist"
+          : "sieu_pham"
   return (
     <DiscoveryWorkspace
       key={`${initialMode}:${urlSector}`}
