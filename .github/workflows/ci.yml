@@ -44,6 +44,8 @@ jobs:
               - 'docker-compose*.yml'
               - '.env.example'
               - 'nginx/**'
+              - 'observability/**'
+              - 'scripts/deploy-vps.sh'
             ci:
               - '.github/workflows/**'
               - '.gitleaks.toml'
@@ -305,8 +307,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Syntax-check deployment shell scripts
         run: bash -n scripts/deploy-vps.sh scripts/vps-deploy-gateway.sh
+      - name: Validate Vector (Rust) TOML configuration
+        run: python3 -c "import tomllib, pathlib; tomllib.loads(pathlib.Path('observability/vector/vector.toml').read_text(encoding='utf-8')); print('vector.toml OK')"
       - run: docker compose --env-file .env.example config -q
       - run: AIINVEST_IMAGE_TAG=ci docker compose --env-file .env.example --profile research -f docker-compose.yml -f docker-compose.prod-vps.yml config -q
+      - run: AIINVEST_IMAGE_TAG=ci docker compose --env-file .env.example --profile research --profile observability -f docker-compose.yml -f docker-compose.prod-vps.yml -f docker-compose.observability.yml config -q
 
   # ── 7. Parallel Matrix Image Publish + Trivy + Syft SBOM + Cosign Signing ──
   # Runs 5 runners in parallel on `main`. Each image is:

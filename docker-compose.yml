@@ -307,6 +307,12 @@ services:
       - PORT=3001
       - NODE_ENV=${NODE_ENV:-production}
       - SHUTDOWN_DRAIN_DELAY_MS=${SHUTDOWN_DRAIN_DELAY_MS:-2000}
+      - LOG_FORMAT=${LOG_FORMAT:-combined}
+      - OTEL_SERVICE_NAME=${OTEL_SERVICE_NAME:-aiinvest-backend}
+      - OTEL_EXPORTER_OTLP_ENDPOINT=${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      - OTEL_EXPORTER_OTLP_HEADERS=${OTEL_EXPORTER_OTLP_HEADERS:-}
+      - OTEL_TRACES_SAMPLER=${OTEL_TRACES_SAMPLER:-parentbased_traceidratio}
+      - OTEL_TRACES_SAMPLER_ARG=${OTEL_TRACES_SAMPLER_ARG:-0.25}
     depends_on:
       postgres:
         condition: service_healthy

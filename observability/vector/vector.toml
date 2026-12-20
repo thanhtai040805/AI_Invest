@@ -1,0 +1,41 @@
+# Vector (Rust) — Lean Docker log collector & VRL parser for AIInvest
+# Ships compressed JSON batches to OpenObserve over the internal Docker network.
+
+data_dir = "/var/lib/vector"
+
+[sources.docker_logs]
+type = "docker_logs"
+include_containers = ["aiinvest-"]
+exclude_containers = ["aiinvest-vector", "aiinvest-openobserve", "aiinvest-beszel", "aiinvest-beszel-agent"]
+
+[transforms.parse_aiinvest_logs]
+type = "remap"
+inputs = ["docker_logs"]
+source = '''
+.service = replace(string!(.container_name), r'^/?aiinvest-([^-]+).*$', "$1")
+parsed, err = parse_json(.message)
+if err == null && is_object(parsed) {
+  . = merge(., parsed)
+}
+'''
+
+[sinks.openobserve_logs]
+type = "http"
+inputs = ["parse_aiinvest_logs"]
+uri = "http://openobserve:5080/api/${OPENOBSERVE_ORG:-default}/aiinvest_logs/_json"
+method = "post"
+compression = "gzip"
+healthcheck.enabled = false
+
+[sinks.openobserve_logs.encoding]
+codec = "json"
+timestamp_format = "rfc3339"
+
+[sinks.openobserve_logs.batch]
+max_bytes = 524288
+timeout_secs = 5
+
+[sinks.openobserve_logs.auth]
+strategy = "basic"
+user = "${OPENOBSERVE_ROOT_EMAIL}"
+password = "${OPENOBSERVE_ROOT_PASSWORD}"

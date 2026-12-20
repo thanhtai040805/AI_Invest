@@ -1,8 +1,8 @@
+import './observability/bootstrap';
 import express from 'express';
 import http from 'http';
 import cors from 'cors';
 import helmet from 'helmet';
-import morgan from 'morgan';
 import compression from 'compression';
 
 (BigInt.prototype as any).toJSON = function () {
@@ -30,6 +30,13 @@ import {
   createReadinessHandler,
   readinessState,
 } from './services/readiness.service';
+import {
+  createHttpAccessLogMiddleware,
+  createTraceContextMiddleware,
+  getTelemetryStatus,
+  resolveLogFormat,
+  shutdownTelemetry,
+} from './observability/telemetry';
 
 
 // Route modules
@@ -55,6 +62,7 @@ import { ipBlockService } from './modules/admin/ipBlock.service';
 const app = express();
 app.set('trust proxy', 1);
 app.use(createGracefulDrainMiddleware(readinessState));
+app.use(createTraceContextMiddleware());
 const server = http.createServer(app);
 
 // ── Security Middleware ────────────────────────────────
@@ -87,7 +95,7 @@ app.use(cors({
   origin: corsOrigins,
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
-  exposedHeaders: ['RateLimit', 'RateLimit-Policy', 'Retry-After'],
+  exposedHeaders: ['RateLimit', 'RateLimit-Policy', 'Retry-After', 'X-Request-Id', 'X-Trace-Id'],
   maxAge: 86400,
 }));
 
@@ -112,7 +120,12 @@ app.use(
     },
   }),
 );
-app.use(morgan(isProduction ? 'combined' : 'dev'));
+app.use(
+  createHttpAccessLogMiddleware({
+    format: resolveLogFormat(),
+    isProduction,
+  }),
+);
 app.use(adminTelemetryCollector.middleware);
 app.use(trafficRadarService.middleware);
 app.use(ipBlockService.middleware);
@@ -159,6 +172,7 @@ app.get('/api/health/detailed', async (_req, res) => {
       socket: {
         activeConnections: socketService.getActiveConnections(),
       },
+      telemetry: getTelemetryStatus(),
     });
   } catch {
     res.json({
@@ -283,6 +297,7 @@ async function shutdown(signal: string): Promise<void> {
     socketService.shutdown();
     await httpClosePromise;
 
+    await shutdownTelemetry();
     await redisService.disconnect().catch((err) => console.warn('[Shutdown] Redis disconnect error:', err));
     await prisma.$disconnect().catch((err) => console.warn('[Shutdown] Prisma disconnect error:', err));
 
