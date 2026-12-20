@@ -37,7 +37,9 @@ import { acquireBodyScrollLock } from "../lib/scroll-lock"
 import { BrandTile, BrandWordmark } from "./BrandMark"
 import { NotificationBell } from "./NotificationBell"
 import { SkyThemeToggle } from "./SkyThemeToggle"
+import { SoftAuthModalHost } from "./SoftAuthModal"
 import { PercentChange } from "./ui"
+import { buildSafeNextHref } from "../lib/public-routes"
 import {
   billingApi,
   openGlobalUpgradeModal,
@@ -164,7 +166,8 @@ function getHoseSessionPhase(now: Date): string {
 }
 
 function UserMenu() {
-  const { name, user, logout } = useAuth()
+  const { authed, name, user, logout } = useAuth()
+  const { path } = useRouter()
   const [open, setOpen] = useState(false)
   const [meter, setMeter] = useState<TokenMeterSnapshot | null>(null)
   const ref = useRef<HTMLDivElement>(null)
@@ -177,6 +180,7 @@ function UserMenu() {
       .join("") || "AI"
 
   useEffect(() => {
+    if (!authed) return
     billingApi
       .getCatalog()
       .then((cat) => {
@@ -184,7 +188,7 @@ function UserMenu() {
       })
       .catch(() => {})
     return subscribeTokenMeterUpdates((m) => setMeter(m))
-  }, [])
+  }, [authed])
 
   const planCode = meter?.planCode ?? "FREE"
   const meterPct = meter?.usedPct ?? null
@@ -204,6 +208,25 @@ function UserMenu() {
       document.removeEventListener("keydown", onKey)
     }
   }, [open])
+
+  if (!authed) {
+    return (
+      <div className="flex items-center gap-1.5" suppressHydrationWarning>
+        <Link
+          to={buildSafeNextHref("/login", path)}
+          className="inline-flex h-8 items-center rounded-[7px] border border-line bg-paper px-2.5 text-[12px] font-medium text-ink hover:border-line-strong hover:bg-soft transition-colors whitespace-nowrap"
+        >
+          Đăng nhập
+        </Link>
+        <Link
+          to={buildSafeNextHref("/signup", path)}
+          className="btn-primary-tone hidden sm:inline-flex h-8 items-center rounded-[7px] px-3 text-[12px] font-semibold whitespace-nowrap"
+        >
+          Tạo tài khoản
+        </Link>
+      </div>
+    )
+  }
 
   return (
     <div ref={ref} className="relative">
@@ -282,6 +305,7 @@ function UserMenu() {
 }
 
 function TopBar({ onSearch }: { onSearch: () => void }) {
+  const { authed } = useAuth()
   const { path, navigate } = useRouter()
   const isApple = useIsApplePlatform()
   const market = useResource(() => marketApi.indices(), [])
@@ -498,7 +522,7 @@ function TopBar({ onSearch }: { onSearch: () => void }) {
           </kbd>
         </button>
         <SkyThemeToggle />
-        <NotificationBell />
+        {authed && <NotificationBell />}
         <div className="hidden sm:block h-4 w-px bg-line shrink-0" aria-hidden="true" />
         <UserMenu />
       </div>
@@ -952,6 +976,7 @@ function CommandPalette({ onClose }: { onClose: () => void }) {
 }
 
 export function Shell({ children }: { children: ReactNode }) {
+  const { authed } = useAuth()
   const { path } = useRouter()
   const [cmd, setCmd] = useState(false)
   const [modalState, setModalState] = useState<{ symbol: string | null; symbols: string[] }>({
@@ -967,6 +992,7 @@ export function Shell({ children }: { children: ReactNode }) {
   }>({ open: false, targetPlan: "PRO", reasonBanner: null })
 
   useEffect(() => {
+    if (!authed) return
     billingApi
       .getCatalog()
       .then((cat) => {
@@ -986,7 +1012,7 @@ export function Shell({ children }: { children: ReactNode }) {
       unsubMeter()
       unsubModal()
     }
-  }, [])
+  }, [authed])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -1082,6 +1108,7 @@ export function Shell({ children }: { children: ReactNode }) {
         </div>
       </div>
       {cmd && <CommandPalette onClose={() => setCmd(false)} />}
+      <SoftAuthModalHost />
       {upgradeModal.open && (
         <UpgradeCheckoutModal
           open={upgradeModal.open}

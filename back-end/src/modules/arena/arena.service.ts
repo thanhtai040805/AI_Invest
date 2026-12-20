@@ -916,7 +916,7 @@ export async function getHeadToHeadComparison(
 
 export async function getRivalInsight(
   targetIdRaw: string,
-  viewerUserId: string,
+  viewerUserId: string | null,
   period: ArenaPeriod = 'all',
 ): Promise<ArenaRivalInsightResponse | null> {
   const targetId = String(targetIdRaw || '').trim();
@@ -924,13 +924,15 @@ export async function getRivalInsight(
 
   const [leaderboard, viewerMeter] = await Promise.all([
     getArenaLeaderboard({ period, limit: 50, viewerUserId }),
-    billingService.getTokenMeterSnapshot(viewerUserId).catch(() => null),
+    viewerUserId
+      ? billingService.getTokenMeterSnapshot(viewerUserId).catch(() => null)
+      : Promise.resolve(null),
   ]);
 
   const viewerPlanCode = String(viewerMeter?.planCode || 'FREE').toUpperCase();
   const isProOrAbove = viewerPlanCode === 'PRO' || viewerPlanCode === 'PREMIUM';
   const isAiFund = targetId === AI_FUND_COMPETITOR_ID;
-  const isOwner = targetId === viewerUserId;
+  const isOwner = Boolean(viewerUserId && targetId === viewerUserId);
 
   const entry = isAiFund
     ? leaderboard.aiFund

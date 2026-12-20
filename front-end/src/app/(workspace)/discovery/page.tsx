@@ -3,6 +3,7 @@
 import { Suspense, useMemo, useState, type FormEvent } from "react"
 import { useSearchParams } from "next/navigation"
 import { Link } from "@/lib/router"
+import { useAuth } from "@/lib/auth"
 import {
   Button,
   CustomSelect,
@@ -364,12 +365,13 @@ function DiscoveryWorkspace({
         : [],
     [hasOpenedScreener],
   )
+  const { authed } = useAuth()
   const savedPresets = useResource<ScreenerPreset[]>(
     async () =>
-      hasOpenedScreener
+      hasOpenedScreener && authed
         ? ((await screenerApi.myPresets().catch(() => [])) as ScreenerPreset[])
         : [],
-    [hasOpenedScreener],
+    [hasOpenedScreener, authed],
   )
 
   const universeWithLive = useMemo(() => {
