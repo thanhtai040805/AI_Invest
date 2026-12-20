@@ -17,7 +17,7 @@ export function GET() {
 - [Dòng tiền Nhóm ngành](${SITE_URL}/sectors): Bản đồ sức mạnh tương đối các nhóm ngành trên HOSE.
 - [Hồ sơ Luận điểm](${SITE_URL}/research): Kho luận điểm đầu tư công khai qua từng phiên.
 - [Cộng đồng Đầu tư](${SITE_URL}/community): Thảo luận cổ phiếu và tin tức thị trường Việt Nam.
-- [Công cụ Tài chính Miễn phí](${SITE_URL}/tools): Máy tính định giá P/E–Graham (${SITE_URL}/tools/valuation), Mô phỏng đầu tư 1 tỷ (${SITE_URL}/tools/backtest-compare), Bảng xếp hạng ROE & Giá trị (${SITE_URL}/tools/top-factors) và Widget nhúng thẻ giá (${SITE_URL}/embed/stock/{SYMBOL}).
+- [Công cụ Định giá HOSE Miễn phí](${SITE_URL}/tools): Máy tính định giá P/E · Justified P/B Ngân hàng · Graham (${SITE_URL}/tools/valuation), Mô phỏng đầu tư 1 tỷ & Tích sản DCA (${SITE_URL}/tools/backtest-compare), Quét cơ hội định giá Chiết khấu Ngành & Magic Formula (${SITE_URL}/tools/top-factors).
 
 ## Hồ sơ Cổ phiếu HOSE (HTML & Markdown cho AI Agents)
 
