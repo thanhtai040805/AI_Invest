@@ -1,15 +1,9 @@
 "use client"
 
 import { useState } from "react"
-import {
-  ArrowUpRight,
-  BarChart3,
-  Check,
-  FileText,
-  MessageSquareText,
-  Share2,
-} from "lucide-react"
-import { Link, openStockModal } from "@/lib/router"
+import NextLink from "next/link"
+import { ArrowUpRight, Calculator, Check, MessageSquareText, Share2 } from "lucide-react"
+import { Link } from "@/lib/router"
 import { useAuth } from "@/lib/auth"
 import { openSoftAuthModal } from "@/components/SoftAuthModal"
 
@@ -25,19 +19,19 @@ export function StockProfileActions({ symbol, companyName }: { symbol: string; c
       setCopied(true)
       window.setTimeout(() => setCopied(false), 2000)
     } catch {
-      // Ignore clipboard permission errors
+      // Ignore clipboard errors
     }
   }
 
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className="flex flex-wrap items-center gap-1.5">
       {authed ? (
         <Link
           to={`/research-chat?ticker=${encodeURIComponent(symbol)}`}
-          className="btn-primary-tone inline-flex h-9 items-center gap-1.5 rounded-[7px] px-3.5 text-[12.5px] font-semibold whitespace-nowrap"
+          className="btn-primary-tone inline-flex h-8 items-center gap-1.5 rounded-[6px] px-3 text-[12px] font-semibold whitespace-nowrap"
         >
           <MessageSquareText className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Hỏi AI BCTC {symbol}</span>
+          <span>Hỏi AI BCTC</span>
         </Link>
       ) : (
         <button
@@ -49,26 +43,25 @@ export function StockProfileActions({ symbol, companyName }: { symbol: string; c
               nextPath: `/research-chat?ticker=${encodeURIComponent(symbol)}`,
             })
           }
-          className="btn-primary-tone inline-flex h-9 items-center gap-1.5 rounded-[7px] px-3.5 text-[12.5px] font-semibold whitespace-nowrap"
+          className="btn-primary-tone inline-flex h-8 items-center gap-1.5 rounded-[6px] px-3 text-[12px] font-semibold whitespace-nowrap"
         >
           <MessageSquareText className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Hỏi AI BCTC {symbol}</span>
+          <span>Hỏi AI BCTC</span>
         </button>
       )}
 
-      <button
-        type="button"
-        onClick={() => openStockModal(symbol)}
-        className="inline-flex h-9 items-center gap-1.5 rounded-[7px] border border-line-strong bg-surface px-3 text-[12.5px] font-medium text-ink hover:bg-soft transition-colors whitespace-nowrap"
+      <NextLink
+        href={`/tools/valuation?symbol=${encodeURIComponent(symbol)}`}
+        className="inline-flex h-8 items-center gap-1.5 rounded-[6px] border border-line bg-surface px-2.5 text-[12px] font-medium text-ink-2 hover:border-ink hover:text-ink transition-colors whitespace-nowrap"
       >
-        <BarChart3 className="h-3.5 w-3.5 text-mineral" aria-hidden="true" />
-        <span>Biểu đồ kỹ thuật</span>
-      </button>
+        <Calculator className="h-3.5 w-3.5" aria-hidden="true" />
+        <span>Định giá</span>
+      </NextLink>
 
       {authed ? (
         <Link
           to={`/trade?symbol=${encodeURIComponent(symbol)}`}
-          className="inline-flex h-9 items-center gap-1 rounded-[7px] border border-line bg-paper px-3 text-[12.5px] font-medium text-ink-2 hover:border-ink hover:text-ink transition-colors whitespace-nowrap"
+          className="inline-flex h-8 items-center gap-1 rounded-[6px] border border-line bg-surface px-2.5 text-[12px] font-medium text-ink-2 hover:border-ink hover:text-ink transition-colors whitespace-nowrap"
         >
           <span>Đặt lệnh 1 tỷ</span>
           <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -83,7 +76,7 @@ export function StockProfileActions({ symbol, companyName }: { symbol: string; c
               nextPath: `/trade?symbol=${encodeURIComponent(symbol)}`,
             })
           }
-          className="inline-flex h-9 items-center gap-1 rounded-[7px] border border-line bg-paper px-3 text-[12.5px] font-medium text-ink-2 hover:border-ink hover:text-ink transition-colors whitespace-nowrap"
+          className="inline-flex h-8 items-center gap-1 rounded-[6px] border border-line bg-surface px-2.5 text-[12px] font-medium text-ink-2 hover:border-ink hover:text-ink transition-colors whitespace-nowrap"
         >
           <span>Đặt lệnh 1 tỷ</span>
           <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -94,7 +87,7 @@ export function StockProfileActions({ symbol, companyName }: { symbol: string; c
         type="button"
         onClick={() => void handleCopyShare()}
         aria-label="Sao chép đường dẫn hồ sơ cổ phiếu"
-        className="inline-flex h-9 items-center gap-1.5 rounded-[7px] border border-line bg-surface px-2.5 text-[12px] font-medium text-secondary hover:border-line-strong hover:text-ink transition-colors whitespace-nowrap"
+        className="inline-flex h-8 items-center gap-1.5 rounded-[6px] border border-line bg-surface px-2.5 text-[12px] font-medium text-secondary hover:border-line-strong hover:text-ink transition-colors whitespace-nowrap"
       >
         {copied ? (
           <>
@@ -108,15 +101,6 @@ export function StockProfileActions({ symbol, companyName }: { symbol: string; c
           </>
         )}
       </button>
-
-      <a
-        href={`/stock/${encodeURIComponent(symbol)}/md`}
-        title="Xem bản Markdown chuẩn hóa cho AI Agents & LLM"
-        className="inline-flex h-9 items-center gap-1 rounded-[7px] border border-line bg-surface px-2.5 font-mono text-[11.5px] text-secondary hover:border-line-strong hover:text-ink transition-colors whitespace-nowrap"
-      >
-        <FileText className="h-3.5 w-3.5" aria-hidden="true" />
-        <span>.md</span>
-      </a>
     </div>
   )
 }

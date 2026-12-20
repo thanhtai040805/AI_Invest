@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useState } from "react"
-import { ArrowUpRight, Lock, Sparkles, X } from "lucide-react"
+import { ArrowUpRight, Check, X } from "lucide-react"
 import { Link, useRouter } from "@/lib/router"
 import { buildSafeNextHref } from "@/lib/public-routes"
 import { acquireBodyScrollLock } from "@/lib/scroll-lock"
@@ -76,14 +76,9 @@ export function SoftAuthModalHost() {
           <X className="h-4 w-4" aria-hidden="true" />
         </button>
 
-        <div className="inline-flex items-center gap-1.5 rounded-full border border-mineral/30 bg-mineral/10 px-2.5 py-1 text-[11px] font-medium text-mineral">
-          <Lock className="h-3 w-3" aria-hidden="true" />
-          <span>Tài khoản miễn phí</span>
-        </div>
-
         <h2
           id="soft-auth-modal-title"
-          className="mt-3 text-[18px] font-semibold tracking-tight text-ink leading-snug"
+          className="pr-8 text-[17px] font-semibold tracking-tight text-ink leading-snug"
         >
           {state.detail.title || "Đăng nhập để lưu dữ liệu và thực hành đầu tư"}
         </h2>
@@ -93,21 +88,21 @@ export function SoftAuthModalHost() {
             "Tạo tài khoản miễn phí trong 30 giây để mở khóa toàn bộ tính năng cá nhân hóa trên AIInvest."}
         </p>
 
-        <ul className="mt-4 space-y-2 rounded-[10px] border border-line bg-paper/70 px-3.5 py-3 text-[12.5px] text-ink-2">
-          <li className="flex items-center gap-2">
-            <Sparkles className="h-3.5 w-3.5 shrink-0 text-teal" aria-hidden="true" />
+        <ul className="mt-4 space-y-2 border-y border-line py-3.5 text-[12.5px] text-ink-2">
+          <li className="flex items-start gap-2">
+            <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal" aria-hidden="true" />
             <span>
-              <strong className="font-semibold text-ink">750.000 token AI/tháng</strong> hỏi đáp BCTC doanh nghiệp HOSE
+              <strong className="font-semibold text-ink">750.000 token AI/tháng</strong> hỏi đáp trực tiếp trên BCTC doanh nghiệp HOSE
             </span>
           </li>
-          <li className="flex items-center gap-2">
-            <Sparkles className="h-3.5 w-3.5 shrink-0 text-mineral" aria-hidden="true" />
+          <li className="flex items-start gap-2">
+            <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-mineral" aria-hidden="true" />
             <span>
-              <strong className="font-semibold text-ink">Quỹ thực hành 1 tỷ ₫</strong> thi đấu trực tiếp với 12 AI Agents
+              <strong className="font-semibold text-ink">Quỹ thực hành 1 tỷ ₫</strong> so kè hiệu suất cùng Quỹ mẫu 12 AI Agents
             </span>
           </li>
-          <li className="flex items-center gap-2">
-            <Sparkles className="h-3.5 w-3.5 shrink-0 text-gold" aria-hidden="true" />
+          <li className="flex items-start gap-2">
+            <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-secondary" aria-hidden="true" />
             <span>Lưu danh mục theo dõi, bộ lọc cá nhân &amp; tham gia cộng đồng</span>
           </li>
         </ul>

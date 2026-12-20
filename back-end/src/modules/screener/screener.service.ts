@@ -104,6 +104,35 @@ function roundOrNull(raw: number | null, digits: number): number | null {
   return Number(raw.toFixed(digits));
 }
 
+function sanitizePe(raw: number | null): number | null {
+  if (raw === null || !Number.isFinite(raw) || raw <= 0 || raw >= 500) return null;
+  return Number(raw.toFixed(2));
+}
+
+function sanitizePb(raw: number | null): number | null {
+  if (raw === null || !Number.isFinite(raw) || raw <= 0 || raw >= 100) return null;
+  return Number(raw.toFixed(2));
+}
+
+function reconcileTtmRoePercent(
+  rawRoe: number | null,
+  pe: number | null,
+  pb: number | null,
+): number | null {
+  const normalized = normalizeRoePercent(rawRoe);
+  // Accounting identity: TTM ROE ≈ (P/B) / (P/E).
+  // Some quarterly ETL snapshots store 1-quarter ROE (e.g. 0.5%–5% for banks) instead of TTM.
+  if (pe !== null && pe > 0 && pb !== null && pb > 0) {
+    const impliedPct = (pb / pe) * 100;
+    if (Number.isFinite(impliedPct) && impliedPct > 0 && impliedPct <= 150) {
+      if (normalized === null || (normalized > 0 && impliedPct >= 5 && normalized < impliedPct * 0.45)) {
+        return Number(impliedPct.toFixed(2));
+      }
+    }
+  }
+  return normalized;
+}
+
 export function mapScreenerUniverseRow(raw: Record<string, unknown>): ScreenerUniverseRow {
   const symbol = String(raw.symbol ?? '').trim().toUpperCase();
   const name = String(raw.name ?? symbol).trim() || symbol;
@@ -135,6 +164,10 @@ export function mapScreenerUniverseRow(raw: Record<string, unknown>): ScreenerUn
       ? Math.round(fallbackCapRaw)
       : null;
 
+  const pe = sanitizePe(parseFiniteNumber(raw.pe));
+  const pb = sanitizePb(parseFiniteNumber(raw.pb));
+  const roe = reconcileTtmRoePercent(parseFiniteNumber(raw.roe), pe, pb);
+
   return {
     symbol,
     name,
@@ -147,9 +180,9 @@ export function mapScreenerUniverseRow(raw: Record<string, unknown>): ScreenerUn
     marketCap,
     sharesOutstanding,
     ref: refVnd,
-    pe: roundOrNull(parseFiniteNumber(raw.pe), 2),
-    pb: roundOrNull(parseFiniteNumber(raw.pb), 2),
-    roe: normalizeRoePercent(parseFiniteNumber(raw.roe)),
+    pe,
+    pb,
+    roe,
     de: roundOrNull(parseFiniteNumber(raw.de), 2),
     rsi: roundOrNull(parseFiniteNumber(raw.rsi), 1),
     signal: 'THEO DÕI',
@@ -301,7 +334,7 @@ export async function getScreenerUniverse(
           COALESCE(rq.pe, ry.pe)::float8 AS pe,
           COALESCE(rq.pb, ry.pb)::float8 AS pb,
           COALESCE(rq.roe, ry.roe)::float8 AS roe,
-          COALESCE(rq.debt_equity, ry.debt_equity)::float8 AS de
+          COALESCE(rq_de.debt_equity, rq.debt_equity, ry.debt_equity)::float8 AS de
         FROM stocks s
         CROSS JOIN latest_d ld
         LEFT JOIN instrument_master im ON im.symbol = s.symbol
@@ -343,15 +376,31 @@ export async function getScreenerUniverse(
           WHERE r.symbol = s.symbol
             AND r.frequency = 'quarterly'
             AND r.ratio_date <= CURRENT_DATE
+            AND r.pe IS NOT NULL AND r.pe > 0 AND r.pe < 500
           ORDER BY r.ratio_date DESC
           LIMIT 1
         ) rq ON TRUE
         LEFT JOIN LATERAL (
-          SELECT r.pe, r.pb, r.roe, r.debt_equity
+          SELECT r.debt_equity
+          FROM financial_ratios r
+          WHERE r.symbol = s.symbol
+            AND r.frequency = 'quarterly'
+            AND r.ratio_date <= CURRENT_DATE
+            AND r.debt_equity IS NOT NULL
+          ORDER BY r.ratio_date DESC
+          LIMIT 1
+        ) rq_de ON TRUE
+        LEFT JOIN LATERAL (
+          SELECT
+            CASE WHEN r.pe > 0 AND r.pe < 500 THEN r.pe ELSE NULL END AS pe,
+            CASE WHEN r.pb > 0 AND r.pb < 100 THEN r.pb ELSE NULL END AS pb,
+            r.roe,
+            r.debt_equity
           FROM financial_ratios r
           WHERE r.symbol = s.symbol
             AND r.frequency = 'yearly'
             AND r.ratio_date <= CURRENT_DATE
+            AND ((r.pe IS NOT NULL AND r.pe > 0 AND r.pe < 500) OR (r.pb IS NOT NULL AND r.pb > 0 AND r.pb < 100))
           ORDER BY r.ratio_date DESC
           LIMIT 1
         ) ry ON (rq.pe IS NULL OR rq.pb IS NULL OR rq.roe IS NULL OR rq.debt_equity IS NULL)

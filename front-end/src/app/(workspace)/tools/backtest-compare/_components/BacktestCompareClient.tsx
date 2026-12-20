@@ -2,15 +2,16 @@
 
 import { useMemo, useState } from "react"
 import NextLink from "next/link"
-import { ArrowUpRight, Check, Cpu, Share2, Trophy } from "lucide-react"
+import { ArrowUpRight, Check, Share2, Trophy } from "lucide-react"
 import { stockApi } from "@/lib/api"
 import { useResource } from "@/lib/api/use-resource"
 import {
-  computeBuyAndHoldBacktest,
+  computeBacktestSimulation,
   type BacktestCandle,
 } from "@/lib/tools/valuation-engine"
 import {
   fmtSignedPct,
+  fmtViNumber,
   fmtVndCompact,
   fmtVndPrice,
   formatDateVi,
@@ -25,9 +26,9 @@ const CAPITAL_PRESETS = [
   { label: "1 tỷ ₫", value: 1_000_000_000 },
 ] as const
 const PERIOD_PRESETS = [
-  { id: "3M", label: "3 Tháng (~63 phiên)", sessions: 63 },
-  { id: "6M", label: "6 Tháng (~126 phiên)", sessions: 126 },
-  { id: "1Y", label: "1 Năm (~250 phiên)", sessions: 250 },
+  { id: "3M", label: "3 Tháng", sessions: 63 },
+  { id: "6M", label: "6 Tháng", sessions: 126 },
+  { id: "1Y", label: "1 Năm", sessions: 250 },
 ] as const
 
 type PeriodId = (typeof PERIOD_PRESETS)[number]["id"]
@@ -83,20 +84,29 @@ export function BacktestCompareClient({
     bySymbol.has(initialSymbol) ? initialSymbol : stocks[0]?.symbol || "FPT",
   )
   const [period, setPeriod] = useState<PeriodId>(initialPeriod)
+  const [strategy, setStrategy] = useState<"lump_sum" | "dca_monthly">("lump_sum")
   const [capital, setCapital] = useState<number>(1_000_000_000)
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null)
   const [copiedSummary, setCopiedSummary] = useState(false)
 
   const ohlcvRes = useResource(
     () => stockApi.ohlcv(symbol, { interval: "1D", limit: 320 }),
     [symbol],
   )
+  const vnIndexRes = useResource(
+    () => stockApi.ohlcv("VNINDEX", { interval: "1D", limit: 320 }).catch(() => null),
+    [],
+  )
+
   const candles = useMemo(() => parseOhlcvResponse(ohlcvRes.data), [ohlcvRes.data])
+  const benchCandles = useMemo(() => parseOhlcvResponse(vnIndexRes.data), [vnIndexRes.data])
   const loading = ohlcvRes.loading && candles.length === 0
 
   const periodSpec = PERIOD_PRESETS.find((p) => p.id === period) ?? PERIOD_PRESETS[2]
   const summary = useMemo(
-    () => computeBuyAndHoldBacktest(candles, capital, periodSpec.sessions),
-    [candles, capital, periodSpec.sessions],
+    () =>
+      computeBacktestSimulation(candles, capital, periodSpec.sessions, strategy, benchCandles),
+    [candles, capital, periodSpec.sessions, strategy, benchCandles],
   )
 
   const selected = bySymbol.get(symbol) ?? null
@@ -106,6 +116,7 @@ export function BacktestCompareClient({
     if (!clean) return
     setSymbol(clean)
     setInputVal(clean)
+    setHoverIdx(null)
     if (typeof window !== "undefined") {
       const url = new URL(window.location.href)
       url.searchParams.set("symbol", clean)
@@ -114,36 +125,54 @@ export function BacktestCompareClient({
     }
   }
 
-  const chartPath = useMemo(() => {
+  const chartGeom = useMemo(() => {
     if (!summary || summary.points.length < 2) return null
-    const W = 760
-    const H = 220
-    const padX = 12
+    const W = 780
+    const H = 240
+    const padX = 10
     const padY = 18
-    const navs = summary.points.map((p) => p.navVnd)
-    const minV = Math.min(...navs, capital)
-    const maxV = Math.max(...navs, capital)
+
+    const allVals: number[] = []
+    for (const p of summary.points) {
+      allVals.push(p.navVnd, p.savingsNavVnd)
+      if (p.benchmarkNavVnd != null) allVals.push(p.benchmarkNavVnd)
+    }
+    const minV = Math.min(...allVals)
+    const maxV = Math.max(...allVals)
     const span = Math.max(1, maxV - minV)
 
-    const coords = summary.points.map((p, i) => {
-      const x = padX + (i / (summary.points.length - 1)) * (W - padX * 2)
-      const y = padY + ((maxV - p.navVnd) / span) * (H - padY * 2)
-      return `${x.toFixed(1)},${y.toFixed(1)}`
-    })
+    const toX = (i: number) => padX + (i / (summary.points.length - 1)) * (W - padX * 2)
+    const toY = (v: number) => padY + ((maxV - v) / span) * (H - padY * 2)
 
-    const baseLineY = padY + ((maxV - capital) / span) * (H - padY * 2)
-    const areaPath = `M ${coords[0]} L ${coords.slice(1).join(" L ")} L ${(W - padX).toFixed(1)},${(H - padY).toFixed(1)} L ${padX.toFixed(1)},${(H - padY).toFixed(1)} Z`
+    const pts = summary.points.map((p, i) => ({
+      x: toX(i),
+      y: toY(p.navVnd),
+      sy: toY(p.savingsNavVnd),
+      by: p.benchmarkNavVnd != null ? toY(p.benchmarkNavVnd) : null,
+      ...p,
+    }))
 
-    return {
-      W,
-      H,
-      linePoints: coords.join(" "),
-      areaPath,
-      baseLineY,
-      minV,
-      maxV,
-    }
-  }, [summary, capital])
+    const stockLine = pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ")
+    const savingsLine = pts.map((p) => `${p.x.toFixed(1)},${p.sy.toFixed(1)}`).join(" ")
+    const benchPts = pts.filter((p) => p.by != null)
+    const benchLine =
+      benchPts.length >= 2
+        ? benchPts.map((p) => `${p.x.toFixed(1)},${p.by!.toFixed(1)}`).join(" ")
+        : null
+    const areaPath = `M ${pts[0]!.x.toFixed(1)},${pts[0]!.y.toFixed(1)} L ${pts
+      .slice(1)
+      .map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`)
+      .join(" L ")} L ${pts[pts.length - 1]!.x.toFixed(1)},${(H - padY).toFixed(1)} L ${pts[0]!.x.toFixed(1)},${(H - padY).toFixed(1)} Z`
+
+    return { W, H, pts, stockLine, savingsLine, benchLine, areaPath, minV, maxV }
+  }, [summary])
+
+  const activePoint =
+    chartGeom && hoverIdx != null && chartGeom.pts[hoverIdx]
+      ? chartGeom.pts[hoverIdx]
+      : chartGeom
+        ? chartGeom.pts[chartGeom.pts.length - 1]
+        : null
 
   const handleCopySocial = async () => {
     if (!summary) return
@@ -151,7 +180,8 @@ export function BacktestCompareClient({
       typeof window !== "undefined"
         ? window.location.href
         : `https://aiinvest.cloud/tools/backtest-compare?symbol=${symbol}&period=${period}`
-    const text = `Nếu bỏ ${fmtVndCompact(capital)} vào ${symbol} từ ${formatDateVi(summary.startDate)} đến ${formatDateVi(summary.endDate)}: còn ${fmtVndCompact(summary.endingCapitalVnd)} (${fmtSignedPct(summary.totalReturnPct)}, MaxDD ${fmtSignedPct(summary.maxDrawdownPct)}). Xem chi tiết & so kè 12 AI Agents trên AIInvest: ${shareUrl}`
+    const stratLabel = strategy === "dca_monthly" ? "tích sản định kỳ hàng tháng" : "giải ngân 1 lần"
+    const text = `Mô phỏng ${stratLabel} tổng ${fmtVndCompact(capital)} vào ${symbol} (${formatDateVi(summary.startDate)} → ${formatDateVi(summary.endDate)}): đạt ${fmtVndCompact(summary.endingCapitalVnd)} (${fmtSignedPct(summary.totalReturnPct)}, CAGR ${fmtSignedPct(summary.cagrPct, 1)}/năm, MaxDD ${fmtSignedPct(summary.maxDrawdownPct)}). Xem trên AIInvest: ${shareUrl}`
     try {
       await navigator.clipboard.writeText(text)
       setCopiedSummary(true)
@@ -165,16 +195,16 @@ export function BacktestCompareClient({
   const strokeColor = isPositive ? "var(--color-gain)" : "var(--color-loss)"
 
   return (
-    <div className="space-y-6">
-      {/* Controls Bar */}
-      <section className="rounded-[12px] border border-line bg-surface p-5 space-y-4">
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[240px_1fr_auto] lg:items-center">
+    <div className="flex flex-col divide-y divide-line">
+      {/* Row 1: Compact Institutional Controls Bar */}
+      <div className="px-5 py-3 bg-paper/35 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
           <form
             onSubmit={(e) => {
               e.preventDefault()
               chooseSymbol(inputVal)
             }}
-            className="flex items-center gap-2"
+            className="flex items-center gap-1.5"
           >
             <label htmlFor="backtest-symbol" className="sr-only">
               Mã cổ phiếu HOSE
@@ -184,259 +214,411 @@ export function BacktestCompareClient({
               value={inputVal}
               onChange={(e) => setInputVal(e.target.value.toUpperCase())}
               maxLength={5}
-              placeholder="FPT, HPG..."
-              className="h-9.5 w-full rounded-[8px] border border-line-strong bg-paper px-3 font-mono text-[13px] font-semibold text-ink outline-none focus:border-mineral"
+              placeholder="FPT, HPG…"
+              className="h-8 w-24 rounded-[6px] border border-line-strong bg-surface px-2.5 font-mono text-[12.5px] font-semibold text-ink outline-none focus:border-mineral"
             />
             <button
               type="submit"
-              className="btn-primary-tone h-9.5 shrink-0 rounded-[8px] px-3.5 text-[12.5px] font-semibold"
+              className="btn-primary-tone h-8 rounded-[6px] px-3 text-[12px] font-semibold"
             >
-              Tính
+              Chạy
             </button>
           </form>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1">
             {SAMPLE_TICKERS.map((sym) => (
               <button
                 key={sym}
                 type="button"
                 onClick={() => chooseSymbol(sym)}
-                className={`h-8 rounded-[6px] border px-2.5 font-mono text-[12px] font-semibold transition-colors ${
+                className={`h-7.5 rounded-[5px] border px-2 font-mono text-[11.5px] font-semibold transition-colors ${
                   symbol === sym
-                    ? "border-mineral bg-mineral/15 text-mineral"
-                    : "border-line bg-paper text-secondary hover:text-ink"
+                    ? "border-ink bg-raised text-ink"
+                    : "border-transparent bg-surface/70 text-secondary hover:border-line hover:text-ink"
                 }`}
               >
                 {sym}
               </button>
             ))}
           </div>
+        </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Lump-sum vs Monthly DCA toggle */}
+          <div
+            role="tablist"
+            aria-label="Chiến lược giải ngân"
+            className="inline-flex rounded-[6px] border border-line bg-surface p-0.5"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={strategy === "lump_sum"}
+              onClick={() => setStrategy("lump_sum")}
+              className={`h-7 rounded-[4px] px-2.5 text-[11.5px] font-medium transition-colors ${
+                strategy === "lump_sum"
+                  ? "bg-raised text-ink font-semibold"
+                  : "text-secondary hover:text-ink"
+              }`}
+            >
+              Giải ngân 1 lần
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={strategy === "dca_monthly"}
+              onClick={() => setStrategy("dca_monthly")}
+              className={`h-7 rounded-[4px] px-2.5 text-[11.5px] font-medium transition-colors ${
+                strategy === "dca_monthly"
+                  ? "bg-raised text-ink font-semibold"
+                  : "text-secondary hover:text-ink"
+              }`}
+            >
+              Tích sản định kỳ (DCA)
+            </button>
+          </div>
+
+          <div className="inline-flex rounded-[6px] border border-line bg-surface p-0.5">
             {CAPITAL_PRESETS.map((cap) => (
               <button
                 key={cap.value}
                 type="button"
                 onClick={() => setCapital(cap.value)}
-                className={`h-8 rounded-[6px] border px-2.5 text-[12px] font-medium transition-colors ${
+                className={`h-7 rounded-[4px] px-2 text-[11.5px] font-mono tnum transition-colors ${
                   capital === cap.value
-                    ? "border-ink bg-raised text-ink font-semibold"
-                    : "border-line bg-paper text-secondary hover:text-ink"
+                    ? "bg-raised text-ink font-semibold"
+                    : "text-secondary hover:text-ink"
                 }`}
               >
                 {cap.label}
               </button>
             ))}
           </div>
-        </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3.5">
-          <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Khung thời gian mô phỏng">
+          <div className="inline-flex rounded-[6px] border border-line bg-surface p-0.5">
             {PERIOD_PRESETS.map((p) => (
               <button
                 key={p.id}
                 type="button"
-                role="tab"
-                aria-selected={period === p.id}
-                onClick={() => setPeriod(p.id)}
-                className={`h-8 rounded-[6px] border px-3 text-[12px] font-medium transition-colors ${
+                onClick={() => {
+                  setPeriod(p.id)
+                  setHoverIdx(null)
+                }}
+                className={`h-7 rounded-[4px] px-2 text-[11.5px] font-medium transition-colors ${
                   period === p.id
-                    ? "border-mineral bg-mineral/12 text-mineral font-semibold"
-                    : "border-line bg-paper text-secondary hover:text-ink"
+                    ? "bg-raised text-ink font-semibold"
+                    : "text-secondary hover:text-ink"
                 }`}
               >
                 {p.label}
               </button>
             ))}
           </div>
-
-          {summary && (
-            <button
-              type="button"
-              onClick={() => void handleCopySocial()}
-              className="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-line-strong bg-paper px-3 text-[12px] font-medium text-ink hover:bg-soft transition-colors"
-            >
-              {copiedSummary ? (
-                <>
-                  <Check className="h-3.5 w-3.5 text-gain" aria-hidden="true" />
-                  <span className="text-gain">Đã chép tóm tắt chia sẻ</span>
-                </>
-              ) : (
-                <>
-                  <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Chép kết quả chia sẻ FB/Zalo</span>
-                </>
-              )}
-            </button>
-          )}
         </div>
-      </section>
+      </div>
 
-      {/* KPIs + SVG Equity Curve */}
+      {/* Row 2: Main Chart + Quant Metrics | 12 AI Agents Benchmark */}
       {loading ? (
-        <div className="rounded-[12px] border border-line bg-surface p-8 text-center text-[13px] text-secondary">
-          Đang nạp lịch sử giá đóng cửa HOSE cho mã {symbol}…
+        <div className="p-8 bg-surface space-y-3">
+          <div className="h-5 w-64 rounded bg-soft relative overflow-hidden">
+            <span className="skeleton-shimmer" />
+          </div>
+          <div className="h-60 w-full rounded bg-paper relative overflow-hidden">
+            <span className="skeleton-shimmer" />
+          </div>
         </div>
-      ) : !summary || !chartPath ? (
-        <div className="rounded-[12px] border border-line bg-surface p-8 text-center text-[13px] text-secondary">
-          Chưa đủ chuỗi nến lịch sử cho mã <strong className="font-mono text-ink">{symbol}</strong>. Hãy thử mã thanh khoản cao như FPT, HPG, VCB, PTB.
+      ) : !summary || !chartGeom ? (
+        <div className="p-10 text-center text-[13px] text-secondary bg-surface">
+          Chưa đủ chuỗi nến lịch sử cho mã <strong className="font-mono text-ink">{symbol}</strong>. Thử chọn FPT, HPG, VCB hoặc PTB ở thanh trên.
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
-          <section className="rounded-[12px] border border-line bg-surface p-5 space-y-4">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <div>
-                <h2 className="text-[16px] font-semibold text-ink">
-                  {symbol} {selected?.name ? `— ${selected.name}` : ""}
-                </h2>
-                <p className="text-[12px] text-secondary font-mono tnum">
-                  {formatDateVi(summary.startDate)} → {formatDateVi(summary.endDate)} ({summary.sessions} phiên giao dịch)
-                </p>
-              </div>
-              <div className="text-right">
-                <div className="font-mono text-[22px] font-bold text-ink tnum">
-                  {fmtVndCompact(summary.endingCapitalVnd)}
-                </div>
-                <div
-                  className={`font-mono text-[13px] font-semibold tnum ${
-                    isPositive ? "text-gain" : "text-loss"
-                  }`}
-                >
-                  {fmtSignedPct(summary.totalReturnPct)} (vốn gốc {fmtVndCompact(capital)})
-                </div>
-              </div>
+        <>
+          {/* Full-width 8-Metric Institutional Performance Strip */}
+          <dl className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 divide-x divide-y lg:divide-y-0 divide-line bg-surface">
+            <div className="px-3.5 py-3 min-w-0">
+              <dt className="text-[10px] font-semibold uppercase tracking-wider text-muted truncate">Tài sản cuối kỳ</dt>
+              <dd className="mt-0.5 font-mono text-[13px] font-bold text-ink tnum whitespace-nowrap">
+                {fmtVndCompact(summary.endingCapitalVnd)}
+              </dd>
             </div>
-
-            <div className="rounded-[10px] border border-line bg-paper/75 p-3">
-              <svg
-                viewBox={`0 0 ${chartPath.W} ${chartPath.H}`}
-                className="w-full h-56 overflow-visible"
-                role="img"
-                aria-label={`Biểu đồ đường cong tài sản khi đầu tư vào ${symbol}`}
+            <div className="px-3.5 py-3 min-w-0">
+              <dt className="text-[10px] font-semibold uppercase tracking-wider text-muted truncate">Tổng tỷ suất</dt>
+              <dd
+                className={`mt-0.5 font-mono text-[13px] font-bold tnum whitespace-nowrap ${
+                  isPositive ? "text-gain" : "text-loss"
+                }`}
               >
-                <defs>
-                  <linearGradient id="bt-fill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor={strokeColor} stopOpacity="0.22" />
-                    <stop offset="100%" stopColor={strokeColor} stopOpacity="0.01" />
-                  </linearGradient>
-                </defs>
-                <line
-                  x1="12"
-                  x2={chartPath.W - 12}
-                  y1={chartPath.baseLineY}
-                  y2={chartPath.baseLineY}
-                  stroke="var(--color-line-strong)"
-                  strokeDasharray="4 4"
-                  strokeWidth="1"
-                />
-                <path d={chartPath.areaPath} fill="url(#bt-fill)" />
-                <polyline
-                  fill="none"
-                  stroke={strokeColor}
-                  strokeWidth="2.2"
-                  strokeLinejoin="round"
-                  strokeLinecap="round"
-                  points={chartPath.linePoints}
-                />
-              </svg>
-              <div className="mt-1 flex items-center justify-between font-mono text-[11px] text-muted tnum">
-                <span>Đáy kỳ: {fmtVndCompact(chartPath.minV)}</span>
-                <span>Mốc hòa vốn: {fmtVndCompact(capital)}</span>
-                <span>Đỉnh kỳ: {fmtVndCompact(chartPath.maxV)}</span>
-              </div>
+                {fmtSignedPct(summary.totalReturnPct)}
+              </dd>
             </div>
+            <div className="px-3.5 py-3 min-w-0">
+              <dt className="text-[10px] font-semibold uppercase tracking-wider text-muted truncate">CAGR / năm</dt>
+              <dd
+                className={`mt-0.5 font-mono text-[13px] font-semibold tnum whitespace-nowrap ${
+                  summary.cagrPct >= 0 ? "text-gain" : "text-loss"
+                }`}
+              >
+                {fmtSignedPct(summary.cagrPct, 1)}
+              </dd>
+            </div>
+            <div className="px-3.5 py-3 min-w-0">
+              <dt className="text-[10px] font-semibold uppercase tracking-wider text-muted truncate">Max Drawdown</dt>
+              <dd className="mt-0.5 font-mono text-[13px] font-semibold text-loss tnum whitespace-nowrap">
+                {fmtSignedPct(summary.maxDrawdownPct)}
+              </dd>
+            </div>
+            <div className="px-3.5 py-3 min-w-0">
+              <dt className="text-[10px] font-semibold uppercase tracking-wider text-muted truncate">Giá vốn BQ</dt>
+              <dd className="mt-0.5 font-mono text-[13px] font-semibold text-ink tnum whitespace-nowrap">
+                {fmtVndPrice(summary.avgCostPrice)}
+              </dd>
+            </div>
+            <div className="px-3.5 py-3 min-w-0">
+              <dt className="text-[10px] font-semibold uppercase tracking-wider text-muted truncate">Biến động năm</dt>
+              <dd className="mt-0.5 font-mono text-[13px] font-semibold text-ink tnum whitespace-nowrap">
+                {fmtViNumber(summary.annualizedVolatilityPct, 1)}%
+              </dd>
+            </div>
+            <div className="px-3.5 py-3 min-w-0">
+              <dt className="text-[10px] font-semibold uppercase tracking-wider text-muted truncate">Phiên tăng giá</dt>
+              <dd className="mt-0.5 font-mono text-[13px] font-semibold text-ink tnum whitespace-nowrap">
+                {fmtViNumber(summary.winDayPct, 1)}%
+              </dd>
+            </div>
+            <div className="px-3.5 py-3 min-w-0">
+              <dt className="text-[10px] font-semibold uppercase tracking-wider text-muted truncate">Vs Tiết kiệm 6%</dt>
+              <dd
+                className={`mt-0.5 font-mono text-[13px] font-semibold tnum ${
+                  summary.alphaVsSavingsPct >= 0 ? "text-gain" : "text-loss"
+                }`}
+              >
+                {fmtSignedPct(summary.alphaVsSavingsPct, 1)}
+              </dd>
+            </div>
+          </dl>
 
-            <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <div className="rounded-[8px] border border-line bg-paper/60 p-3">
-                <dt className="text-[11px] text-muted">Giá đầu / cuối kỳ</dt>
-                <dd className="mt-1 font-mono text-[12px] font-semibold text-ink tnum">
-                  {fmtVndPrice(summary.startPrice)} → {fmtVndPrice(summary.endPrice)}
-                </dd>
-              </div>
-              <div className="rounded-[8px] border border-line bg-paper/60 p-3">
-                <dt className="text-[11px] text-muted">Sụt giảm tối đa (MaxDD)</dt>
-                <dd className="mt-1 font-mono text-[13px] font-semibold text-loss tnum">
-                  {fmtSignedPct(summary.maxDrawdownPct)}
-                </dd>
-              </div>
-              <div className="rounded-[8px] border border-line bg-paper/60 p-3">
-                <dt className="text-[11px] text-muted">Phiên tăng mạnh nhất</dt>
-                <dd className="mt-1 font-mono text-[13px] font-semibold text-gain tnum">
-                  {fmtSignedPct(summary.bestDayPct)}
-                </dd>
-              </div>
-              <div className="rounded-[8px] border border-line bg-paper/60 p-3">
-                <dt className="text-[11px] text-muted">Phiên giảm sâu nhất</dt>
-                <dd className="mt-1 font-mono text-[13px] font-semibold text-loss tnum">
-                  {fmtSignedPct(summary.worstDayPct)}
-                </dd>
-              </div>
-            </dl>
-          </section>
+          <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] divide-y lg:divide-y-0 lg:divide-x divide-line bg-surface">
+            {/* Left: Interactive Multi-Series SVG Equity Curve */}
+            <section className="p-5 lg:p-6 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <h2 className="text-[14.5px] font-semibold text-ink">
+                    {symbol} {selected?.name ? `— ${selected.name}` : ""}{" "}
+                    <span className="font-normal text-secondary">
+                      ({strategy === "dca_monthly" ? "Tích sản hàng tháng" : "Giải ngân 1 lần"})
+                    </span>
+                  </h2>
+                  {activePoint && (
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[12px] tnum text-secondary">
+                      <span>{formatDateVi(activePoint.date)}</span>
+                      <span>
+                        NAV <strong className="text-ink">{fmtVndCompact(activePoint.navVnd)}</strong>
+                      </span>
+                      <span className={activePoint.returnPct >= 0 ? "text-gain font-semibold" : "text-loss font-semibold"}>
+                        {fmtSignedPct(activePoint.returnPct)}
+                      </span>
+                      <span>
+                        Tiết kiệm 6%: <strong className="text-ink-2">{fmtVndCompact(activePoint.savingsNavVnd)}</strong>
+                      </span>
+                      {activePoint.drawdownPct < -0.5 && (
+                        <span className="text-loss">DD {fmtSignedPct(activePoint.drawdownPct, 1)}</span>
+                      )}
+                    </div>
+                  )}
+                </div>
 
-          {/* Right Benchmark Card: Quỹ mẫu 12 AI Agents + Arena CTA */}
-          <aside className="rounded-[12px] border border-mineral/30 bg-surface p-5 flex flex-col justify-between space-y-5">
-            <div className="space-y-4">
-              <div className="inline-flex items-center gap-1.5 rounded-full border border-mineral/30 bg-mineral/10 px-2.5 py-0.5 text-[11px] font-semibold text-mineral">
-                <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Mốc chuẩn Quỹ mẫu 12 AI Agents</span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopySocial()}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-[6px] border border-line bg-surface px-2.5 text-[12px] font-medium text-secondary hover:border-ink hover:text-ink transition-colors"
+                >
+                  {copiedSummary ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-gain" aria-hidden="true" />
+                      <span className="text-gain">Đã chép tóm tắt</span>
+                    </>
+                  ) : (
+                    <>
+                      <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Chép kết quả chia sẻ</span>
+                    </>
+                  )}
+                </button>
               </div>
 
-              <h3 className="text-[17px] font-semibold text-ink leading-snug">
-                Mua giữ 1 mã hay quản trị danh mục theo kỷ luật 12 AI Agents?
-              </h3>
+              <div className="relative">
+                <svg
+                  viewBox={`0 0 ${chartGeom.W} ${chartGeom.H}`}
+                  className="w-full h-60 select-none"
+                  role="img"
+                  aria-label={`Đường cong tài sản mô phỏng đầu tư vào ${symbol}`}
+                  onMouseLeave={() => setHoverIdx(null)}
+                  onMouseMove={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect()
+                    if (rect.width <= 0) return
+                    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width))
+                    setHoverIdx(Math.round(ratio * (chartGeom.pts.length - 1)))
+                  }}
+                >
+                  <defs>
+                    <linearGradient id="bt-equity-fill" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor={strokeColor} stopOpacity="0.18" />
+                      <stop offset="100%" stopColor={strokeColor} stopOpacity="0.01" />
+                    </linearGradient>
+                  </defs>
 
-              <p className="text-[13px] leading-relaxed text-secondary">
-                Mua giữ đơn lẻ 1 cổ phiếu dễ chịu biến động sâu (MaxDD{" "}
-                <strong className="font-mono text-loss">{fmtSignedPct(summary.maxDrawdownPct)}</strong>). Quỹ mẫu 12 AI Agents trên AIInvest giao dịch công khai vốn gốc 1 tỷ ₫ với cơ chế cắt lỗ &amp; phân bổ rủi ro tự động.
-              </p>
+                  <path d={chartGeom.areaPath} fill="url(#bt-equity-fill)" />
 
-              {aiFund && (
-                <dl className="grid grid-cols-2 gap-3 rounded-[10px] border border-line bg-paper p-3.5">
-                  <div>
-                    <dt className="text-[11px] text-muted">NAV Quỹ 12 AI</dt>
-                    <dd className="mt-1 font-mono text-[15px] font-bold text-ink tnum">
-                      {fmtVndCompact(aiFund.navVnd)}
-                    </dd>
+                  {/* Savings 6%/yr reference line */}
+                  <polyline
+                    fill="none"
+                    stroke="var(--color-muted)"
+                    strokeWidth="1.4"
+                    strokeDasharray="4 4"
+                    points={chartGeom.savingsLine}
+                  />
+
+                  {/* Optional VN-Index benchmark */}
+                  {chartGeom.benchLine && (
+                    <polyline
+                      fill="none"
+                      stroke="var(--color-mineral)"
+                      strokeWidth="1.6"
+                      strokeDasharray="2 3"
+                      points={chartGeom.benchLine}
+                    />
+                  )}
+
+                  {/* Stock Equity Curve */}
+                  <polyline
+                    fill="none"
+                    stroke={strokeColor}
+                    strokeWidth="2.2"
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                    points={chartGeom.stockLine}
+                  />
+
+                  {hoverIdx != null && chartGeom.pts[hoverIdx] && (
+                    <>
+                      <line
+                        x1={chartGeom.pts[hoverIdx]!.x}
+                        x2={chartGeom.pts[hoverIdx]!.x}
+                        y1={12}
+                        y2={chartGeom.H - 12}
+                        stroke="var(--color-line-strong)"
+                        strokeDasharray="3 3"
+                        strokeWidth="1"
+                      />
+                      <circle
+                        cx={chartGeom.pts[hoverIdx]!.x}
+                        cy={chartGeom.pts[hoverIdx]!.y}
+                        r="4.5"
+                        fill={strokeColor}
+                        stroke="var(--color-surface)"
+                        strokeWidth="2"
+                      />
+                    </>
+                  )}
+                </svg>
+
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-muted tnum">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span className="inline-flex items-center gap-1.5 text-ink-2">
+                      <span className="h-0.5 w-3.5 inline-block" style={{ backgroundColor: strokeColor }} />
+                      {symbol}
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-0.5 w-3.5 inline-block border-t border-dashed border-muted" />
+                      Tiết kiệm 6%/năm ({fmtVndCompact(summary.savingsEndingVnd)})
+                    </span>
+                    {chartGeom.benchLine && summary.benchmarkReturnPct != null && (
+                      <span className="inline-flex items-center gap-1.5 text-mineral">
+                        <span className="h-0.5 w-3.5 inline-block border-t border-dashed border-mineral" />
+                        VN-Index ({fmtSignedPct(summary.benchmarkReturnPct, 1)})
+                      </span>
+                    )}
                   </div>
-                  <div>
-                    <dt className="text-[11px] text-muted">Tỷ suất tích lũy</dt>
-                    <dd
-                      className={`mt-1 font-mono text-[15px] font-bold tnum ${
-                        (aiFund.totalReturnPct ?? 0) >= 0 ? "text-gain" : "text-loss"
-                      }`}
-                    >
-                      {fmtSignedPct(aiFund.totalReturnPct)}
-                    </dd>
+                  <span>
+                    {formatDateVi(summary.startDate)} → {formatDateVi(summary.endDate)} ({summary.sessions} phiên)
+                  </span>
+                </div>
+              </div>
+            </section>
+
+            {/* Right: Institutional Benchmark & 12 AI Agents Comparison */}
+            <aside className="p-5 lg:p-6 flex flex-col justify-between space-y-5 bg-paper/20">
+              <div className="space-y-4">
+                <div className="border-b border-line/80 pb-2.5">
+                  <h3 className="text-[14px] font-semibold text-ink">
+                    Đối chiếu Quản trị Rủi ro cùng Quỹ 12 AI Agents
+                  </h3>
+                  <p className="mt-1 text-[12px] leading-relaxed text-secondary">
+                    Nắm giữ đơn lẻ <strong className="font-mono text-ink">{symbol}</strong> chịu mức sụt giảm tối đa{" "}
+                    <strong className="font-mono text-loss">{fmtSignedPct(summary.maxDrawdownPct)}</strong> (phiên xấu nhất{" "}
+                    <strong className="font-mono text-loss">{fmtSignedPct(summary.worstDayPct)}</strong>). Quỹ mẫu 12 AI Agents vận hành kỷ luật cắt lỗ và kiểm soát tỷ trọng tự động trên sàn HOSE.
+                  </p>
+                </div>
+
+                {aiFund && (
+                  <dl className="divide-y divide-line/70 text-[12.5px]">
+                    <div className="py-2 flex items-center justify-between">
+                      <dt className="text-secondary">NAV Quỹ mẫu 12 AI (vốn gốc 1 tỷ)</dt>
+                      <dd className="font-mono font-semibold text-ink tnum">{fmtVndCompact(aiFund.navVnd)}</dd>
+                    </div>
+                    <div className="py-2 flex items-center justify-between">
+                      <dt className="text-secondary">Tỷ suất tích lũy công khai</dt>
+                      <dd
+                        className={`font-mono font-semibold tnum ${
+                          (aiFund.totalReturnPct ?? 0) >= 0 ? "text-gain" : "text-loss"
+                        }`}
+                      >
+                        {fmtSignedPct(aiFund.totalReturnPct)}
+                      </dd>
+                    </div>
+                    <div className="py-2 flex items-center justify-between">
+                      <dt className="text-secondary">Vị thế đang nắm giữ</dt>
+                      <dd className="font-mono font-semibold text-mineral">
+                        {aiFund.holdings.length > 0 ? aiFund.holdings.join(" · ") : "100% tiền mặt"}
+                      </dd>
+                    </div>
+                  </dl>
+                )}
+
+                <dl className="divide-y divide-line/70 border-t border-line/80 pt-2 text-[12px]">
+                  <div className="py-1.5 flex items-center justify-between">
+                    <dt className="text-muted">Số cổ phiếu tích lũy ({symbol})</dt>
+                    <dd className="font-mono text-ink tnum">{Math.round(summary.totalShares).toLocaleString("vi-VN")} CP</dd>
                   </div>
-                  <div className="col-span-2 border-t border-line pt-2.5">
-                    <dt className="text-[11px] text-muted">Vị thế đang mở công khai</dt>
-                    <dd className="mt-1 font-mono text-[12.5px] font-semibold text-mineral">
-                      {aiFund.holdings.length > 0 ? aiFund.holdings.join(" · ") : "100% tiền mặt phòng thủ"}
+                  <div className="py-1.5 flex items-center justify-between">
+                    <dt className="text-muted">Lãi / lỗ ròng quy đổi</dt>
+                    <dd className={`font-mono font-semibold tnum ${isPositive ? "text-gain" : "text-loss"}`}>
+                      {summary.netProfitVnd >= 0 ? "+" : ""}
+                      {fmtVndCompact(summary.netProfitVnd)}
                     </dd>
                   </div>
                 </dl>
-              )}
-            </div>
+              </div>
 
-            <div className="space-y-2">
-              <NextLink
-                href="/arena"
-                className="btn-primary-tone w-full inline-flex h-10 items-center justify-center gap-1.5 rounded-[8px] px-4 text-[13px] font-semibold"
-              >
-                <Trophy className="h-4 w-4" aria-hidden="true" />
-                <span>Thách đấu 12 AI Agents (Vốn 1 tỷ miễn phí)</span>
-              </NextLink>
-              <NextLink
-                href={`/stock/${encodeURIComponent(symbol)}`}
-                className="w-full inline-flex h-9.5 items-center justify-center gap-1 rounded-[8px] border border-line-strong bg-paper px-4 text-[12.5px] font-medium text-ink hover:bg-soft transition-colors"
-              >
-                <span>Xem hồ sơ BCTC &amp; 7-Factor của {symbol}</span>
-                <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </NextLink>
-            </div>
-          </aside>
-        </div>
+              <div className="space-y-2 pt-2">
+                <NextLink
+                  href="/arena"
+                  className="btn-primary-tone w-full inline-flex h-9 items-center justify-center gap-1.5 rounded-[6px] px-3 text-[12.5px] font-semibold"
+                >
+                  <Trophy className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Thi đấu 1 tỷ cùng 12 AI Agents</span>
+                </NextLink>
+                <NextLink
+                  href={`/stock/${encodeURIComponent(symbol)}`}
+                  className="w-full inline-flex h-8.5 items-center justify-center gap-1 rounded-[6px] border border-line bg-surface px-3 text-[12px] font-medium text-ink-2 hover:border-ink hover:text-ink transition-colors"
+                >
+                  <span>Xem hồ sơ BCTC &amp; 7-Factor {symbol}</span>
+                  <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </NextLink>
+              </div>
+            </aside>
+          </div>
+        </>
       )}
     </div>
   )

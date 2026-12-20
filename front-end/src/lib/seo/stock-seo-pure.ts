@@ -274,6 +274,15 @@ export function fmtVndPrice(value: number | null | undefined): string {
   return `${scaled.toLocaleString("vi-VN")} ₫`
 }
 
+/**
+ * Formats an exact VND amount (EPS, BVPS, computed Fair Value) without ever
+ * scaling numbers below 500 by 1,000.
+ */
+export function fmtExactVnd(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value) || value <= 0) return "—"
+  return `${Math.round(value).toLocaleString("vi-VN")} ₫`
+}
+
 export function fmtVndCompact(value: number | null | undefined): string {
   if (value == null || !Number.isFinite(value)) return "—"
   const abs = Math.abs(value)
