@@ -45,7 +45,8 @@ jobs:
               - '.env.example'
               - 'nginx/**'
               - 'observability/**'
-              - 'scripts/deploy-vps.sh'
+              - 'infra/**'
+              - 'scripts/**'
             ci:
               - '.github/workflows/**'
               - '.gitleaks.toml'
@@ -305,8 +306,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Syntax-check deployment shell scripts
-        run: bash -n scripts/deploy-vps.sh scripts/vps-deploy-gateway.sh
+      - name: Syntax-check deployment, DR, and IaC shell scripts
+        run: bash -n scripts/deploy-vps.sh scripts/vps-deploy-gateway.sh scripts/dr-backup-r2.sh scripts/dr-restore.sh scripts/provision-vps.sh
+      - name: Validate systemd DR timer & service units
+        run: python3 -c "import configparser, pathlib; [configparser.ConfigParser().read_string(pathlib.Path(p).read_text(encoding='utf-8')) for p in ['infra/systemd/aiinvest-dr-backup.service', 'infra/systemd/aiinvest-dr-backup.timer']]; print('systemd units OK')"
       - name: Validate Vector (Rust) TOML configuration
         run: python3 -c "import tomllib, pathlib; tomllib.loads(pathlib.Path('observability/vector/vector.toml').read_text(encoding='utf-8')); print('vector.toml OK')"
       - run: docker compose --env-file .env.example config -q
