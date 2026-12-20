@@ -2,6 +2,7 @@ import type { Metadata } from "next"
 import { Be_Vietnam_Pro, JetBrains_Mono, Source_Serif_4 } from "next/font/google"
 import { Providers } from "@/components/providers"
 import { DEFAULT_THEME, THEME_INIT_SCRIPT } from "@/lib/theme-constants"
+import { SITE_BRAND_VI, SITE_NAME, SITE_URL } from "@/lib/seo/site"
 import "./globals.css"
 
 const sans = Be_Vietnam_Pro({
@@ -25,8 +26,42 @@ const serif = Source_Serif_4({
 })
 
 export const metadata: Metadata = {
-  title: "AIInvest — Trí tuệ đầu tư Việt Nam",
-  description: "Nền tảng nghiên cứu và quản trị đầu tư dựa trên bằng chứng.",
+  metadataBase: new URL(SITE_URL),
+  title: {
+    default: SITE_BRAND_VI,
+    template: `%s | ${SITE_NAME}`,
+  },
+  description:
+    "Nền tảng trí tuệ đầu tư chứng khoán Việt Nam (HOSE): hồ sơ BCTC 400+ cổ phiếu, chấm điểm định lượng 7-Factor, AI Research trích dẫn nguồn và Quỹ mẫu 12 AI Agents công khai.",
+  applicationName: SITE_NAME,
+  keywords: [
+    "AIInvest",
+    "chứng khoán Việt Nam",
+    "HOSE",
+    "phân tích báo cáo tài chính AI",
+    "định giá cổ phiếu",
+    "7-Factor Quant",
+    "12 AI Agents",
+    "đấu trường chứng khoán 1 tỷ",
+  ],
+  openGraph: {
+    type: "website",
+    locale: "vi_VN",
+    url: SITE_URL,
+    siteName: SITE_NAME,
+    title: SITE_BRAND_VI,
+    description:
+      "Hồ sơ tài chính 400+ cổ phiếu HOSE, chấm điểm 7-Factor, AI Research trích dẫn BCTC và Quỹ mẫu 12 AI Agents minh bạch.",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: SITE_BRAND_VI,
+    description:
+      "Nghiên cứu doanh nghiệp niêm yết Việt Nam (HOSE) dựa trên báo cáo tài chính công bố và mô hình định lượng 7-Factor.",
+  },
+  alternates: {
+    canonical: SITE_URL,
+  },
 }
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

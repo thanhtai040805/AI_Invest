@@ -395,16 +395,55 @@ const NO_CONTROL_CHARS_RE = /^[^\u0000-\u001F\u007F]*$/;
 const VALID_BEACON_ROUTE_RE = /^\/[a-z0-9/_-]{0,60}$/i;
 const VALID_BEACON_TICKER_RE = /^[A-Za-z0-9]{2,10}$/;
 
+const VALID_UTM_TOKEN_RE = /^[a-z0-9._-]{1,32}$/i;
+
+const attributionSchema = z
+  .object({
+    channel: z.enum(['ai_search', 'organic_search', 'social', 'developer', 'referral', 'direct']),
+    platform: z.enum([
+      'chatgpt',
+      'perplexity',
+      'gemini',
+      'claude',
+      'copilot',
+      'google',
+      'bing',
+      'coccoc',
+      'facebook',
+      'zalo',
+      'youtube',
+      'tiktok',
+      'reddit',
+      'f319',
+      'github',
+      'mcp',
+      'direct',
+      'other',
+    ]),
+    landingRoute: z.string().trim().max(64).regex(VALID_BEACON_ROUTE_RE).optional(),
+    utmSource: z.string().trim().max(32).regex(VALID_UTM_TOKEN_RE).optional(),
+  })
+  .strict();
+
 const telemetryBeaconSchema = z
   .object({
     events: z
       .array(
         z
           .object({
-            eventType: z.enum(['PAGE_VIEW', 'TICKER_VIEW', 'SEARCH', 'AI_QUERY', 'ORDER_SUBMIT', 'LOGIN']),
+            eventType: z.enum([
+              'PAGE_VIEW',
+              'TICKER_VIEW',
+              'SEARCH',
+              'AI_QUERY',
+              'ORDER_SUBMIT',
+              'LOGIN',
+              'SIGNUP',
+            ]),
             route: z.string().trim().max(64).regex(VALID_BEACON_ROUTE_RE).optional(),
             ticker: z.string().trim().max(10).regex(VALID_BEACON_TICKER_RE).optional(),
             label: z.string().trim().max(160).regex(NO_CONTROL_CHARS_RE).optional(),
+            attribution: attributionSchema.optional(),
           })
           .strict(),
       )

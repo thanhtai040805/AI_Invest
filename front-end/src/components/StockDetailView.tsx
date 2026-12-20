@@ -780,6 +780,15 @@ export function StockDetailContent({
               </div>
             )}
 
+            <Link
+              to={`/stock/${encodeURIComponent(symbol)}`}
+              direct
+              onClick={onClose}
+              className="hidden sm:inline-flex h-8 items-center rounded-[6px] border border-line bg-surface px-2.5 text-[12px] font-medium text-ink-2 hover:border-ink hover:text-ink transition-colors whitespace-nowrap"
+            >
+              Hồ sơ đầy đủ
+            </Link>
+
             <Link to={`/trade?symbol=${symbol}`} onClick={onClose}>
               <Button variant="primary" size="sm" className="whitespace-nowrap">
                 Đặt lệnh {symbol} →

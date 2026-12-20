@@ -60,7 +60,7 @@ router.get('/head-to-head', authMiddleware, async (req: AuthRequest, res: Respon
   }
 });
 
-router.get('/rival/:targetId', authMiddleware, async (req: AuthRequest, res: Response, next: NextFunction) => {
+router.get('/rival/:targetId', optionalAuth, async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const targetId = String(req.params.targetId || '').trim();
     const period = periodSchema.parse(req.query.period) as ArenaPeriod;
@@ -68,7 +68,7 @@ router.get('/rival/:targetId', authMiddleware, async (req: AuthRequest, res: Res
       res.status(400).json({ error: 'Thiếu mã đối thủ cần soi danh mục.' });
       return;
     }
-    const data = await getRivalInsight(targetId, req.userId!, period);
+    const data = await getRivalInsight(targetId, req.userId ?? null, period);
     if (!data) {
       res.status(404).json({ error: 'Không tìm thấy đối thủ công khai trong Đấu trường.' });
       return;

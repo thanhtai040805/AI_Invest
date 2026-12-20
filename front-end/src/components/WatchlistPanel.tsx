@@ -4,7 +4,9 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react
 import { ArrowUpRight, Plus, Search, Star, Trash2, X } from "lucide-react"
 import { marketApi, workspaceApi } from "@/lib/api"
 import { useResource } from "@/lib/api/use-resource"
-import { useRouter } from "@/lib/router"
+import { useAuth } from "@/lib/auth"
+import { buildSafeNextHref } from "@/lib/public-routes"
+import { Link, useRouter } from "@/lib/router"
 import { fmt } from "@/components/ui"
 
 export interface WatchlistRecord {
@@ -57,8 +59,12 @@ export interface WatchlistPanelProps {
 }
 
 export function WatchlistPanel({ activeSymbol, onSelectSymbol, compact = false }: WatchlistPanelProps) {
-  const { navigate } = useRouter()
-  const listsRes = useResource<WatchlistRecord[]>(() => workspaceApi.watchlists(), [])
+  const { authed, loading: authLoading } = useAuth()
+  const { path, navigate } = useRouter()
+  const listsRes = useResource<WatchlistRecord[]>(
+    () => (authed ? workspaceApi.watchlists() : Promise.resolve([])),
+    [authed],
+  )
   const snapshotRes = useResource<{ stocks?: SnapshotQuoteRow[] }>(() => marketApi.snapshot(), [])
 
   const watchlists = useMemo(() => listsRes.data ?? [], [listsRes.data])
@@ -209,6 +215,41 @@ export function WatchlistPanel({ activeSymbol, onSelectSymbol, compact = false }
   }
 
   const symbols = activeList?.symbols ?? []
+
+  if (!authLoading && !authed) {
+    return (
+      <section
+        aria-label="Danh sách cổ phiếu theo dõi"
+        className={`flex-1 min-h-0 flex flex-col items-center justify-center text-center px-6 py-16 bg-surface ${compact ? "" : "min-h-[420px]"}`}
+      >
+        <div className="max-w-md space-y-3">
+          <div className="mx-auto grid h-11 w-11 place-items-center rounded-full border border-line bg-paper text-gold">
+            <Star className="h-5 w-5" aria-hidden="true" />
+          </div>
+          <h2 className="text-[16px] font-semibold text-ink">
+            Lưu danh sách cổ phiếu HOSE của riêng bạn
+          </h2>
+          <p className="text-[13px] leading-relaxed text-secondary">
+            Đăng nhập tài khoản miễn phí để tạo nhiều nhóm theo dõi, nhận cảnh báo biến động và mở khóa 750.000 token AI phân tích BCTC mỗi tháng.
+          </p>
+          <div className="pt-2 flex flex-wrap items-center justify-center gap-2">
+            <Link
+              to={buildSafeNextHref("/signup", path)}
+              className="btn-primary-tone inline-flex h-9 items-center rounded-[7px] px-4 text-[12.5px] font-semibold"
+            >
+              Tạo tài khoản miễn phí
+            </Link>
+            <Link
+              to={buildSafeNextHref("/login", path)}
+              className="inline-flex h-9 items-center rounded-[7px] border border-line-strong bg-paper px-4 text-[12.5px] font-medium text-ink hover:bg-soft transition-colors"
+            >
+              Đăng nhập
+            </Link>
+          </div>
+        </div>
+      </section>
+    )
+  }
 
   return (
     <section

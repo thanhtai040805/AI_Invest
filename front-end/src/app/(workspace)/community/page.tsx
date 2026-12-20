@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { BarChart3, Bookmark, ImagePlus, Newspaper, Search, X } from "lucide-react"
 import { Link } from "@/lib/router"
 import { useAuth } from "@/lib/auth"
+import { openSoftAuthModal } from "@/components/SoftAuthModal"
 import {
   communityApi,
   extractApiErrorMessage,
@@ -218,7 +219,11 @@ export default function CommunityPage() {
       const upper = symbol.trim().toUpperCase()
       if (!upper || upper === "GENERAL" || upper === "MACRO") return
       if (!isAuthenticated) {
-        setStatusMessage("Vui lòng đăng nhập để thêm cổ phiếu vào danh mục theo dõi.")
+        openSoftAuthModal({
+          title: `Theo dõi cổ phiếu ${upper}`,
+          description: `Đăng nhập tài khoản miễn phí để lưu ${upper} vào danh mục theo dõi và nhận cập nhật biến động.`,
+          nextPath: "/community",
+        })
         return
       }
       try {
@@ -248,7 +253,11 @@ export default function CommunityPage() {
 
   const openComposer = (mode: ComposerInitialMode = "text", quote?: ComposerQuoteTarget | null) => {
     if (!isAuthenticated) {
-      setStatusMessage("Đăng nhập để chia sẻ góc nhìn, ảnh biểu đồ hoặc tạo bình chọn.")
+      openSoftAuthModal({
+        title: "Tham gia thảo luận cùng cộng đồng HOSE",
+        description: "Đăng nhập để chia sẻ góc nhìn cổ phiếu, đính kèm vị thế đã xác thực hoặc tạo bình chọn.",
+        nextPath: "/community",
+      })
       return
     }
     setEditingPost(null)
