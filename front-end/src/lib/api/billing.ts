@@ -4,12 +4,16 @@ import { getSocket } from "../socket"
 
 export type PlanCode = "FREE" | "PRO" | "PREMIUM"
 
+export type TokenResetPeriod = "WEEKLY" | "MONTHLY"
+
 export interface TokenMeterSnapshot {
   planCode: PlanCode | string
   planDisplayName: string
+  resetPeriod?: TokenResetPeriod
   weekKeyIct: string
   usedEffectiveTokens: number
   weeklyQuotaTokens: number
+  monthlyEquivalentQuotaTokens?: number
   usedPct: number
   remainingPct: number
   nextResetAtIso: string

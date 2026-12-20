@@ -11,6 +11,8 @@ export interface EffectiveTokenInput {
   reasoningTokens?: number;
 }
 
+export type TokenResetPeriod = 'WEEKLY' | 'MONTHLY';
+
 export interface IctWeekWindowInfo {
   weekKeyIct: string;
   weekStartsAtIso: string;
@@ -18,6 +20,25 @@ export interface IctWeekWindowInfo {
   secondsUntilReset: number;
   ictHour: number;
   ictMonth: number;
+}
+
+export interface IctMonthWindowInfo {
+  monthKeyIct: string;
+  monthStartsAtIso: string;
+  nextResetAtIso: string;
+  secondsUntilReset: number;
+  ictHour: number;
+  ictMonth: number;
+}
+
+export interface PlanTokenWindowInfo {
+  resetPeriod: TokenResetPeriod;
+  windowKeyIct: string;
+  periodQuotaTokens: number;
+  monthlyEquivalentQuotaTokens: number;
+  startsAtIso: string;
+  nextResetAtIso: string;
+  secondsUntilReset: number;
 }
 
 export interface PlanPricingShape {
@@ -140,6 +161,75 @@ export function resolveIctWeekWindow(now: Date = new Date()): IctWeekWindowInfo 
     secondsUntilReset,
     ictHour,
     ictMonth,
+  };
+}
+
+/**
+ * Resolves calendar month anchored strictly to Day 1, 00:00:00 Asia/Ho_Chi_Minh (UTC+7).
+ * Key format `YYYY-Mmm` (8 chars) fits `weekly_token_windows.week_key_ict` (VarChar 16)
+ * without ever colliding with ISO week keys (`YYYY-Www`).
+ */
+export function resolveIctMonthWindow(now: Date = new Date()): IctMonthWindowInfo {
+  const ictShifted = new Date(now.getTime() + ICT_OFFSET_MS);
+  const ictYear = ictShifted.getUTCFullYear();
+  const ictMonth = ictShifted.getUTCMonth() + 1;
+  const ictHour = ictShifted.getUTCHours();
+
+  const monthStartIctShiftedMs = Date.UTC(ictYear, ictMonth - 1, 1, 0, 0, 0, 0);
+  const nextMonthStartIctShiftedMs = Date.UTC(ictYear, ictMonth, 1, 0, 0, 0, 0);
+
+  const monthStartsAtUtc = new Date(monthStartIctShiftedMs - ICT_OFFSET_MS);
+  const nextResetAtUtc = new Date(nextMonthStartIctShiftedMs - ICT_OFFSET_MS);
+  const monthKeyIct = `${ictYear}-M${String(ictMonth).padStart(2, '0')}`;
+  const secondsUntilReset = Math.max(1, Math.ceil((nextResetAtUtc.getTime() - now.getTime()) / 1000));
+
+  return {
+    monthKeyIct,
+    monthStartsAtIso: monthStartsAtUtc.toISOString(),
+    nextResetAtIso: nextResetAtUtc.toISOString(),
+    secondsUntilReset,
+    ictHour,
+    ictMonth,
+  };
+}
+
+/**
+ * Resolves the active metering window and effective quota for a billing plan:
+ * - FREE: Monthly pool (`weeklyTokenQuota * 4`, e.g. 750K/month) resetting 00:00 Day 1 ICT
+ *   so new users don't hit a hard paywall after ~2 prompts in their first session.
+ * - PRO / PREMIUM: Weekly pool (`weeklyTokenQuota`) resetting 00:00 Monday ICT.
+ */
+export function resolvePlanTokenWindow(
+  planCode: string,
+  weeklyTokenQuota: number,
+  now: Date = new Date(),
+): PlanTokenWindowInfo {
+  const normalizedPlan = (planCode || 'FREE').trim().toUpperCase();
+  const safeWeeklyQuota = Math.max(1, Math.floor(weeklyTokenQuota || 1));
+  const monthlyEquivalentQuotaTokens = safeWeeklyQuota * 4;
+
+  if (normalizedPlan === 'FREE') {
+    const monthInfo = resolveIctMonthWindow(now);
+    return {
+      resetPeriod: 'MONTHLY',
+      windowKeyIct: monthInfo.monthKeyIct,
+      periodQuotaTokens: monthlyEquivalentQuotaTokens,
+      monthlyEquivalentQuotaTokens,
+      startsAtIso: monthInfo.monthStartsAtIso,
+      nextResetAtIso: monthInfo.nextResetAtIso,
+      secondsUntilReset: monthInfo.secondsUntilReset,
+    };
+  }
+
+  const weekInfo = resolveIctWeekWindow(now);
+  return {
+    resetPeriod: 'WEEKLY',
+    windowKeyIct: weekInfo.weekKeyIct,
+    periodQuotaTokens: safeWeeklyQuota,
+    monthlyEquivalentQuotaTokens,
+    startsAtIso: weekInfo.weekStartsAtIso,
+    nextResetAtIso: weekInfo.nextResetAtIso,
+    secondsUntilReset: weekInfo.secondsUntilReset,
   };
 }
 
