@@ -3,28 +3,39 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ArrowUpRight,
+  BookOpen,
   FastForward,
   Flag,
   History,
+  Lock,
   Pause,
   Play,
   RefreshCw,
+  ShieldAlert,
   StepForward,
   Trophy,
+  X,
 } from "lucide-react"
 import { Link } from "@/lib/router"
 import { fmt } from "@/components/ui"
 import { useResource } from "@/lib/api/use-resource"
 import {
   replayApi,
-  type ReplayCompleteResponse,
-  type ReplayExecutedTrade,
+  type PublicReplaySession,
+  type ReplayCandle,
+  type ReplayCompletionResult,
+  type ReplayEntitlements,
+  type ReplayLiveState,
   type ReplayScenarioMode,
-  type ReplaySessionResponse,
-  type ReplayTradeInput,
 } from "@/lib/api/replay"
 import { fmtVnd, signedPctVi } from "@/lib/portfolio-analytics"
-import { TradingViewChart, type TvCandle, type TvTradingOverlay } from "@/lib/tv-chart"
+import {
+  TradingViewChart,
+  type TvCandle,
+  type TvOpenOrderOverlay,
+  type TvTradingOverlay,
+} from "@/lib/tv-chart"
+import { ReplayRulesModal } from "./_components/ReplayRulesModal"
 
 function fmtFullDateVi(iso: string): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso)
@@ -32,18 +43,48 @@ function fmtFullDateVi(iso: string): string {
   return `${m[3]}/${m[2]}/${m[1]}`
 }
 
+function fmtResetTimeVi(iso: string): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return "00:00 ngày mai"
+  return new Intl.DateTimeFormat("vi-VN", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    hour: "2-digit",
+    minute: "2-digit",
+    day: "2-digit",
+    month: "2-digit",
+  }).format(d)
+}
+
+function extractApiError(err: unknown, fallback: string): {
+  message: string
+  code?: string
+  status?: number
+} {
+  if (err && typeof err === "object") {
+    const e = err as {
+      message?: string
+      code?: string
+      status?: number
+      response?: { status?: number; data?: { error?: string; code?: string } }
+    }
+    const respData = e.response?.data
+    return {
+      message: respData?.error || (typeof e.message === "string" && e.message) || fallback,
+      code: respData?.code || e.code,
+      status: e.response?.status ?? e.status,
+    }
+  }
+  return { message: fallback }
+}
+
 type PageTab = "play" | "history" | "leaderboard"
 
-const SCENARIOS: Array<{ id: ReplayScenarioMode; label: string; hint: string }> = [
-  { id: "RANDOM", label: "Ngẫu nhiên bí ẩn", hint: "Ẩn mã & ngày thật" },
-  { id: "CRASH_2022", label: "Sóng giảm 2022", hint: "Luyện phòng thủ & cắt lỗ" },
-  { id: "BULL_2023", label: "Phục hồi 2023", hint: "Luyện giữ lãi theo xu hướng" },
-  { id: "CONSOLIDATION_2024", label: "Tích lũy 2024", hint: "Luyện đánh biên hẹp" },
+const SCENARIOS: Array<{ id: ReplayScenarioMode; label: string; proOnly: boolean }> = [
+  { id: "RANDOM", label: "Ngẫu nhiên bí ẩn", proOnly: false },
+  { id: "CRASH_2022", label: "Sóng giảm 2022", proOnly: true },
+  { id: "BULL_2023", label: "Phục hồi 2023", proOnly: true },
+  { id: "CONSOLIDATION_2024", label: "Tích lũy 2024", proOnly: true },
 ]
-
-const FEE_RATE = 0.0015
-const SELL_TAX_RATE = 0.001
-const T2_LOCK_BARS = 2
 
 const GRADE_STYLE: Record<string, string> = {
   S: "border-gold/50 bg-gold/15 text-gold",
@@ -51,190 +92,347 @@ const GRADE_STYLE: Record<string, string> = {
   B: "border-mineral/45 bg-mineral/15 text-mineral",
   C: "border-line-strong bg-soft text-ink-2",
   D: "border-loss/40 bg-loss/12 text-loss",
+  FORFEIT: "border-warning/40 bg-warning/10 text-warning",
 }
 
-function simulateLocalState(
-  session: ReplaySessionResponse | null,
-  currentIndex: number,
-  trades: ReplayTradeInput[],
-) {
-  const startingCash = session?.startingCash ?? 1_000_000_000
-  if (!session || session.candles.length === 0) {
-    return {
-      cash: startingCash,
-      shares: 0,
-      sellableShares: 0,
-      pendingT2Shares: 0,
-      avgCost: 0,
-      nav: startingCash,
-      returnPct: 0,
-      executed: [] as ReplayExecutedTrade[],
-    }
-  }
-
-  let cash = startingCash
-  let shares = 0
-  let avgCost = 0
-  const lots: Array<{ unlockBar: number; qty: number }> = []
-  const executed: ReplayExecutedTrade[] = []
-
-  for (const tr of trades) {
-    if (tr.barIndex > currentIndex) continue
-    const bar = session.candles[tr.barIndex]
-    if (!bar || bar.close <= 0) continue
-    const qty = Math.floor(tr.quantity / 100) * 100
-    if (qty < 100) continue
-
-    if (tr.side === "BUY") {
-      const gross = qty * bar.close
-      const fee = Math.max(10_000, Math.round(gross * FEE_RATE))
-      if (gross + fee > cash) continue
-      const prevCost = avgCost * shares
-      cash -= gross + fee
-      shares += qty
-      avgCost = shares > 0 ? (prevCost + gross + fee) / shares : 0
-      lots.push({ unlockBar: tr.barIndex + T2_LOCK_BARS, qty })
-      executed.push({
-        barIndex: tr.barIndex,
-        side: "BUY",
-        quantity: qty,
-        price: bar.close,
-        fee,
-        tax: 0,
-        pnlVnd: null,
-        pnlPct: null,
-      })
-    } else {
-      const sellableAtBar = lots
-        .filter((l) => l.unlockBar <= tr.barIndex && l.qty > 0)
-        .reduce((s, l) => s + l.qty, 0)
-      const execQty = Math.floor(Math.min(qty, sellableAtBar) / 100) * 100
-      if (execQty < 100) continue
-      let rem = execQty
-      for (const lot of lots) {
-        if (lot.unlockBar > tr.barIndex || lot.qty <= 0 || rem <= 0) continue
-        const take = Math.min(lot.qty, rem)
-        lot.qty -= take
-        rem -= take
-      }
-      const gross = execQty * bar.close
-      const fee = Math.max(10_000, Math.round(gross * FEE_RATE))
-      const tax = Math.round(gross * SELL_TAX_RATE)
-      const proceeds = gross - fee - tax
-      const costBasis = avgCost * execQty
-      const pnlVnd = Math.round(proceeds - costBasis)
-      const pnlPct = costBasis > 0 ? Number(((pnlVnd / costBasis) * 100).toFixed(2)) : 0
-      cash += proceeds
-      shares = Math.max(0, shares - execQty)
-      if (shares === 0) avgCost = 0
-      executed.push({
-        barIndex: tr.barIndex,
-        side: "SELL",
-        quantity: execQty,
-        price: bar.close,
-        fee,
-        tax,
-        pnlVnd,
-        pnlPct,
-      })
-    }
-  }
-
-  const sellableShares = lots
-    .filter((l) => l.unlockBar <= currentIndex && l.qty > 0)
-    .reduce((s, l) => s + l.qty, 0)
-  const pendingT2Shares = Math.max(0, shares - sellableShares)
-  const currentClose = session.candles[Math.min(currentIndex, session.candles.length - 1)]?.close ?? 0
-  const nav = Math.round(cash + shares * currentClose)
-  const returnPct = Number((((nav - startingCash) / startingCash) * 100).toFixed(2))
-
-  return { cash: Math.round(cash), shares, sellableShares, pendingT2Shares, avgCost, nav, returnPct, executed }
-}
+const FEE_RATE = 0.0015
 
 export default function ReplayStudioPage() {
   const [pageTab, setPageTab] = useState<PageTab>("play")
+  const [rulesOpen, setRulesOpen] = useState(false)
+
+  const [entitlements, setEntitlements] = useState<ReplayEntitlements | null>(null)
   const [scenario, setScenario] = useState<ReplayScenarioMode>("RANDOM")
-  const [barsToPlay, setBarsToPlay] = useState<40 | 60 | 90>(60)
+  const [barsToPlay, setBarsToPlay] = useState<40 | 60 | 90>(40)
 
-  const [session, setSession] = useState<ReplaySessionResponse | null>(null)
-  const [loadingSession, setLoadingSession] = useState(false)
+  const [session, setSession] = useState<PublicReplaySession | null>(null)
+  const [candles, setCandles] = useState<ReplayCandle[]>([])
+  const [liveState, setLiveState] = useState<ReplayLiveState | null>(null)
+  const [loadingSession, setLoadingSession] = useState(true)
   const [sessionError, setSessionError] = useState<string | null>(null)
+  const [dailyLimitReached, setDailyLimitReached] = useState(false)
+  const [upgradeHint, setUpgradeHint] = useState<string | null>(null)
 
-  const [currentIndex, setCurrentIndex] = useState(0)
   const [playing, setPlaying] = useState(false)
-  const [speedMs, setSpeedMs] = useState<900 | 480 | 220>(480)
+  const [speedMs, setSpeedMs] = useState<900 | 480 | 240>(480)
+  const [stepping, setStepping] = useState(false)
 
   const [side, setSide] = useState<"BUY" | "SELL">("BUY")
   const [qtyInput, setQtyInput] = useState("1000")
-  const [trades, setTrades] = useState<ReplayTradeInput[]>([])
+  const [ordering, setOrdering] = useState(false)
   const [tradeFeedback, setTradeFeedback] = useState<string | null>(null)
 
-  const [completing, setCompleting] = useState(false)
-  const [result, setResult] = useState<ReplayCompleteResponse | null>(null)
-  const gameEpochRef = useRef(0)
+  const [slInput, setSlInput] = useState("")
+  const [tpInput, setTpInput] = useState("")
+  const [savingSltp, setSavingSltp] = useState(false)
+
+  const [confirmingForfeit, setConfirmingForfeit] = useState(false)
+  const [forfeiting, setForfeiting] = useState(false)
+  const [result, setResult] = useState<ReplayCompletionResult | null>(null)
+
+  const epochRef = useRef(0)
+  const steppingRef = useRef(false)
 
   const historyRes = useResource(() => replayApi.history(), [])
   const lbRes = useResource(() => replayApi.leaderboard(25), [])
 
+  const applyActiveSession = useCallback((sess: PublicReplaySession) => {
+    setSession(sess)
+    setCandles(sess.candles)
+    setLiveState(sess.state)
+    setScenario(sess.mode)
+    setBarsToPlay(sess.barsToPlay >= 90 ? 90 : sess.barsToPlay >= 60 ? 60 : 40)
+    setResult(null)
+    setConfirmingForfeit(false)
+    setPlaying(false)
+    setSide("BUY")
+    setTradeFeedback(null)
+    setDailyLimitReached(false)
+    setSlInput(sess.state.stopLossPrice ? String(sess.state.stopLossPrice) : "")
+    setTpInput(sess.state.takeProfitPrice ? String(sess.state.takeProfitPrice) : "")
+    const curClose = sess.candles[sess.candles.length - 1]?.close ?? 25_000
+    const defaultQty = Math.max(100, Math.floor(250_000_000 / Math.max(1000, curClose) / 100) * 100)
+    setQtyInput(String(defaultQty))
+  }, [])
+
   const startNewGame = useCallback(
-    async (nextScenario: ReplayScenarioMode = scenario, nextBars: 40 | 60 | 90 = barsToPlay) => {
-      const epoch = ++gameEpochRef.current
+    async (
+      nextScenario: ReplayScenarioMode = scenario,
+      nextBars: 40 | 60 | 90 = barsToPlay,
+    ) => {
+      const epoch = ++epochRef.current
       setLoadingSession(true)
       setSessionError(null)
+      setUpgradeHint(null)
       setPlaying(false)
-      setSession(null)
-      setCurrentIndex(0)
+      setConfirmingForfeit(false)
       setResult(null)
-      setTrades([])
       setTradeFeedback(null)
-      setSide("BUY")
       try {
         const res = await replayApi.startSession({ mode: nextScenario, barsToPlay: nextBars })
-        if (gameEpochRef.current !== epoch) return
-        setSession(res)
-        setCurrentIndex(res.warmupBars)
-        const startClose = res.candles[res.warmupBars]?.close ?? 25_000
-        const defaultQty = Math.max(100, Math.floor((250_000_000 / Math.max(1000, startClose)) / 100) * 100)
-        setQtyInput(String(defaultQty))
+        if (epochRef.current !== epoch) return
+        setEntitlements(res.entitlements)
+        applyActiveSession(res.session)
       } catch (err: unknown) {
-        if (gameEpochRef.current !== epoch) return
-        const msg =
-          err && typeof err === "object" && "message" in err && typeof err.message === "string"
-            ? err.message
-            : "Không thể khởi tạo ván thực tập mới."
-        setSessionError(msg)
+        if (epochRef.current !== epoch) return
+        const parsed = extractApiError(err, "Không thể khởi tạo ván thực tập mới.")
+        if (parsed.code === "DAILY_REPLAY_LIMIT_REACHED" || parsed.status === 429) {
+          setDailyLimitReached(true)
+          setSession(null)
+          setCandles([])
+          setLiveState(null)
+          setSessionError(parsed.message)
+          void replayApi.entitlements().then(setEntitlements).catch(() => {})
+        } else if (parsed.code === "PLAN_UPGRADE_REQUIRED" || parsed.status === 403) {
+          setUpgradeHint(parsed.message)
+        } else {
+          setSessionError(parsed.message)
+        }
       } finally {
-        if (gameEpochRef.current === epoch) {
+        if (epochRef.current === epoch) {
           setLoadingSession(false)
         }
       }
     },
-    [scenario, barsToPlay],
+    [scenario, barsToPlay, applyActiveSession],
   )
 
+  // Initial mount: resume unfinished session without burning a FREE credit, otherwise auto-start
   useEffect(() => {
-    void startNewGame("RANDOM", 60)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+    let cancelled = false
+    const init = async () => {
+      setLoadingSession(true)
+      try {
+        const activeRes = await replayApi.active()
+        if (cancelled) return
+        setEntitlements(activeRes.entitlements)
+        if (activeRes.session) {
+          applyActiveSession(activeRes.session)
+          setLoadingSession(false)
+          return
+        }
+        if (
+          activeRes.entitlements.dailyLimit != null &&
+          (activeRes.entitlements.dailyRemaining ?? 0) <= 0
+        ) {
+          setDailyLimitReached(true)
+          setLoadingSession(false)
+          return
+        }
+        const defaultLen: 40 | 60 | 90 = activeRes.entitlements.allowedBarLengths.includes(60)
+          ? 60
+          : 40
+        setBarsToPlay(defaultLen)
+        const started = await replayApi.startSession({ mode: "RANDOM", barsToPlay: defaultLen })
+        if (cancelled) return
+        setEntitlements(started.entitlements)
+        applyActiveSession(started.session)
+      } catch (err: unknown) {
+        if (cancelled) return
+        const parsed = extractApiError(err, "Không thể tải Phòng tập Nến.")
+        if (parsed.code === "DAILY_REPLAY_LIMIT_REACHED" || parsed.status === 429) {
+          setDailyLimitReached(true)
+        } else {
+          setSessionError(parsed.message)
+        }
+      } finally {
+        if (!cancelled) setLoadingSession(false)
+      }
+    }
+    void init()
+    return () => {
+      cancelled = true
+    }
+  }, [applyActiveSession])
 
-  const lastBarIndex = session ? session.candles.length - 1 : 0
+  const currentIndex = liveState?.currentIndex ?? 0
+  const lastBarIndex = session ? session.totalBars - 1 : 0
   const isAtEnd = Boolean(session && currentIndex >= lastBarIndex)
   const barsElapsed = session
-    ? Math.min(session.barsToPlay, Math.max(1, currentIndex - session.warmupBars + 1))
+    ? result && !result.forfeited
+      ? session.barsToPlay
+      : Math.min(session.barsToPlay, Math.max(1, currentIndex - session.warmupBars + 1))
     : 0
+  const currentCandle = candles[candles.length - 1] ?? null
 
-  const sim = useMemo(
-    () => simulateLocalState(session, currentIndex, trades),
-    [session, currentIndex, trades],
+  const performStep = useCallback(
+    async (steps: 1 | 5) => {
+      if (!session || result || isAtEnd || steppingRef.current) return
+      const epoch = epochRef.current
+      steppingRef.current = true
+      setStepping(true)
+      setConfirmingForfeit(false)
+      try {
+        const res = await replayApi.step(session.sessionId, steps)
+        if (epochRef.current !== epoch) return
+        if (res.newCandles.length > 0) {
+          setCandles((prev) => [...prev, ...res.newCandles])
+        }
+        setLiveState(res.state)
+        if (res.state.shares === 0) {
+          setSlInput("")
+          setTpInput("")
+        }
+        if (res.autoTriggeredEvents.length > 0) {
+          const ev = res.autoTriggeredEvents[res.autoTriggeredEvents.length - 1]
+          const tag = ev.trigger === "STOP_LOSS" ? "Cắt lỗ (SL)" : "Chốt lời (TP)"
+          setTradeFeedback(
+            `Tự động kích hoạt ${tag}: bán ${fmt(ev.quantity)} CP @ ${fmt(ev.price)} ₫ (${signedPctVi(ev.pnlPct ?? 0, 1)}).`,
+          )
+        }
+        if (res.completion) {
+          setPlaying(false)
+          setResult(res.completion)
+          void historyRes.reload()
+          void lbRes.reload()
+          void replayApi.entitlements().then(setEntitlements).catch(() => {})
+        }
+      } catch (err: unknown) {
+        if (epochRef.current !== epoch) return
+        setPlaying(false)
+        setTradeFeedback(extractApiError(err, "Không thể tua nến lúc này.").message)
+      } finally {
+        steppingRef.current = false
+        if (epochRef.current === epoch) setStepping(false)
+      }
+    },
+    [session, result, isAtEnd, historyRes, lbRes],
   )
 
-  const currentCandle = session?.candles[currentIndex] ?? null
+  // Clean sequential server-stepped auto-play loop (never overlaps HTTP calls)
+  useEffect(() => {
+    if (!playing || !session || result || isAtEnd || stepping) return
+    const timer = window.setTimeout(() => {
+      void performStep(1)
+    }, speedMs)
+    return () => window.clearTimeout(timer)
+  }, [playing, session, result, isAtEnd, stepping, speedMs, performStep])
+
+  // Keyboard shortcuts: Space = play/pause, ArrowRight = +1 bar
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (pageTab !== "play" || !session || result || rulesOpen) return
+      const tag = (e.target as HTMLElement | null)?.tagName
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return
+      if (e.code === "Space") {
+        e.preventDefault()
+        if (!isAtEnd) setPlaying((p) => !p)
+      } else if (e.code === "ArrowRight") {
+        e.preventDefault()
+        setPlaying(false)
+        void performStep(1)
+      }
+    }
+    window.addEventListener("keydown", onKeyDown)
+    return () => window.removeEventListener("keydown", onKeyDown)
+  }, [pageTab, session, result, rulesOpen, isAtEnd, performStep])
+
+  const handleForfeit = useCallback(async () => {
+    if (!session || forfeiting || result) return
+    const epoch = epochRef.current
+    setPlaying(false)
+    setForfeiting(true)
+    try {
+      const res = await replayApi.forfeit(session.sessionId)
+      if (epochRef.current !== epoch) return
+      if (res.remainingCandles.length > 0) {
+        setCandles((prev) => [...prev, ...res.remainingCandles])
+      }
+      setLiveState(res.state)
+      setResult(res.completion)
+      setConfirmingForfeit(false)
+      void historyRes.reload()
+      void lbRes.reload()
+      void replayApi.entitlements().then(setEntitlements).catch(() => {})
+    } catch (err: unknown) {
+      if (epochRef.current !== epoch) return
+      setTradeFeedback(extractApiError(err, "Không thể lật bài ván này.").message)
+    } finally {
+      if (epochRef.current === epoch) setForfeiting(false)
+    }
+  }, [session, forfeiting, result, historyRes, lbRes])
+
+  const handlePlaceOrder = async () => {
+    if (!session || !liveState || !currentCandle || result || ordering) return
+    const parsedQty = Math.floor(Number(qtyInput.replace(/\D/g, "")) / 100) * 100
+    if (!Number.isFinite(parsedQty) || parsedQty < 100) {
+      setTradeFeedback("Khối lượng tối thiểu là 100 cổ phiếu (bội số 100).")
+      return
+    }
+    setPlaying(false)
+    setOrdering(true)
+    setTradeFeedback(null)
+    try {
+      const res = await replayApi.placeOrder(session.sessionId, { side, quantity: parsedQty })
+      setLiveState(res.state)
+      setTradeFeedback(res.message)
+      if (res.state.shares === 0) {
+        setSlInput("")
+        setTpInput("")
+      }
+    } catch (err: unknown) {
+      setTradeFeedback(extractApiError(err, "Không thể khớp lệnh lúc này.").message)
+    } finally {
+      setOrdering(false)
+    }
+  }
+
+  const handleSaveSltp = async (override?: { sl: number | null; tp: number | null }) => {
+    if (!session || !liveState || result || savingSltp) return
+    if (!entitlements?.allowSltp) {
+      setUpgradeHint("Đặt sẵn Cắt lỗ (SL) & Chốt lời (TP) tự động là đặc quyền gói Pro trở lên.")
+      return
+    }
+    const sl =
+      override !== undefined
+        ? override.sl
+        : slInput.trim()
+          ? Math.round(Number(slInput.replace(/\D/g, "")))
+          : null
+    const tp =
+      override !== undefined
+        ? override.tp
+        : tpInput.trim()
+          ? Math.round(Number(tpInput.replace(/\D/g, "")))
+          : null
+
+    setSavingSltp(true)
+    try {
+      const res = await replayApi.updateSltp(session.sessionId, {
+        stopLossPrice: sl && sl > 0 ? sl : null,
+        takeProfitPrice: tp && tp > 0 ? tp : null,
+      })
+      setLiveState(res.state)
+      setSlInput(res.state.stopLossPrice ? String(res.state.stopLossPrice) : "")
+      setTpInput(res.state.takeProfitPrice ? String(res.state.takeProfitPrice) : "")
+      setTradeFeedback(
+        res.state.stopLossPrice || res.state.takeProfitPrice
+          ? `Đã cập nhật tự động: ${res.state.stopLossPrice ? `SL ${fmt(res.state.stopLossPrice)} ₫` : ""}${
+              res.state.stopLossPrice && res.state.takeProfitPrice ? " · " : ""
+            }${res.state.takeProfitPrice ? `TP ${fmt(res.state.takeProfitPrice)} ₫` : ""}.`
+          : "Đã xóa ngưỡng Cắt lỗ / Chốt lời tự động.",
+      )
+    } catch (err: unknown) {
+      setTradeFeedback(extractApiError(err, "Không thể cập nhật SL/TP.").message)
+    } finally {
+      setSavingSltp(false)
+    }
+  }
+
+  const applyQtyPercent = (pct: number) => {
+    if (!currentCandle || !liveState || currentCandle.close <= 0) return
+    if (side === "BUY") {
+      const budget = liveState.cash * (pct / 100)
+      const maxShares = Math.floor(budget / (currentCandle.close * (1 + FEE_RATE)) / 100) * 100
+      setQtyInput(String(Math.max(0, maxShares)))
+    } else {
+      const sharesToSell = Math.floor((liveState.sellableShares * (pct / 100)) / 100) * 100
+      setQtyInput(String(Math.max(0, sharesToSell)))
+    }
+  }
 
   const visibleTvCandles = useMemo<TvCandle[]>(() => {
-    if (!session || session.candles.length === 0) return []
-    const end = Math.min(session.candles.length - 1, Math.max(0, currentIndex))
-    return session.candles.slice(0, end + 1).map((c) => ({
-      // Keep timestamp = 0 so TradingViewCanvas X-axis always renders blind label ("Phiên N") without leaking real calendar dates
+    return candles.map((c) => ({
       timestamp: 0,
       date: c.label,
       label: c.label,
@@ -244,16 +442,41 @@ export default function ReplayStudioPage() {
       close: c.close,
       volume: c.volume,
     }))
-  }, [session, currentIndex])
+  }, [candles])
 
   const tvTradingOverlay = useMemo<TvTradingOverlay | undefined>(() => {
-    if (!session || !currentCandle) return undefined
-    const prevClose =
-      session.candles[Math.max(0, currentIndex - 1)]?.close ?? currentCandle.open
+    if (!session || !currentCandle || !liveState) return undefined
+    const prevClose = candles[Math.max(0, candles.length - 2)]?.close ?? currentCandle.open
     const activeSym = result ? result.reveal.symbol : session.mysteryCode
+
+    // Render active Stop-Loss & Take-Profit right on TradingView Canvas using native openOrders tags
+    const sltpLines: TvOpenOrderOverlay[] = []
+    if (!result && liveState.shares > 0) {
+      if (liveState.stopLossPrice && liveState.stopLossPrice > 0) {
+        sltpLines.push({
+          id: "replay-sl",
+          side: "SELL",
+          orderType: "SL",
+          price: liveState.stopLossPrice,
+          quantity: liveState.shares,
+          status: "PENDING",
+        })
+      }
+      if (liveState.takeProfitPrice && liveState.takeProfitPrice > 0) {
+        sltpLines.push({
+          id: "replay-tp",
+          side: "BUY", // Renders in green/gain tone cleanly for Take-Profit line
+          orderType: "TP",
+          price: liveState.takeProfitPrice,
+          quantity: liveState.shares,
+          status: "PENDING",
+        })
+      }
+    }
+
     return {
       symbol: activeSym,
-      stockName: result ? result.reveal.stockName : "Dữ liệu lịch sử ẩn danh",
+      stockName: result ? result.reveal.stockName : "Dữ liệu lịch sử ẩn danh · Cấp từng phiên",
       exchange: "HOSE",
       currentPrice: currentCandle.close,
       refPrice: prevClose,
@@ -263,9 +486,10 @@ export default function ReplayStudioPage() {
       orderSide: side,
       orderPrice: 0,
       hasDraftOrder: false,
-      positionAvgPrice: sim.shares > 0 ? sim.avgCost : null,
-      positionQuantity: sim.shares > 0 ? sim.shares : null,
-      tradeMarkers: sim.executed.map((t) => ({
+      positionAvgPrice: liveState.shares > 0 ? liveState.avgCost : null,
+      positionQuantity: liveState.shares > 0 ? liveState.shares : null,
+      openOrders: sltpLines,
+      tradeMarkers: liveState.executedTrades.map((t) => ({
         barIndex: t.barIndex,
         side: t.side,
         price: t.price,
@@ -274,136 +498,32 @@ export default function ReplayStudioPage() {
       })),
       onPickPriceFromChart: () => {},
     }
-  }, [session, currentCandle, currentIndex, result, side, sim.shares, sim.avgCost, sim.executed])
+  }, [session, candles, currentCandle, liveState, result, side])
 
-  const finishGame = useCallback(async () => {
-    if (!session || loadingSession || completing || result) return
-    const epoch = gameEpochRef.current
-    setPlaying(false)
-    setCompleting(true)
-    try {
-      const done = await replayApi.completeSession({
-        sessionToken: session.sessionToken,
-        trades,
-      })
-      if (gameEpochRef.current !== epoch) return
-      setCurrentIndex(session.candles.length - 1)
-      setResult(done)
-      void historyRes.reload()
-      void lbRes.reload()
-    } catch (err: unknown) {
-      if (gameEpochRef.current !== epoch) return
-      const msg =
-        err && typeof err === "object" && "message" in err && typeof err.message === "string"
-          ? err.message
-          : "Không thể chốt và chấm điểm ván thực tập."
-      setTradeFeedback(msg)
-    } finally {
-      if (gameEpochRef.current === epoch) {
-        setCompleting(false)
-      }
-    }
-  }, [session, loadingSession, completing, result, trades, historyRes, lbRes])
-
-  // Auto-step playback timer
-  useEffect(() => {
-    if (!playing || !session || result) return
-    const timer = window.setInterval(() => {
-      setCurrentIndex((idx) => {
-        if (idx >= session.candles.length - 1) {
-          setPlaying(false)
-          return idx
-        }
-        return idx + 1
-      })
-    }, speedMs)
-    return () => window.clearInterval(timer)
-  }, [playing, session, result, speedMs])
-
-  // Auto-complete when user steps onto the final bar
-  useEffect(() => {
-    if (!loadingSession && session && isAtEnd && !result && !completing && barsElapsed >= session.barsToPlay) {
-      void finishGame()
-    }
-  }, [loadingSession, session, isAtEnd, result, completing, barsElapsed, finishGame])
-
-  // Keyboard shortcuts (Space = Play/Pause, ArrowRight = Step +1)
-  useEffect(() => {
-    if (pageTab !== "play" || !session || result) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")) {
-        return
-      }
-      if (e.code === "Space") {
-        e.preventDefault()
-        setPlaying((p) => !p)
-      } else if (e.key === "ArrowRight") {
-        e.preventDefault()
-        setPlaying(false)
-        setCurrentIndex((idx) => Math.min(session.candles.length - 1, idx + 1))
-      }
-    }
-    window.addEventListener("keydown", onKeyDown)
-    return () => window.removeEventListener("keydown", onKeyDown)
-  }, [pageTab, session, result])
-
-  const parsedQty = Math.max(0, Math.floor(Number(qtyInput.replace(/[^\d]/g, "")) / 100) * 100)
-
-  const handleQuickPct = (pct: number) => {
-    if (!currentCandle || currentCandle.close <= 0) return
-    if (side === "BUY") {
-      const budget = sim.cash * (pct / 100)
-      const maxQty = Math.floor(budget / (currentCandle.close * (1 + FEE_RATE)) / 100) * 100
-      setQtyInput(String(Math.max(0, maxQty)))
-    } else {
-      const sellQty = Math.floor((sim.sellableShares * (pct / 100)) / 100) * 100
-      setQtyInput(String(Math.max(0, sellQty)))
-    }
-  }
-
-  const handlePlaceReplayOrder = () => {
-    if (!session || !currentCandle || result) return
-    if (parsedQty < 100) {
-      setTradeFeedback("Khối lượng tối thiểu là 100 cổ phiếu (bội số lô 100).")
-      return
-    }
-    if (side === "BUY") {
-      const cost = parsedQty * currentCandle.close + Math.max(10_000, Math.round(parsedQty * currentCandle.close * FEE_RATE))
-      if (cost > sim.cash) {
-        setTradeFeedback("Sức mua tiền mặt không đủ cho khối lượng này.")
-        return
-      }
-    } else {
-      if (parsedQty > sim.sellableShares) {
-        setTradeFeedback(
-          sim.pendingT2Shares > 0
-            ? `Chỉ có ${fmt(sim.sellableShares)} CP khả dụng (${fmt(sim.pendingT2Shares)} CP đang chờ T+2.5).`
-            : "Không đủ cổ phiếu khả dụng để bán.",
-        )
-        return
-      }
-    }
-    setTrades((prev) => [...prev, { barIndex: currentIndex, side, quantity: parsedQty }])
-    setTradeFeedback(
-      `Đã khớp ${side === "BUY" ? "MUA" : "BÁN"} ${fmt(parsedQty)} CP @ ${fmt(currentCandle.close)} ₫ (${currentCandle.label}).`,
-    )
-  }
+  const planCode = entitlements?.planCode ?? "FREE"
+  const isProOrAbove = planCode === "PRO" || planCode === "PREMIUM"
+  const parsedQty = Math.floor(Number(qtyInput.replace(/\D/g, "")) / 100) * 100 || 0
+  const estValue = currentCandle ? parsedQty * currentCandle.close : 0
 
   return (
     <div className="relative w-full min-h-[calc(100dvh-48px)] lg:h-[calc(100dvh-48px)] bg-surface flex flex-col">
       {/* Unified 48px Frameless Workspace Header */}
-      <header className="min-h-[48px] px-5 border-b border-line bg-surface flex flex-wrap items-center justify-between gap-x-5 gap-y-2 shrink-0">
-        <div className="flex items-baseline gap-2.5 py-1.5">
+      <header className="min-h-[48px] px-4 sm:px-5 border-b border-line bg-surface flex flex-wrap items-center justify-between gap-x-4 gap-y-2 shrink-0">
+        <div className="flex items-center gap-2.5 py-1.5">
           <h1 className="text-[15px] font-semibold tracking-tight text-ink whitespace-nowrap">
             Phòng tập Nến
           </h1>
-          <span className="hidden sm:inline text-[12px] text-muted whitespace-nowrap">
-            Tua nhanh lịch sử HOSE · Luật T+2.5
-          </span>
+          <button
+            type="button"
+            onClick={() => setRulesOpen(true)}
+            className="inline-flex h-6.5 items-center gap-1 rounded-[5px] border border-line bg-paper px-2 text-[11.5px] font-medium text-secondary hover:border-mineral hover:text-ink transition-colors whitespace-nowrap"
+          >
+            <BookOpen className="h-3 w-3 text-mineral" aria-hidden="true" />
+            <span>Luật chơi &amp; Điểm</span>
+          </button>
         </div>
 
-        <div role="tablist" aria-label="Chế độ phòng tập nến" className="flex items-center gap-6 h-12">
+        <div role="tablist" aria-label="Chế độ phòng tập nến" className="flex items-center gap-5 h-12">
           {(
             [
               { id: "play" as const, label: "Thực chiến" },
@@ -432,48 +552,95 @@ export default function ReplayStudioPage() {
         </div>
 
         <div className="flex items-center gap-2 py-1.5 shrink-0">
+          {/* Tier & Daily Quota Pill */}
+          {entitlements && (
+            <Link
+              to="/billing"
+              title={
+                entitlements.dailyLimit != null
+                  ? `Gói ${entitlements.planDisplayName}: còn ${entitlements.dailyRemaining}/${entitlements.dailyLimit} ván hôm nay. Bấm để nâng cấp Pro không giới hạn.`
+                  : `Gói ${entitlements.planDisplayName}: không giới hạn số ván thực tập.`
+              }
+              className={`hidden xl:inline-flex h-8 items-center gap-1.5 rounded-[6px] border px-2.5 font-mono text-[11px] font-medium whitespace-nowrap transition-colors tnum ${
+                entitlements.dailyLimit != null
+                  ? (entitlements.dailyRemaining ?? 0) === 0
+                    ? "border-loss/40 bg-loss/10 text-loss"
+                    : "border-line bg-paper text-secondary hover:border-mineral hover:text-ink"
+                  : "border-mineral/35 bg-mineral/10 text-mineral"
+              }`}
+            >
+              <span>
+                {entitlements.dailyLimit != null
+                  ? `Free · ${entitlements.dailyRemaining}/${entitlements.dailyLimit} ván`
+                  : `${entitlements.planDisplayName} · Không giới hạn`}
+              </span>
+            </Link>
+          )}
+
+          {/* Scenario Selector (shows Pro lock for Free users) */}
           <select
             aria-label="Chọn kịch bản lịch sử"
             value={scenario}
             onChange={(e) => {
               const next = e.target.value as ReplayScenarioMode
+              const allowed = entitlements?.allowedModes.includes(next) ?? next === "RANDOM"
+              if (!allowed) {
+                setUpgradeHint(
+                  "Các kịch bản chuyên đề (Sóng giảm 2022, Phục hồi 2023, Tích lũy 2024) dành cho gói Pro trở lên.",
+                )
+                return
+              }
               setScenario(next)
               setPageTab("play")
               void startNewGame(next, barsToPlay)
             }}
             className="h-8 rounded-[6px] border border-line bg-paper px-2.5 text-[12px] font-medium text-ink whitespace-nowrap focus:border-mineral focus:outline-none"
           >
-            {SCENARIOS.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.label}
-              </option>
-            ))}
+            {SCENARIOS.map((s) => {
+              const locked = s.proOnly && !isProOrAbove
+              return (
+                <option key={s.id} value={s.id}>
+                  {locked ? `${s.label} (Pro)` : s.label}
+                </option>
+              )
+            })}
           </select>
 
+          {/* Bar Length Segmented Pill (40P free; 60P/90P Pro+) */}
           <div
             role="group"
             aria-label="Số phiên thực tập"
             className="hidden sm:inline-flex h-8 items-center rounded-[6px] border border-line bg-paper p-0.5 font-mono text-[11px] shrink-0"
           >
-            {([40, 60, 90] as const).map((cnt) => (
-              <button
-                key={cnt}
-                type="button"
-                onClick={() => {
-                  setBarsToPlay(cnt)
-                  setPageTab("play")
-                  void startNewGame(scenario, cnt)
-                }}
-                title={`${cnt} phiên lịch sử`}
-                className={`h-full rounded-[4px] px-2 font-semibold transition-colors tnum ${
-                  barsToPlay === cnt
-                    ? "bg-soft text-ink"
-                    : "text-muted hover:text-ink"
-                }`}
-              >
-                {cnt}P
-              </button>
-            ))}
+            {([40, 60, 90] as const).map((cnt) => {
+              const locked = entitlements ? !entitlements.allowedBarLengths.includes(cnt) : cnt > 40
+              return (
+                <button
+                  key={cnt}
+                  type="button"
+                  onClick={() => {
+                    if (locked) {
+                      setUpgradeHint(`Độ dài ${cnt} phiên dành cho gói Pro trở lên (gói Free hỗ trợ 40P).`)
+                      return
+                    }
+                    setBarsToPlay(cnt)
+                    setPageTab("play")
+                    void startNewGame(scenario, cnt)
+                  }}
+                  title={locked ? `${cnt} phiên — Dành cho gói Pro` : `${cnt} phiên lịch sử`}
+                  className={`h-full inline-flex items-center gap-0.5 rounded-[4px] px-2 font-semibold transition-colors tnum ${
+                    barsToPlay === cnt && !locked
+                      ? "bg-soft text-ink"
+                      : locked
+                        ? "text-muted/65 hover:text-ink"
+                        : "text-muted hover:text-ink"
+                  }`}
+                >
+                  <span>{cnt}P</span>
+                  {locked && <Lock className="h-2.5 w-2.5 text-gold" aria-hidden="true" />}
+                </button>
+              )
+            })}
           </div>
 
           <button
@@ -491,37 +658,81 @@ export default function ReplayStudioPage() {
         </div>
       </header>
 
+      {/* Non-blocking Plan Upgrade Strip when Free user clicks a Pro control */}
+      {upgradeHint && (
+        <div
+          role="status"
+          className="px-5 py-2 border-b border-gold/30 bg-gold/10 flex flex-wrap items-center justify-between gap-2 text-[12px] shrink-0"
+        >
+          <div className="flex items-center gap-2 text-ink min-w-0">
+            <Lock className="h-3.5 w-3.5 text-gold shrink-0" aria-hidden="true" />
+            <span>{upgradeHint}</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <Link
+              to="/billing"
+              className="inline-flex items-center gap-1 rounded-[5px] bg-ink px-2.5 py-1 text-[11.5px] font-semibold text-paper hover:opacity-90 transition-opacity"
+            >
+              <span>Nâng cấp Pro (75k/tháng)</span>
+              <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+            </Link>
+            <button
+              type="button"
+              onClick={() => setUpgradeHint(null)}
+              aria-label="Đóng gợi ý nâng cấp"
+              className="p-1 text-muted hover:text-ink"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* TAB 1: LIVE REPLAY TERMINAL */}
       {pageTab === "play" && (
         <div className="flex-1 min-h-0 flex flex-col">
-          {/* Reveal Result Banner when game completes */}
+          {/* Reveal Result Banner when game finishes (Completed or Forfeited) */}
           {result && (
             <section
               aria-label="Kết quả chấm điểm và lật bài mã cổ phiếu"
-              className="px-5 py-4 border-b border-line bg-paper/75 flex flex-wrap items-center justify-between gap-4"
+              className="px-5 py-3.5 border-b border-line bg-paper/75 flex flex-wrap items-center justify-between gap-4 shrink-0"
             >
               <div className="flex items-center gap-3.5 min-w-0">
                 <span
-                  className={`grid h-12 w-12 shrink-0 place-items-center rounded-[10px] border font-mono text-[22px] font-bold ${
-                    GRADE_STYLE[result.run.grade] ?? GRADE_STYLE.B
-                  }`}
+                  className={`grid h-11 min-w-[44px] px-2 shrink-0 place-items-center rounded-[10px] border font-mono font-bold ${
+                    result.forfeited ? "text-[11px]" : "text-[20px]"
+                  } ${GRADE_STYLE[result.run.grade] ?? GRADE_STYLE.B}`}
                 >
-                  {result.run.grade}
+                  {result.forfeited ? "BỎ CUỘC" : result.run.grade}
                 </span>
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <h2 className="text-[15px] font-semibold text-ink">
+                    <h2 className="text-[14.5px] font-semibold text-ink">
                       Lật bài:{" "}
                       <span className="font-mono font-bold text-mineral">{result.reveal.symbol}</span>
                     </h2>
                     {result.reveal.stockName &&
-                      result.reveal.stockName.trim().toUpperCase() !== result.reveal.symbol.trim().toUpperCase() && (
-                        <span className="text-[12.5px] text-secondary truncate">
+                      result.reveal.stockName.trim().toUpperCase() !==
+                        result.reveal.symbol.trim().toUpperCase() && (
+                        <span className="text-[12px] text-secondary truncate">
                           {result.reveal.stockName}
                         </span>
                       )}
                     <span className="font-mono text-[11.5px] text-muted tnum">
                       ({fmtFullDateVi(result.reveal.startDate)} – {fmtFullDateVi(result.reveal.endDate)})
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium border ${
+                        result.qualifiedForLeaderboard
+                          ? "border-gain/35 bg-gain/10 text-gain"
+                          : "border-line bg-soft text-secondary"
+                      }`}
+                    >
+                      {result.forfeited
+                        ? "Bỏ cuộc sớm · Không tính Top"
+                        : result.qualifiedForLeaderboard
+                          ? "Đã ghi danh Top điểm cao"
+                          : "Cần ≥ 2 lệnh để ghi danh Top"}
                     </span>
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[12px] tnum">
@@ -538,7 +749,7 @@ export default function ReplayStudioPage() {
                       </strong>
                     </span>
                     <span>
-                      Chênh lệch Alpha:{" "}
+                      Alpha:{" "}
                       <strong className={result.run.alphaPct >= 0 ? "text-gain" : "text-loss"}>
                         {signedPctVi(result.run.alphaPct, 2)}
                       </strong>
@@ -570,7 +781,45 @@ export default function ReplayStudioPage() {
             </section>
           )}
 
-          {sessionError && !session ? (
+          {/* Free Daily Limit Reached State */}
+          {dailyLimitReached && !session ? (
+            <div className="flex-1 flex items-center justify-center p-6">
+              <div className="w-full max-w-[500px] rounded-[12px] border border-line-strong bg-paper p-6 space-y-4 text-center">
+                <div className="mx-auto grid h-11 w-11 place-items-center rounded-[10px] border border-gold/35 bg-gold/10 text-gold">
+                  <Lock className="h-5 w-5" aria-hidden="true" />
+                </div>
+                <div className="space-y-1.5">
+                  <h2 className="text-[16px] font-semibold text-ink">
+                    Đã dùng hết {entitlements?.dailyLimit ?? 3}/{entitlements?.dailyLimit ?? 3} ván Phòng tập Nến hôm nay
+                  </h2>
+                  <p className="text-[12.5px] text-secondary leading-relaxed">
+                    Lượt tập miễn phí sẽ tự động làm mới vào{" "}
+                    <strong className="font-mono text-ink">
+                      {entitlements ? fmtResetTimeVi(entitlements.nextResetAtIso) : "00:00 ngày mai"}
+                    </strong>
+                    . Nâng cấp <strong className="text-ink">Pro (75.000 ₫/tháng)</strong> để luyện tập không giới hạn, mở khóa toàn bộ sóng 2022–2024, độ dài 60P/90P và đặt sẵn Cắt lỗ / Chốt lời tự động.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                  <Link
+                    to="/billing"
+                    className="btn-primary-tone inline-flex h-9 items-center gap-1.5 rounded-[8px] px-4 text-[12.5px] font-semibold"
+                  >
+                    <span>Nâng cấp gói Pro</span>
+                    <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => setPageTab("history")}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-[8px] border border-line-strong bg-surface px-3.5 text-[12.5px] font-medium text-ink hover:bg-soft transition-colors"
+                  >
+                    <History className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Xem lịch sử ván tập</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : sessionError && !session ? (
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
               <p className="text-[13.5px] text-loss">{sessionError}</p>
               <button
@@ -581,7 +830,7 @@ export default function ReplayStudioPage() {
                 Thử khởi tạo lại
               </button>
             </div>
-          ) : loadingSession || !session ? (
+          ) : loadingSession || !session || !liveState ? (
             <div className="flex-1 p-5 grid grid-cols-1 lg:grid-cols-12 gap-4">
               <div className="lg:col-span-9 h-[460px] rounded bg-paper relative overflow-hidden">
                 <span className="skeleton-shimmer" />
@@ -592,13 +841,13 @@ export default function ReplayStudioPage() {
             </div>
           ) : (
             <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_344px] divide-y lg:divide-y-0 lg:divide-x divide-line">
-              {/* LEFT PANE: Authentic AIInvest TradingView Canvas Chart (287+ Indicators & 68 Drawing Tools) + Transport Controls */}
+              {/* LEFT PANE: Server-Fed TradingView Canvas Chart + Transport Bar */}
               <div className="flex flex-col min-w-0 min-h-0">
                 <div className="flex-1 min-h-[460px] flex flex-col min-w-0">
                   <TradingViewChart
                     symbol={result ? result.reveal.symbol : session.mysteryCode}
                     controlledCandles={visibleTvCandles}
-                    controlledSessionKey={session.sessionToken}
+                    controlledSessionKey={session.sessionId}
                     externalReplayMode
                     trading={tvTradingOverlay}
                     frameless
@@ -632,10 +881,10 @@ export default function ReplayStudioPage() {
 
                     <button
                       type="button"
-                      disabled={Boolean(result) || isAtEnd}
+                      disabled={Boolean(result) || isAtEnd || stepping}
                       onClick={() => {
                         setPlaying(false)
-                        setCurrentIndex((i) => Math.min(lastBarIndex, i + 1))
+                        void performStep(1)
                       }}
                       title="Phím mũi tên phải (→)"
                       className="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-line-strong bg-surface px-2.5 text-[12px] font-medium text-ink hover:bg-soft disabled:opacity-45"
@@ -646,10 +895,10 @@ export default function ReplayStudioPage() {
 
                     <button
                       type="button"
-                      disabled={Boolean(result) || isAtEnd}
+                      disabled={Boolean(result) || isAtEnd || stepping}
                       onClick={() => {
                         setPlaying(false)
-                        setCurrentIndex((i) => Math.min(lastBarIndex, i + 5))
+                        void performStep(5)
                       }}
                       className="inline-flex h-8 items-center gap-1 rounded-[7px] border border-line bg-surface px-2 text-[12px] font-medium text-secondary hover:text-ink hover:bg-soft disabled:opacity-45"
                     >
@@ -662,7 +911,7 @@ export default function ReplayStudioPage() {
                         [
                           { ms: 900 as const, label: "0.5x" },
                           { ms: 480 as const, label: "1x" },
-                          { ms: 220 as const, label: "2x" },
+                          { ms: 240 as const, label: "2x" },
                         ] as const
                       ).map((sp) => (
                         <button
@@ -695,69 +944,103 @@ export default function ReplayStudioPage() {
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-3">
-                    <span className="hidden md:inline text-[11px] text-muted">
-                      Phím tắt: <kbd className="font-mono border border-line rounded px-1">Space</kbd> chạy ·{" "}
-                      <kbd className="font-mono border border-line rounded px-1">→</kbd> +1 phiên
+                  <div className="flex items-center gap-2">
+                    <span className="hidden xl:inline text-[11px] text-muted">
+                      Phím tắt: <kbd className="rounded border border-line px-1 py-0.5 font-mono text-[10px]">Space</kbd> chạy ·{" "}
+                      <kbd className="rounded border border-line px-1 py-0.5 font-mono text-[10px]">→</kbd> +1 phiên
                     </span>
-                    {!result && (
-                      <button
-                        type="button"
-                        disabled={completing}
-                        onClick={() => void finishGame()}
-                        className="inline-flex h-8.5 items-center gap-1.5 rounded-[7px] border border-line-strong bg-surface px-3 text-[12px] font-medium text-ink hover:border-mineral hover:text-mineral disabled:opacity-50 transition-colors"
-                      >
-                        <Flag className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>{completing ? "Đang chấm điểm…" : "Chốt ván & Lật bài"}</span>
-                      </button>
-                    )}
+                    {!result &&
+                      (confirmingForfeit ? (
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[11px] text-warning hidden sm:inline">
+                            Bỏ cuộc sẽ không tính Top?
+                          </span>
+                          <button
+                            type="button"
+                            disabled={forfeiting}
+                            onClick={() => void handleForfeit()}
+                            className="h-8 rounded-[6px] bg-loss px-2.5 text-[11.5px] font-semibold text-white hover:opacity-90 disabled:opacity-50"
+                          >
+                            {forfeiting ? "Đang lật..." : "Xác nhận lật bài"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmingForfeit(false)}
+                            className="h-8 rounded-[6px] border border-line bg-surface px-2 text-[11.5px] text-secondary hover:text-ink"
+                          >
+                            Hủy
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPlaying(false)
+                            setConfirmingForfeit(true)
+                          }}
+                          title="Xem trước đáp án ngay — ván bỏ cuộc sớm sẽ không được tính vào Top điểm cao"
+                          className="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-line-strong bg-surface px-3 text-[12px] font-medium text-secondary hover:border-warning/50 hover:text-warning transition-colors"
+                        >
+                          <Flag className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Bỏ cuộc &amp; Lật bài</span>
+                        </button>
+                      ))}
                   </div>
                 </div>
               </div>
 
-              {/* RIGHT PANE: 1B Virtual Order Ticket + T+2.5 Queue + Session Log */}
-              <aside
-                aria-label="Phiếu đặt lệnh phòng tập"
-                className="flex flex-col bg-surface min-h-0"
-              >
-                {/* Live Session Stats */}
-                <div className="p-4 border-b border-line space-y-2.5 bg-paper/35">
-                  <div className="flex items-baseline justify-between">
-                    <span className="text-[11.5px] font-medium text-secondary">NAV ván tập</span>
+              {/* RIGHT PANE: Practice 1B Account, Order Ticket, Auto SL/TP & Trade Log */}
+              <aside className="flex flex-col min-w-0 bg-surface overflow-y-auto">
+                {/* NAV Summary */}
+                <div className="px-4 py-3.5 border-b border-line space-y-2.5">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                      NAV ván tập
+                    </span>
                     <span
-                      className={`font-mono text-[13px] font-semibold tnum ${
-                        sim.returnPct >= 0 ? "text-gain" : "text-loss"
+                      className={`font-mono text-[12px] font-semibold tnum ${
+                        liveState.returnPct >= 0 ? "text-gain" : "text-loss"
                       }`}
                     >
-                      {signedPctVi(sim.returnPct, 2)}
+                      {signedPctVi(liveState.returnPct, 2)}
                     </span>
                   </div>
-                  <div className="text-[22px] font-semibold tracking-tight text-ink leading-none">
-                    {fmtVnd(sim.nav)}
+                  <div className="font-mono text-[21px] font-bold text-ink tracking-tight tnum">
+                    {fmtVnd(liveState.nav)}
                   </div>
-                  <div className="pt-1.5 grid grid-cols-2 gap-2 text-[11.5px] font-mono tnum">
-                    <div className="rounded-[7px] border border-line bg-surface px-2.5 py-1.5">
-                      <div className="font-sans text-[10.5px] text-muted">Sức mua tiền mặt</div>
-                      <div className="mt-0.5 font-semibold text-ink">{fmtVnd(sim.cash)}</div>
-                    </div>
-                    <div className="rounded-[7px] border border-line bg-surface px-2.5 py-1.5">
-                      <div className="font-sans text-[10.5px] text-muted">
-                        Đang giữ ({sim.pendingT2Shares > 0 ? `T+2.5: ${fmt(sim.pendingT2Shares)}` : "Sẵn sàng"})
-                      </div>
-                      <div className="mt-0.5 font-semibold text-ink">
-                        {fmt(sim.shares)} CP
+                  <div className="grid grid-cols-2 gap-2 text-[11.5px]">
+                    <div className="rounded-[7px] border border-line bg-paper/65 px-2.5 py-1.5">
+                      <div className="text-[10.5px] text-muted">Sức mua tiền mặt</div>
+                      <div className="mt-0.5 font-mono font-semibold text-ink tnum">
+                        {fmtVnd(liveState.cash)}
                       </div>
                     </div>
+                    <div className="rounded-[7px] border border-line bg-paper/65 px-2.5 py-1.5">
+                      <div className="text-[10.5px] text-muted">
+                        Đang giữ ({liveState.pendingT2Shares > 0 ? "Chờ T+2.5" : "Sẵn sàng"})
+                      </div>
+                      <div className="mt-0.5 font-mono font-semibold text-ink tnum">
+                        {fmt(liveState.shares)} CP
+                      </div>
+                    </div>
                   </div>
+                  {liveState.shares > 0 && (
+                    <div className="flex items-center justify-between text-[11px] font-mono text-secondary tnum">
+                      <span>Giá vốn: {fmt(Math.round(liveState.avgCost))} ₫</span>
+                      <span>
+                        Khả dụng: <strong className="text-ink">{fmt(liveState.sellableShares)}</strong>
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 {/* Order Ticket */}
-                <div className="p-4 border-b border-line space-y-3">
-                  <div className="grid grid-cols-2 gap-1.5 rounded-[8px] bg-soft p-1">
+                <div className="px-4 py-3.5 border-b border-line space-y-3">
+                  <div className="grid grid-cols-2 rounded-[8px] border border-line bg-paper p-0.5 text-[12px] font-semibold">
                     <button
                       type="button"
                       onClick={() => setSide("BUY")}
-                      className={`h-8 rounded-[6px] text-[12.5px] font-semibold transition-colors ${
+                      className={`h-8 rounded-[6px] transition-colors ${
                         side === "BUY" ? "bg-gain text-white" : "text-secondary hover:text-ink"
                       }`}
                     >
@@ -766,7 +1049,7 @@ export default function ReplayStudioPage() {
                     <button
                       type="button"
                       onClick={() => setSide("SELL")}
-                      className={`h-8 rounded-[6px] text-[12.5px] font-semibold transition-colors ${
+                      className={`h-8 rounded-[6px] transition-colors ${
                         side === "SELL" ? "bg-loss text-white" : "text-secondary hover:text-ink"
                       }`}
                     >
@@ -775,57 +1058,67 @@ export default function ReplayStudioPage() {
                   </div>
 
                   <div className="flex items-center justify-between text-[12px]">
-                    <span className="text-secondary">Giá khớp phiên hiện tại</span>
-                    <span className="font-mono font-semibold text-ink tnum">
+                    <span className="text-secondary">Giá khớp đóng cửa</span>
+                    <span className="font-mono font-bold text-ink tnum">
                       {currentCandle ? `${fmt(currentCandle.close)} ₫` : "—"}
                     </span>
                   </div>
 
                   <div className="space-y-1.5">
-                    <label htmlFor="replay-qty" className="flex items-center justify-between text-[11.5px] text-secondary">
-                      <span>Khối lượng (bội số 100 CP)</span>
-                      <span className="font-mono tnum text-muted">
-                        {side === "SELL" ? `Khả dụng: ${fmt(sim.sellableShares)}` : "Phí 0,15%"}
+                    <div className="flex items-center justify-between text-[11.5px]">
+                      <label htmlFor="replay-qty" className="text-secondary">
+                        Khối lượng (bội số 100 CP)
+                      </label>
+                      <span className="font-mono text-[11px] text-muted tnum">
+                        {side === "SELL" ? `Khả dụng: ${fmt(liveState.sellableShares)}` : "Phí 0,15%"}
                       </span>
-                    </label>
+                    </div>
                     <input
                       id="replay-qty"
                       type="text"
                       inputMode="numeric"
                       value={qtyInput}
                       onChange={(e) => setQtyInput(e.target.value.replace(/[^\d]/g, ""))}
-                      className="h-9 w-full rounded-[7px] border border-line bg-paper px-3 font-mono text-[13px] font-semibold text-ink tnum focus:border-mineral focus:outline-none"
+                      className="h-9 w-full rounded-[7px] border border-line-strong bg-paper px-3 font-mono text-[13px] font-semibold text-ink tnum focus:border-mineral focus:outline-none"
                     />
                     <div className="grid grid-cols-4 gap-1.5">
-                      {[25, 50, 75, 100].map((pct) => (
+                      {[25, 50, 75, 100].map((p) => (
                         <button
-                          key={pct}
+                          key={p}
                           type="button"
-                          onClick={() => handleQuickPct(pct)}
-                          className="h-7 rounded-[5px] border border-line bg-paper font-mono text-[11px] font-medium text-ink-2 hover:border-ink hover:text-ink transition-colors"
+                          onClick={() => applyQtyPercent(p)}
+                          className="h-7 rounded-[5px] border border-line bg-paper font-mono text-[11px] font-medium text-secondary hover:border-mineral hover:text-ink transition-colors"
                         >
-                          {pct}%
+                          {p}%
                         </button>
                       ))}
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between text-[11.5px] text-muted font-mono tnum">
-                    <span className="font-sans">Giá trị lệnh ước tính</span>
-                    <span className="text-ink-2">
-                      {currentCandle ? fmtVnd(parsedQty * currentCandle.close) : "—"}
-                    </span>
+                  <div className="flex items-center justify-between text-[11.5px] text-secondary">
+                    <span>Giá trị lệnh ước tính</span>
+                    <span className="font-mono font-semibold text-ink tnum">{fmtVnd(estValue)}</span>
                   </div>
 
                   <button
                     type="button"
-                    disabled={Boolean(result) || parsedQty < 100}
-                    onClick={handlePlaceReplayOrder}
-                    className={`h-9.5 w-full rounded-[8px] text-[13px] font-semibold text-white transition-opacity disabled:opacity-45 ${
-                      side === "BUY" ? "bg-gain hover:opacity-92" : "bg-loss hover:opacity-92"
+                    disabled={
+                      Boolean(result) ||
+                      ordering ||
+                      !currentCandle ||
+                      parsedQty < 100 ||
+                      (side === "SELL" && liveState.sellableShares < 100)
+                    }
+                    onClick={() => void handlePlaceOrder()}
+                    className={`w-full h-9.5 rounded-[8px] text-[12.5px] font-semibold text-white transition-opacity disabled:opacity-40 ${
+                      side === "BUY" ? "bg-gain hover:opacity-95" : "bg-loss hover:opacity-95"
                     }`}
                   >
-                    {side === "BUY" ? "Khớp lệnh MUA" : "Khớp lệnh BÁN"} ({fmt(parsedQty)} CP)
+                    {ordering
+                      ? "Đang khớp trên server..."
+                      : side === "BUY"
+                        ? `Khớp lệnh MUA (${fmt(parsedQty)} CP)`
+                        : `Khớp lệnh BÁN (${fmt(parsedQty)} CP)`}
                   </button>
 
                   {tradeFeedback && (
@@ -839,41 +1132,166 @@ export default function ReplayStudioPage() {
                   )}
                 </div>
 
-                {/* Session Executed Trade Log */}
-                <div className="flex-1 min-h-[160px] flex flex-col overflow-hidden">
-                  <div className="px-4 py-2 border-b border-line bg-paper/45 flex items-center justify-between text-[11.5px]">
-                    <span className="font-semibold text-ink">Lệnh trong ván ({sim.executed.length})</span>
-                    {sim.shares > 0 && (
-                      <span className="font-mono text-muted tnum">
-                        Giá vốn {fmt(Math.round(sim.avgCost))} ₫
-                      </span>
+                {/* Auto SL / TP Control Box (Pro/Premium active; Free locked cleanly) */}
+                <div className="px-4 py-3 border-b border-line space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted">
+                      <ShieldAlert className="h-3.5 w-3.5 text-mineral" aria-hidden="true" />
+                      <span>Cắt lỗ / Chốt lời tự động</span>
+                    </span>
+                    {!entitlements?.allowSltp && (
+                      <Link
+                        to="/billing"
+                        className="inline-flex items-center gap-1 rounded-full border border-gold/40 bg-gold/10 px-2 py-0.5 text-[10px] font-semibold text-gold hover:bg-gold/15"
+                      >
+                        <Lock className="h-2.5 w-2.5" aria-hidden="true" />
+                        <span>PRO</span>
+                      </Link>
                     )}
                   </div>
+
+                  {entitlements?.allowSltp ? (
+                    <div className="space-y-2">
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <div className="flex items-center justify-between text-[10.5px] text-muted mb-1">
+                            <span>Cắt lỗ (SL)</span>
+                            {currentCandle && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSlInput(
+                                    String(Math.round((currentCandle.close * 0.93) / 10) * 10),
+                                  )
+                                }
+                                className="font-mono text-loss hover:underline"
+                              >
+                                -7%
+                              </button>
+                            )}
+                          </div>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            placeholder="VD: 24500"
+                            value={slInput}
+                            onChange={(e) => setSlInput(e.target.value.replace(/[^\d]/g, ""))}
+                            className="h-8 w-full rounded-[6px] border border-line bg-paper px-2.5 font-mono text-[12px] text-ink tnum focus:border-loss focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <div className="flex items-center justify-between text-[10.5px] text-muted mb-1">
+                            <span>Chốt lời (TP)</span>
+                            {currentCandle && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setTpInput(
+                                    String(Math.round((currentCandle.close * 1.15) / 10) * 10),
+                                  )
+                                }
+                                className="font-mono text-gain hover:underline"
+                              >
+                                +15%
+                              </button>
+                            )}
+                          </div>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            placeholder="VD: 31000"
+                            value={tpInput}
+                            onChange={(e) => setTpInput(e.target.value.replace(/[^\d]/g, ""))}
+                            className="h-8 w-full rounded-[6px] border border-line bg-paper px-2.5 font-mono text-[12px] text-ink tnum focus:border-gain focus:outline-none"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={Boolean(result) || savingSltp}
+                          onClick={() => void handleSaveSltp()}
+                          className="flex-1 h-7.5 rounded-[6px] border border-line-strong bg-paper text-[11.5px] font-medium text-ink hover:border-mineral hover:text-mineral disabled:opacity-45 transition-colors"
+                        >
+                          {savingSltp ? "Đang lưu..." : "Áp dụng SL/TP lên chart"}
+                        </button>
+                        {(liveState.stopLossPrice || liveState.takeProfitPrice) && (
+                          <button
+                            type="button"
+                            disabled={Boolean(result) || savingSltp}
+                            onClick={() => void handleSaveSltp({ sl: null, tp: null })}
+                            className="h-7.5 rounded-[6px] border border-line px-2 text-[11px] text-muted hover:text-loss"
+                          >
+                            Xóa
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="rounded-[7px] border border-line bg-paper/55 px-3 py-2 flex items-center justify-between gap-2 text-[11.5px]">
+                      <span className="text-secondary">
+                        Tự động quét giá SL/TP khi hàng về T+2.5
+                      </span>
+                      <Link
+                        to="/billing"
+                        className="font-semibold text-mineral hover:underline whitespace-nowrap"
+                      >
+                        Mở khóa →
+                      </Link>
+                    </div>
+                  )}
+                </div>
+
+                {/* Executed Trade Log */}
+                <div className="flex-1 min-h-[140px] flex flex-col">
+                  <div className="px-4 py-2 border-b border-line bg-paper/45 flex items-center justify-between">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                      Lệnh trong ván ({liveState.executedTrades.length})
+                    </span>
+                  </div>
                   <div className="flex-1 overflow-y-auto divide-y divide-line">
-                    {sim.executed.length === 0 ? (
-                      <div className="px-4 py-8 text-center text-[12px] text-muted">
-                        Chưa có lệnh nào trong ván này. Bấm MUA khi thấy tín hiệu đẹp, sau 2 phiên (T+2.5) sẽ bán được.
+                    {liveState.executedTrades.length === 0 ? (
+                      <div className="px-4 py-6 text-center text-[11.5px] text-muted">
+                        Chưa có lệnh nào trong ván này. Bấm MUA khi thấy tín hiệu đẹp; sau 2 phiên (T+2.5) sẽ bán được.
                       </div>
                     ) : (
-                      [...sim.executed].reverse().map((t, i) => (
+                      [...liveState.executedTrades].reverse().map((t, idx) => (
                         <div
-                          key={`${t.barIndex}-${t.side}-${i}`}
-                          className="px-4 py-2 flex items-center justify-between gap-2 text-[11.5px] font-mono tnum"
+                          key={`${t.barIndex}-${idx}`}
+                          className="px-4 py-2 flex items-center justify-between gap-2 font-mono text-[11.5px] tnum"
                         >
-                          <div className="flex items-center gap-2 min-w-0">
+                          <div className="flex items-center gap-1.5 min-w-0">
                             <span
                               className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                                t.side === "BUY" ? "bg-gain/15 text-gain" : "bg-loss/15 text-loss"
+                                t.side === "BUY"
+                                  ? "bg-gain/15 text-gain"
+                                  : "bg-loss/15 text-loss"
                               }`}
                             >
                               {t.side === "BUY" ? "MUA" : "BÁN"}
                             </span>
+                            {t.trigger === "STOP_LOSS" && (
+                              <span className="rounded bg-loss/15 px-1 py-0.5 text-[9.5px] font-bold text-loss">
+                                SL
+                              </span>
+                            )}
+                            {t.trigger === "TAKE_PROFIT" && (
+                              <span className="rounded bg-gain/15 px-1 py-0.5 text-[9.5px] font-bold text-gain">
+                                TP
+                              </span>
+                            )}
                             <span className="text-ink font-medium">{fmt(t.quantity)}</span>
                             <span className="text-muted">@ {fmt(t.price)}</span>
                           </div>
                           <div className="text-right shrink-0">
                             {t.pnlPct != null ? (
-                              <span className={t.pnlPct >= 0 ? "text-gain font-semibold" : "text-loss font-semibold"}>
+                              <span
+                                className={
+                                  t.pnlPct >= 0
+                                    ? "text-gain font-semibold"
+                                    : "text-loss font-semibold"
+                                }
+                              >
                                 {signedPctVi(t.pnlPct, 1)}
                               </span>
                             ) : (
@@ -893,33 +1311,38 @@ export default function ReplayStudioPage() {
 
       {/* TAB 2: PERSONAL REPLAY HISTORY */}
       {pageTab === "history" && (
-        <section aria-label="Lịch sử phòng tập nến của bạn" className="flex-1 flex flex-col">
+        <section aria-label="Lịch sử phòng tập nến của bạn" className="flex-1 flex flex-col overflow-y-auto">
           {historyRes.data && (
-            <div className="px-5 py-3 border-b border-line bg-paper/45 flex flex-wrap items-center gap-6 text-[12.5px]">
-              <span>
-                Tổng số ván:{" "}
-                <strong className="font-mono text-ink tnum">{historyRes.data.totalRuns}</strong>
+            <div className="px-5 py-3 border-b border-line bg-paper/45 flex flex-wrap items-center justify-between gap-4 text-[12.5px]">
+              <div className="flex flex-wrap items-center gap-6">
+                <span>
+                  Tổng số ván:{" "}
+                  <strong className="font-mono text-ink tnum">{historyRes.data.totalRuns}</strong>
+                </span>
+                {historyRes.data.bestReturnPct != null && (
+                  <span>
+                    Thành tích tốt nhất:{" "}
+                    <strong className="font-mono text-gain tnum">
+                      {signedPctVi(historyRes.data.bestReturnPct, 2)}
+                    </strong>
+                  </span>
+                )}
+                {historyRes.data.avgAlphaPct != null && (
+                  <span>
+                    Alpha TB vs Buy &amp; Hold:{" "}
+                    <strong
+                      className={`font-mono tnum ${
+                        historyRes.data.avgAlphaPct >= 0 ? "text-gain" : "text-loss"
+                      }`}
+                    >
+                      {signedPctVi(historyRes.data.avgAlphaPct, 2)}
+                    </strong>
+                  </span>
+                )}
+              </div>
+              <span className="font-mono text-[11px] text-muted">
+                Hiển thị {historyRes.data.visibleCount} / {historyRes.data.totalRuns} (Giới hạn gói {historyRes.data.planCode}: {historyRes.data.historyLimit})
               </span>
-              {historyRes.data.bestReturnPct != null && (
-                <span>
-                  Thành tích tốt nhất:{" "}
-                  <strong className="font-mono text-gain tnum">
-                    {signedPctVi(historyRes.data.bestReturnPct, 2)}
-                  </strong>
-                </span>
-              )}
-              {historyRes.data.avgAlphaPct != null && (
-                <span>
-                  Alpha TB vs Buy &amp; Hold:{" "}
-                  <strong
-                    className={`font-mono tnum ${
-                      historyRes.data.avgAlphaPct >= 0 ? "text-gain" : "text-loss"
-                    }`}
-                  >
-                    {signedPctVi(historyRes.data.avgAlphaPct, 2)}
-                  </strong>
-                </span>
-              )}
             </div>
           )}
 
@@ -928,7 +1351,7 @@ export default function ReplayStudioPage() {
               <History className="h-8 w-8 text-muted" strokeWidth={1.5} aria-hidden="true" />
               <p className="text-[13.5px] font-medium text-ink">Chưa có ván thực tập nào được lưu</p>
               <p className="text-[12px] text-secondary max-w-sm">
-                Hoàn thành 1 ván ở tab Thực chiến (hoặc bấm Chốt ván &amp; Lật bài) để xem bảng chấm điểm lưu tại đây.
+                Đi trọn vẹn 100% số phiên ở tab Thực chiến để nhận hạng S/A/B/C/D và ghi danh lên Top điểm cao.
               </p>
             </div>
           ) : (
@@ -951,24 +1374,32 @@ export default function ReplayStudioPage() {
                     <tr key={r.id} className="hover:bg-soft/60">
                       <td className="py-2.5 pl-5 pr-3">
                         <span
-                          className={`inline-grid h-6 w-6 place-items-center rounded-[5px] border text-[11.5px] font-bold ${
-                            GRADE_STYLE[r.grade] ?? GRADE_STYLE.B
-                          }`}
+                          className={`inline-grid h-6 min-w-[24px] px-1.5 place-items-center rounded-[5px] border font-bold ${
+                            r.forfeited ? "text-[10px]" : "text-[11.5px]"
+                          } ${GRADE_STYLE[r.grade] ?? GRADE_STYLE.B}`}
                         >
-                          {r.grade}
+                          {r.forfeited ? "Bỏ cuộc" : r.grade}
                         </span>
                       </td>
                       <td className="py-2.5 px-3 font-bold text-ink">{r.symbol}</td>
                       <td className="py-2.5 px-3 text-secondary">
                         {fmtFullDateVi(r.startDate)} – {fmtFullDateVi(r.endDate)}
                       </td>
-                      <td className={`py-2.5 px-3 text-right font-semibold ${r.returnPct >= 0 ? "text-gain" : "text-loss"}`}>
+                      <td
+                        className={`py-2.5 px-3 text-right font-semibold ${
+                          r.returnPct >= 0 ? "text-gain" : "text-loss"
+                        }`}
+                      >
                         {signedPctVi(r.returnPct, 2)}
                       </td>
                       <td className="py-2.5 px-3 text-right text-secondary">
                         {signedPctVi(r.buyHoldPct, 2)}
                       </td>
-                      <td className={`py-2.5 px-3 text-right font-semibold ${r.alphaPct >= 0 ? "text-gain" : "text-loss"}`}>
+                      <td
+                        className={`py-2.5 px-3 text-right font-semibold ${
+                          r.alphaPct >= 0 ? "text-gain" : "text-loss"
+                        }`}
+                      >
                         {signedPctVi(r.alphaPct, 2)}
                       </td>
                       <td className="py-2.5 px-3 text-right text-loss">
@@ -979,6 +1410,24 @@ export default function ReplayStudioPage() {
                   ))}
                 </tbody>
               </table>
+
+              {historyRes.data.lockedOlderCount > 0 && (
+                <div className="px-5 py-3.5 border-t border-line bg-paper/55 flex flex-wrap items-center justify-between gap-3 text-[12px]">
+                  <span className="text-secondary flex items-center gap-2">
+                    <Lock className="h-3.5 w-3.5 text-gold" aria-hidden="true" />
+                    <span>
+                      Còn <strong className="text-ink">{historyRes.data.lockedOlderCount}</strong> ván cũ hơn đang được lưu trữ. Nâng cấp Pro để xem toàn bộ lịch sử.
+                    </span>
+                  </span>
+                  <Link
+                    to="/billing"
+                    className="inline-flex items-center gap-1 font-semibold text-mineral hover:underline"
+                  >
+                    <span>Nâng cấp Pro</span>
+                    <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </Link>
+                </div>
+              )}
             </div>
           )}
         </section>
@@ -986,13 +1435,19 @@ export default function ReplayStudioPage() {
 
       {/* TAB 3: REPLAY LEADERBOARD */}
       {pageTab === "leaderboard" && (
-        <section aria-label="Bảng xếp hạng Phòng tập Nến" className="flex-1 flex flex-col">
+        <section aria-label="Bảng xếp hạng Phòng tập Nến" className="flex-1 flex flex-col overflow-y-auto">
+          <div className="px-5 py-2.5 border-b border-line bg-paper/45 flex flex-wrap items-center justify-between gap-2 text-[12px] text-secondary">
+            <span>
+              Chỉ ghi nhận các ván <strong className="text-ink">hoàn thành 100% số phiên</strong>, có tối thiểu{" "}
+              <strong className="text-ink">2 lệnh khớp</strong> và được đối soát từng bước từ server (loại trừ ván bỏ cuộc sớm).
+            </span>
+          </div>
           {!lbRes.data || lbRes.data.entries.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center p-12 text-center space-y-2">
               <Trophy className="h-8 w-8 text-gold" strokeWidth={1.5} aria-hidden="true" />
-              <p className="text-[13.5px] font-medium text-ink">Chưa có kỷ lục Phòng tập Nến nào</p>
+              <p className="text-[13.5px] font-medium text-ink">Chưa có kỷ lục Phòng tập Nến hợp lệ</p>
               <p className="text-[12px] text-secondary max-w-sm">
-                Hoàn thành ván tập với ít nhất 2 lệnh khớp để ghi danh lên bảng điểm cao toàn sàn.
+                Hoàn thành trọn vẹn 100% ván tập với ít nhất 2 lệnh khớp để ghi danh lên bảng điểm cao toàn sàn.
               </p>
             </div>
           ) : (
@@ -1024,12 +1479,21 @@ export default function ReplayStudioPage() {
                         </Link>
                       </td>
                       <td className="py-2.5 px-3 font-mono tnum text-secondary">
-                        <strong className="text-ink">{e.symbol}</strong> · {fmtFullDateVi(e.startDate)}–{fmtFullDateVi(e.endDate)}
+                        <strong className="text-ink">{e.symbol}</strong> ·{" "}
+                        {fmtFullDateVi(e.startDate)}–{fmtFullDateVi(e.endDate)}
                       </td>
-                      <td className={`py-2.5 px-3 text-right font-mono font-semibold tnum ${e.returnPct >= 0 ? "text-gain" : "text-loss"}`}>
+                      <td
+                        className={`py-2.5 px-3 text-right font-mono font-semibold tnum ${
+                          e.returnPct >= 0 ? "text-gain" : "text-loss"
+                        }`}
+                      >
                         {signedPctVi(e.returnPct, 2)}
                       </td>
-                      <td className={`py-2.5 px-3 text-right font-mono font-semibold tnum ${e.alphaPct >= 0 ? "text-gain" : "text-loss"}`}>
+                      <td
+                        className={`py-2.5 px-3 text-right font-mono font-semibold tnum ${
+                          e.alphaPct >= 0 ? "text-gain" : "text-loss"
+                        }`}
+                      >
                         {signedPctVi(e.alphaPct, 2)}
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono tnum text-loss">
@@ -1052,6 +1516,13 @@ export default function ReplayStudioPage() {
           )}
         </section>
       )}
+
+      {/* Rules, Grading & Plan Comparison Modal */}
+      <ReplayRulesModal
+        isOpen={rulesOpen}
+        planCode={planCode}
+        onClose={() => setRulesOpen(false)}
+      />
     </div>
   )
 }

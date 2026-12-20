@@ -1,8 +1,9 @@
 /**
- * Layer 1 + Layer 2 + Layer 3 Verification for Phase 4 (Market Replay Studio):
- * - L1: Server-side HOSE T+2.5 settlement lock, 0.15% fee + 0.1% sell tax, PnL, Alpha, Max DD, Grade
- * - L2: Signed HMAC sessionToken verification & tamper rejection
- * - L3: Express routes /api/v1/replay/{session,complete,history,leaderboard} + 401/403 guards
+ * Layer 1 + Layer 2 + Layer 3 Verification for Server-Authoritative Market Replay Studio:
+ * - L1: Plan tiering rules (FREE/PRO/PREMIUM), ICT day reset window, S/A/B/C/D grading
+ * - L2: Strict anti-cheat (0 future candles leaked in network, T+2.5 lock, single-use lock 409,
+ *       forfeit excluded from leaderboard, FREE 403 tier gates + 429 3/day cap, cross-user 403)
+ * - L3: PRO tier unlocks CRASH_2022 + 60P + server-side auto SL/TP + 100% completion leaderboard entry
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -12,9 +13,12 @@ const jwt = require('jsonwebtoken');
 
 const { config } = require('../../dist/config');
 const prisma = require('../../dist/config/database').default;
+const { billingService } = require('../../dist/modules/billing/billing.service');
 const {
-  evaluateReplayTrades,
-  verifyReplayToken,
+  computeReplayGrade,
+  getPlanReplayRules,
+  resolveIctDayWindow,
+  _resetLocalReplayStoresForTest,
 } = require('../../dist/modules/replay/replay.service');
 const replayRoutes = require('../../dist/modules/replay/replay.routes').default;
 
@@ -22,58 +26,51 @@ function signToken(userId) {
   return jwt.sign({ userId }, config.jwt.accessSecret, { expiresIn: '1h' });
 }
 
-test('L1 Replay evaluator: enforces HOSE T+2.5 lock, fees, taxes, alpha vs buy-and-hold, and grade', () => {
-  // 10 candles: warmup = 2 (bars 0..1), playable = bars 2..9
-  const prices = [10000, 10000, 20000, 21000, 24000, 24000, 22000, 20000, 19000, 18000];
-  const candles = prices.map((close) => ({ close }));
+test('L1 Replay plan rules, ICT day boundary, and S/A/B/C/D grading', () => {
+  const free = getPlanReplayRules('FREE');
+  assert.equal(free.dailyLimit, 3);
+  assert.deepEqual(free.allowedModes, ['RANDOM']);
+  assert.deepEqual(free.allowedBarLengths, [40]);
+  assert.equal(free.allowSltp, false);
+  assert.equal(free.historyLimit, 5);
 
-  // Buy 20,000 shares @ 20,000 on bar 2 (400M VND + 600k fee)
-  // Attempt to sell on bar 3 (T+1) -> MUST be rejected by T+2.5 lock!
-  // Sell on bar 4 (T+2) @ 24,000 -> succeeds (+80M gross minus fees/tax -> ~+7.8% total return vs Buy&Hold -10%)
-  const res = evaluateReplayTrades({
-    candles,
-    warmupBars: 2,
-    trades: [
-      { barIndex: 2, side: 'BUY', quantity: 20_000 },
-      { barIndex: 3, side: 'SELL', quantity: 20_000 }, // Locked T+1!
-      { barIndex: 4, side: 'SELL', quantity: 20_000 }, // Unlocked T+2!
-    ],
-    startingCash: 1_000_000_000,
-  });
+  const pro = getPlanReplayRules('PRO');
+  assert.equal(pro.dailyLimit, null);
+  assert.deepEqual(pro.allowedBarLengths, [40, 60, 90]);
+  assert.equal(pro.allowSltp, true);
+  assert.equal(pro.allowSectorFilter, false);
 
-  assert.equal(res.executedTrades.length, 2);
-  assert.equal(res.executedTrades[0].side, 'BUY');
-  assert.equal(res.executedTrades[1].side, 'SELL');
-  assert.equal(res.executedTrades[1].barIndex, 4);
-  assert.equal(res.endingShares, 0);
-  assert.ok(res.returnPct > 7.5 && res.returnPct < 8.0);
-  assert.equal(res.buyHoldPct, -10);
-  assert.ok(res.alphaPct > 17.5);
-  assert.equal(res.winRate, 100);
-  // Bar 2 entry pays 0.15% fee on 400M VND (600k VND / 1B VND = -0.06% initial NAV drawdown)
-  assert.equal(res.maxDrawdownPct, -0.06);
+  const prem = getPlanReplayRules('PREMIUM');
+  assert.equal(prem.allowSectorFilter, true);
+  assert.equal(prem.historyLimit, 100);
+
+  const day = resolveIctDayWindow(new Date('2026-12-20T17:30:00.000Z')); // 00:30 ICT Dec 21
+  assert.equal(day.dayKeyIct, '2026-12-21');
+
+  assert.equal(computeReplayGrade({ returnPct: 18, alphaPct: 7, maxDrawdownPct: -5, totalTrades: 4 }), 'S');
+  assert.equal(computeReplayGrade({ returnPct: 10, alphaPct: 1, maxDrawdownPct: -8, totalTrades: 4 }), 'A');
+  assert.equal(computeReplayGrade({ returnPct: 0, alphaPct: 0, maxDrawdownPct: -2, totalTrades: 0 }), 'C');
+  assert.equal(computeReplayGrade({ returnPct: -12, alphaPct: -15, maxDrawdownPct: -18, totalTrades: 3 }), 'D');
 });
 
-test('L2 Replay token tamper detection rejects forged tokens', () => {
-  assert.throws(() => verifyReplayToken('forged.token'), { code: 'INVALID_REPLAY_TOKEN' });
-});
+test('L2+L3 Server-Authoritative Anti-Cheat, FREE Tier Gates (403/429), Forfeit Exclusion, and PRO Auto SL/TP', async () => {
+  _resetLocalReplayStoresForTest();
 
-test('L3 Replay HTTP routes: start blind session, reject cross-user complete (403), verify & persist run', async () => {
-  const userA = '55555555-5555-4555-8555-555555555555';
-  const userB = '66666666-6666-4666-8666-666666666666';
-  const tokenA = signToken(userA);
-  const tokenB = signToken(userB);
+  const freeUser = '55555555-5555-4555-8555-555555555555';
+  const proUser = '66666666-6666-4666-8666-666666666666';
+  const tokenFree = signToken(freeUser);
+  const tokenPro = signToken(proUser);
   const savedRuns = [];
 
-  // Generate 240 daily bars (150 warmup + 40 playable + buffer)
-  const mockBars = Array.from({ length: 240 }, (_, i) => {
+  // 260 daily bars with rising prices so TP triggers predictably after T+2 unlocks
+  const mockBars = Array.from({ length: 260 }, (_, i) => {
     const d = new Date(Date.UTC(2024, 0, 1 + i));
-    const px = 25000 + i * 100;
+    const px = 20000 + i * 250;
     return {
       time: d,
       open: px - 100,
-      high: px + 200,
-      low: px - 200,
+      high: px + 300,
+      low: px - 250,
       close: px,
       volume: 1_500_000,
     };
@@ -86,15 +83,32 @@ test('L3 Replay HTTP routes: start blind session, reject cross-user complete (40
     ohlcvFindMany: prisma.ohlcv.findMany,
     replayCreate: prisma.marketReplayRun.create,
     replayFindMany: prisma.marketReplayRun.findMany,
+    replayCount: prisma.marketReplayRun.count,
     notifCreate: prisma.notification.create,
+    getTokenMeter: billingService.getTokenMeterSnapshot.bind(billingService),
   };
+
+  billingService.getTokenMeterSnapshot = async (uid) => ({
+    planCode: uid === proUser ? 'PRO' : 'FREE',
+    planDisplayName: uid === proUser ? 'Pro' : 'Free',
+    weekKeyIct: '2026-W51',
+    usedEffectiveTokens: 0,
+    weeklyQuotaTokens: uid === proUser ? 2_200_000 : 187_500,
+    usedPct: 0,
+    remainingPct: 100,
+    nextResetAtIso: new Date().toISOString(),
+    secondsUntilReset: 3600,
+    cacheSavingsPct: 0,
+    turnCount: 0,
+    subscriptionEndsAtIso: null,
+  });
 
   prisma.user.findUnique = async ({ where }) => ({
     id: where.id,
     status: 'ACTIVE',
     role: 'USER',
   });
-  prisma.$queryRaw = async () => [{ symbol: 'HPG', cnt: 240 }];
+  prisma.$queryRaw = async () => [{ symbol: 'HPG', cnt: 260 }];
   prisma.stock.findUnique = async () => ({
     symbol: 'HPG',
     name: 'Tập đoàn Hòa Phát',
@@ -103,6 +117,8 @@ test('L3 Replay HTTP routes: start blind session, reject cross-user complete (40
   });
   prisma.ohlcv.findMany = async () => mockBars;
   prisma.notification.create = async () => ({ id: 'n1' });
+  prisma.marketReplayRun.count = async ({ where }) =>
+    savedRuns.filter((r) => r.userId === where.userId).length;
   prisma.marketReplayRun.create = async ({ data }) => {
     const row = {
       id: `run-${savedRuns.length + 1}`,
@@ -112,11 +128,20 @@ test('L3 Replay HTTP routes: start blind session, reject cross-user complete (40
     savedRuns.push(row);
     return row;
   };
-  prisma.marketReplayRun.findMany = async () =>
-    savedRuns.map((r) => ({
+  prisma.marketReplayRun.findMany = async ({ where }) => {
+    let list = [...savedRuns];
+    if (where?.userId) list = list.filter((r) => r.userId === where.userId);
+    if (where?.totalTrades?.gte != null) list = list.filter((r) => r.totalTrades >= where.totalTrades.gte);
+    if (where?.grade?.in) list = list.filter((r) => where.grade.in.includes(r.grade));
+    return list.map((r) => ({
       ...r,
-      user: { id: userA, displayName: 'Nguyễn Minh Quân', email: 'qa@aiinvest.local' },
+      user: {
+        id: r.userId,
+        displayName: r.userId === proUser ? 'Pro Trader' : 'Free Trader',
+        email: 'trader@aiinvest.local',
+      },
     }));
+  };
 
   const app = express();
   app.use(express.json());
@@ -127,51 +152,199 @@ test('L3 Replay HTTP routes: start blind session, reject cross-user complete (40
   const base = `http://127.0.0.1:${port}/api/v1/replay`;
 
   try {
-    // 1. Start blind session
-    const startRes = await fetch(`${base}/session`, {
+    // 1. FREE tier gates: CRASH_2022 & 60P MUST fail with 403 PLAN_UPGRADE_REQUIRED
+    const blockedMode = await fetch(`${base}/session`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${tokenA}`, 'Content-Type': 'application/json' },
+      headers: { Authorization: `Bearer ${tokenFree}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'CRASH_2022', barsToPlay: 40 }),
+    });
+    assert.equal(blockedMode.status, 403);
+    assert.equal((await blockedMode.json()).code, 'PLAN_UPGRADE_REQUIRED');
+
+    const blockedLen = await fetch(`${base}/session`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenFree}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'RANDOM', barsToPlay: 60 }),
+    });
+    assert.equal(blockedLen.status, 403);
+
+    // 2. FREE starts allowed 40P RANDOM session -> ZERO future candles leaked!
+    const startFree = await fetch(`${base}/session`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenFree}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ mode: 'RANDOM', barsToPlay: 40 }),
     });
-    assert.equal(startRes.status, 201);
-    const session = await startRes.json();
-    assert.equal(session.mysteryCode, 'HOSE-???');
-    assert.equal(session.isBlind, true);
-    assert.equal(session.candles.length, 190);
+    assert.equal(startFree.status, 201);
+    const freePayload = await startFree.json();
+    assert.equal(freePayload.session.mysteryCode, 'HOSE-???');
+    // Strictly 150 warmup + 1 current bar = 151 candles (39 future bars stay hidden on server!)
+    assert.equal(freePayload.session.candles.length, 151);
+    assert.equal(freePayload.session.totalBars, 190);
+    assert.equal(freePayload.entitlements.dailyRemaining, 2);
 
-    // 2. Cross-user complete MUST fail with 403
-    const hijackRes = await fetch(`${base}/complete`, {
+    const freeSessId = freePayload.session.sessionId;
+
+    // 3. Cross-user hijack MUST return 403
+    const hijack = await fetch(`${base}/session/${freeSessId}/step`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${tokenB}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sessionToken: session.sessionToken, trades: [] }),
+      headers: { Authorization: `Bearer ${tokenPro}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ steps: 1 }),
     });
-    assert.equal(hijackRes.status, 403);
+    assert.equal(hijack.status, 403);
 
-    // 3. Owner completes with valid buy/sell trades -> server reveals HPG + grades run
-    const doneRes = await fetch(`${base}/complete`, {
+    // 4. FREE SL/TP MUST fail with 403 PLAN_UPGRADE_REQUIRED
+    const freeSltp = await fetch(`${base}/session/${freeSessId}/sltp`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${tokenFree}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ stopLossPrice: 10000, takeProfitPrice: 90000 }),
+    });
+    assert.equal(freeSltp.status, 403);
+
+    // 5. Server-authoritative BUY + T+2.5 lock + Step + SELL
+    const buyRes = await fetch(`${base}/session/${freeSessId}/order`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${tokenA}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        sessionToken: session.sessionToken,
-        trades: [
-          { barIndex: 152, side: 'BUY', quantity: 10000 },
-          { barIndex: 170, side: 'SELL', quantity: 10000 },
-        ],
-      }),
+      headers: { Authorization: `Bearer ${tokenFree}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ side: 'BUY', quantity: 5000 }),
     });
-    assert.equal(doneRes.status, 201);
-    const done = await doneRes.json();
-    assert.equal(done.reveal.symbol, 'HPG');
-    assert.equal(done.run.totalTrades, 2);
-    assert.ok(done.run.returnPct > 0);
-    assert.equal(savedRuns.length, 1);
+    assert.equal(buyRes.status, 201);
+    const buyJson = await buyRes.json();
+    assert.equal(buyJson.state.shares, 5000);
+    assert.equal(buyJson.state.sellableShares, 0);
+    assert.equal(buyJson.state.pendingT2Shares, 5000);
 
-    // 4. History & leaderboard return saved run
-    const histRes = await fetch(`${base}/history`, {
-      headers: { Authorization: `Bearer ${tokenA}` },
+    // Immediate sell blocked by T+2.5
+    const blockedSell = await fetch(`${base}/session/${freeSessId}/order`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenFree}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ side: 'SELL', quantity: 5000 }),
     });
-    assert.equal(histRes.status, 200);
-    assert.equal((await histRes.json()).totalRuns, 1);
+    assert.equal(blockedSell.status, 400);
+    assert.equal((await blockedSell.json()).code, 'T2_SETTLEMENT_LOCKED');
+
+    // Step +2 bars -> receives ONLY 2 newly revealed candles, unlocks shares
+    const step2 = await fetch(`${base}/session/${freeSessId}/step`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenFree}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ steps: 2 }),
+    });
+    assert.equal(step2.status, 200);
+    const step2Json = await step2.json();
+    assert.equal(step2Json.newCandles.length, 2);
+    assert.equal(step2Json.state.sellableShares, 5000);
+
+    // Sell succeeds
+    const sellRes = await fetch(`${base}/session/${freeSessId}/order`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenFree}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ side: 'SELL', quantity: 5000 }),
+    });
+    assert.equal(sellRes.status, 201);
+
+    // 6. Forfeit mid-game -> reveals remainingCandles, grade='FORFEIT', EXCLUDED from leaderboard, single-use 409!
+    const forfeitRes = await fetch(`${base}/session/${freeSessId}/forfeit`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenFree}` },
+    });
+    assert.equal(forfeitRes.status, 200);
+    const forfeitJson = await forfeitRes.json();
+    assert.equal(forfeitJson.completion.forfeited, true);
+    assert.equal(forfeitJson.completion.qualifiedForLeaderboard, false);
+    assert.equal(forfeitJson.completion.run.grade, 'FORFEIT');
+    assert.equal(forfeitJson.remainingCandles.length, 37);
+
+    // Second forfeit / step on finished session MUST return 409
+    const replayAttack = await fetch(`${base}/session/${freeSessId}/forfeit`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenFree}` },
+    });
+    assert.equal(replayAttack.status, 409);
+
+    // Leaderboard MUST NOT include forfeited run even though it had 2 trades
+    const lbAfterForfeit = await (await fetch(`${base}/leaderboard`)).json();
+    assert.equal(lbAfterForfeit.entries.length, 0);
+
+    // 7. FREE daily cap: start 2nd and 3rd sessions succeed, 4th MUST fail with 429!
+    const s2 = await fetch(`${base}/session`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenFree}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'RANDOM', barsToPlay: 40 }),
+    });
+    assert.equal(s2.status, 201);
+    const s3 = await fetch(`${base}/session`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenFree}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'RANDOM', barsToPlay: 40 }),
+    });
+    assert.equal(s3.status, 201);
+    const s4 = await fetch(`${base}/session`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenFree}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'RANDOM', barsToPlay: 40 }),
+    });
+    assert.equal(s4.status, 429);
+    assert.equal((await s4.json()).code, 'DAILY_REPLAY_LIMIT_REACHED');
+
+    // 8. PRO user unlocks CRASH_2022 + 40P/60P + server-side auto Take-Profit + 100% completion leaderboard entry!
+    const startPro = await fetch(`${base}/session`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenPro}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'CRASH_2022', barsToPlay: 40 }),
+    });
+    assert.equal(startPro.status, 201);
+    const proPayload = await startPro.json();
+    const proSessId = proPayload.session.sessionId;
+    const entryClose = proPayload.session.candles[proPayload.session.candles.length - 1].close;
+
+    const proBuy = await fetch(`${base}/session/${proSessId}/order`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenPro}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ side: 'BUY', quantity: 10000 }),
+    });
+    assert.equal(proBuy.status, 201);
+
+    // Set Take-Profit slightly above entry so it auto-triggers once T+2 settles
+    const tpRes = await fetch(`${base}/session/${proSessId}/sltp`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${tokenPro}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ stopLossPrice: entryClose - 5000, takeProfitPrice: entryClose + 500 }),
+    });
+    assert.equal(tpRes.status, 200);
+
+    // Step +5 bars -> auto Take-Profit MUST trigger after T+2 unlocks!
+    const proStep5 = await fetch(`${base}/session/${proSessId}/step`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenPro}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ steps: 5 }),
+    });
+    assert.equal(proStep5.status, 200);
+    const proStep5Json = await proStep5.json();
+    assert.equal(proStep5Json.autoTriggeredEvents.length, 1);
+    assert.equal(proStep5Json.autoTriggeredEvents[0].trigger, 'TAKE_PROFIT');
+    assert.equal(proStep5Json.state.shares, 0);
+
+    // Step through remaining bars to 100% completion -> auto-grades and enters leaderboard!
+    let finalCompletion = null;
+    for (let k = 0; k < 10; k++) {
+      const r = await fetch(`${base}/session/${proSessId}/step`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tokenPro}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ steps: 5 }),
+      });
+      assert.equal(r.status, 200);
+      const j = await r.json();
+      if (j.completion) {
+        finalCompletion = j.completion;
+        break;
+      }
+    }
+    assert.ok(finalCompletion, 'PRO session should auto-complete at 100% bars');
+    assert.equal(finalCompletion.forfeited, false);
+    assert.equal(finalCompletion.qualifiedForLeaderboard, true);
+    assert.ok(['S', 'A', 'B', 'C', 'D'].includes(finalCompletion.run.grade));
+
+    const lbAfterPro = await (await fetch(`${base}/leaderboard`)).json();
+    assert.equal(lbAfterPro.entries.length, 1);
+    assert.equal(lbAfterPro.entries[0].displayName, 'Pro Trader');
   } finally {
     await new Promise((resolve) => server.close(resolve));
     prisma.user.findUnique = originals.userFindUnique;
@@ -180,6 +353,8 @@ test('L3 Replay HTTP routes: start blind session, reject cross-user complete (40
     prisma.ohlcv.findMany = originals.ohlcvFindMany;
     prisma.marketReplayRun.create = originals.replayCreate;
     prisma.marketReplayRun.findMany = originals.replayFindMany;
+    prisma.marketReplayRun.count = originals.replayCount;
     prisma.notification.create = originals.notifCreate;
+    billingService.getTokenMeterSnapshot = originals.getTokenMeter;
   }
 });
