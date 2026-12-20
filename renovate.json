@@ -1,0 +1,47 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended"
+  ],
+  "timezone": "Asia/Ho_Chi_Minh",
+  "schedule": [
+    "before 09:00 on monday"
+  ],
+  "prConcurrentLimit": 3,
+  "prHourlyLimit": 2,
+  "labels": [
+    "dependencies",
+    "automated"
+  ],
+  "packageRules": [
+    {
+      "description": "Group non-major GitHub Actions updates into one weekly PR",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "github-actions"
+    },
+    {
+      "description": "Group backend non-major npm dependencies",
+      "matchFileNames": ["back-end/package.json"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "backend-npm-minor"
+    },
+    {
+      "description": "Group frontend non-major npm dependencies",
+      "matchFileNames": ["front-end/package.json"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "frontend-npm-minor"
+    },
+    {
+      "description": "Group Python non-major dependencies for AI Engine",
+      "matchFileNames": ["ai-engine/requirements.txt"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "ai-engine-python-minor"
+    },
+    {
+      "description": "Keep major updates separated for explicit review (never auto-merge)",
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    }
+  ]
+}
