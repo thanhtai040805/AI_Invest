@@ -1,0 +1,23 @@
+title = "AIInvest Gitleaks Secret Scanning Policy"
+
+# Inherit all upstream Gitleaks detection rules (AWS, GitHub, AI API keys,
+# private keys, JWT secrets, DB/Redis URLs with real credentials, etc.).
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allow documented env templates, lockfile integrity hashes, and offline unit-test fixtures only"
+paths = [
+  '''(^|/)\.env(\.[^/]+)?\.example$''',
+  '''(^|/)package-lock\.json$''',
+  '''(^|/)graphify-out/''',
+  '''^back-end/tests/''',
+  '''^front-end/tests/''',
+  '''^ai-engine/tests/''',
+]
+regexes = [
+  '''ci_postgres_password''',
+  '''ci-ephemeral-(access|refresh)-secret-do-not-use-in-prod-123456''',
+  '''change-me-to-a-strong-''',
+  '''aiinvest_(db|redis|rabbit|sag)_.*(change_me|local_only)''',
+]

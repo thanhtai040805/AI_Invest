@@ -7,6 +7,11 @@ on:
         description: Full commit SHA whose CI passed and images were published
         required: true
         type: string
+      verify_signatures:
+        description: Verify Cosign keyless OIDC signatures on all 5 GHCR images before deploying
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -29,10 +34,15 @@ jobs:
         with:
           ref: ${{ inputs.commit_sha }}
       - uses: docker/setup-buildx-action@v3
-      - name: Verify requested commit and all release images
+      - name: Install Cosign (Sigstore — Go)
+        if: ${{ inputs.verify_signatures }}
+        uses: sigstore/cosign-installer@v3.8.1
+
+      - name: Verify requested commit, release images, and Cosign OIDC signatures
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           COMMIT_SHA: ${{ inputs.commit_sha }}
+          VERIFY_SIGNATURES: ${{ inputs.verify_signatures }}
         run: |
           set -euo pipefail
           [[ "$COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]]
@@ -40,8 +50,18 @@ jobs:
           echo "$GH_TOKEN" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
           docker buildx version >/dev/null
           for image in aiinvest-backend aiinvest-sag-api aiinvest-ai-engine aiinvest-frontend aiinvest-nginx; do
-            docker buildx imagetools inspect "ghcr.io/thanhtai040805/${image}:${COMMIT_SHA}" >/dev/null
+            ref="ghcr.io/thanhtai040805/${image}:${COMMIT_SHA}"
+            docker buildx imagetools inspect "$ref" >/dev/null
+            if [[ "$VERIFY_SIGNATURES" == "true" ]]; then
+              echo "Verifying Cosign OIDC signature for $ref ..."
+              cosign verify \
+                --certificate-identity "https://github.com/thanhtai040805/AI_Invest/.github/workflows/ci.yml@refs/heads/main" \
+                --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+                "$ref" >/dev/null
+            fi
           done
+          echo "All 5 release images verified for commit $COMMIT_SHA"
+
       - name: Configure pinned SSH access
         env:
           VPS_SSH_KEY: ${{ secrets.AIINVEST_VPS_SSH_KEY }}
@@ -53,6 +73,7 @@ jobs:
           chmod 600 "$HOME/.ssh/aiinvest_deploy"
           printf '%s\n' "$VPS_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
           chmod 600 "$HOME/.ssh/known_hosts"
+
       - name: Deploy release
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}

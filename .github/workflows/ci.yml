@@ -17,7 +17,7 @@ jobs:
   # ── 0. Change Detection (Path Filtering) ────────────────────────────────────
   # On pull requests, detects which subsystems actually changed so untouched
   # jobs skip heavy builds in ~3s while still returning `success` for required
-  # GitHub branch-protection checks. On pushes to `main` or CI config edits,
+  # GitHub branch-protection checks. On pushes to `main` or CI/security edits,
   # all jobs run 100% full verification.
   changes:
     name: Detect changed subsystems
@@ -45,9 +45,73 @@ jobs:
               - '.env.example'
               - 'nginx/**'
             ci:
-              - '.github/workflows/ci.yml'
+              - '.github/workflows/**'
+              - '.gitleaks.toml'
 
-  # ── 1. Backend Build & Fast Unit/Service Suites (Required Check) ───────────
+  # ── 1. DevSecOps Gate: Gitleaks Secret Scan + Trivy Filesystem/IaC Scan ────
+  # Both tools are fast single-binary Go security scanners (0 MB RAM on VPS).
+  # Gitleaks hard-fails on any leaked credential; Trivy publishes a live CVE
+  # and Dockerfile/Compose misconfiguration report into GitHub Step Summary.
+  security-scan:
+    name: DevSecOps secret and filesystem scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install pinned Gitleaks (Go binary)
+        run: |
+          set -euo pipefail
+          GITLEAKS_VERSION="8.24.2"
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -o /tmp/gitleaks.tar.gz
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+          sudo install -m 0755 /tmp/gitleaks /usr/local/bin/gitleaks
+          gitleaks version
+
+      - name: Scan PR commits for leaked secrets (Gitleaks — hard fail)
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          gitleaks git \
+            --log-opts="${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}" \
+            --config .gitleaks.toml \
+            --redact \
+            --verbose
+
+      - name: Scan working tree for leaked secrets on main (Gitleaks — hard fail)
+        if: github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          gitleaks detect \
+            --source . \
+            --no-git \
+            --config .gitleaks.toml \
+            --redact \
+            --verbose
+
+      - name: Scan dependencies and IaC configs (Trivy FS — Go)
+        uses: aquasecurity/trivy-action@0.30.0
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          scanners: 'vuln,misconfig'
+          severity: 'CRITICAL,HIGH'
+          ignore-unfixed: true
+          format: 'table'
+          output: 'trivy-fs-report.txt'
+          exit-code: '0'
+
+      - name: Publish Trivy FS summary to Job Summary
+        run: |
+          {
+            echo "## Trivy Filesystem & IaC Security Summary (CRITICAL/HIGH, fixed available)"
+            echo '```text'
+            head -n 120 trivy-fs-report.txt || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ── 2. Backend Build & Fast Unit/Service Suites (Required Check) ───────────
   backend:
     name: Backend build and critical tests
     needs: [changes]
@@ -83,7 +147,7 @@ jobs:
       - if: github.event_name == 'push' || needs.changes.outputs.backend == 'true' || needs.changes.outputs.ci == 'true'
         run: npm audit --omit=dev --audit-level=high
 
-  # ── 2. Real PostgreSQL 18 + Redis 7 Migration & Integration Test ───────────
+  # ── 3. Real PostgreSQL 18 + Redis 7 Migration & Integration Test ───────────
   # Ephemeral service containers mirror production DB (TimescaleDB PG18 + Redis 7).
   # Catches broken Prisma migrations, raw SQL errors, and schema drift BEFORE merge.
   backend-integration:
@@ -140,7 +204,7 @@ jobs:
       - name: Run real PostgreSQL + Redis integration smoke test
         run: npm run test:integration:ci
 
-  # ── 3. Frontend Production Build & Unit Tests (Required Check) ─────────────
+  # ── 4. Frontend Production Build & Unit Tests (Required Check) ─────────────
   frontend:
     name: Frontend production build
     needs: [changes]
@@ -177,7 +241,7 @@ jobs:
       - if: github.event_name == 'push' || needs.changes.outputs.frontend == 'true' || needs.changes.outputs.ci == 'true'
         run: npm audit --omit=dev --audit-level=high
 
-  # ── 4. AI Engine Checks & Critical Tests (Required Check) ──────────────────
+  # ── 5. AI Engine Checks & Critical Tests (Required Check) ──────────────────
   ai-engine:
     name: AI Engine build checks and critical tests
     needs: [changes]
@@ -229,7 +293,7 @@ jobs:
           tests/test_governance_institutional_vnext.py::test_shadow_mode_does_not_infer_broker_failure_but_live_mode_fails_closed
           -k "not TestDualEngineBeneishMScore"
 
-  # ── 5. Docker Compose Configuration Lint (Required Check) ──────────────────
+  # ── 6. Docker Compose Configuration Lint (Required Check) ──────────────────
   compose:
     name: Docker Compose configuration
     needs: [changes]
@@ -239,17 +303,21 @@ jobs:
       - run: docker compose --env-file .env.example config -q
       - run: AIINVEST_IMAGE_TAG=ci docker compose --env-file .env.example --profile research -f docker-compose.yml -f docker-compose.prod-vps.yml config -q
 
-  # ── 6. Parallel Matrix Image Publish (main only — 5 runners in parallel) ──
-  # Cuts release image build time from ~8m sequential down to ~2-3m parallel
-  # while keeping all 5 GHCR tags atomically pinned to `${{ github.sha }}`.
+  # ── 7. Parallel Matrix Image Publish + Trivy + Syft SBOM + Cosign Signing ──
+  # Runs 5 runners in parallel on `main`. Each image is:
+  #   1. Built & pushed to GHCR tagged with `${{ github.sha }}`
+  #   2. Scanned for OS/library CVEs by Trivy (Go)
+  #   3. Cataloged into an SPDX SBOM by Syft (Go)
+  #   4. Cryptographically signed & SBOM-attested keyless via Cosign/Sigstore OIDC (Go)
   publish-images:
-    name: Publish ${{ matrix.service }} image
+    name: Publish & sign ${{ matrix.service }} image
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [backend, backend-integration, frontend, ai-engine, compose]
+    needs: [security-scan, backend, backend-integration, frontend, ai-engine, compose]
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -291,7 +359,9 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Build and publish ${{ matrix.service }}
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: ${{ matrix.context }}
@@ -300,3 +370,51 @@ jobs:
           tags: ghcr.io/thanhtai040805/${{ matrix.image }}:${{ github.sha }}
           cache-from: type=gha,scope=${{ matrix.cache_scope }}
           cache-to: type=gha,mode=max,scope=${{ matrix.cache_scope }}
+
+      - name: Scan built image for OS & package CVEs (Trivy — Go)
+        uses: aquasecurity/trivy-action@0.30.0
+        with:
+          image-ref: ghcr.io/thanhtai040805/${{ matrix.image }}@${{ steps.build.outputs.digest }}
+          severity: 'CRITICAL,HIGH'
+          ignore-unfixed: true
+          format: 'table'
+          output: 'trivy-${{ matrix.service }}.txt'
+          exit-code: '0'
+
+      - name: Publish Trivy image report to Job Summary
+        run: |
+          {
+            echo "### Trivy Image Scan — \`${{ matrix.image }}@${{ steps.build.outputs.digest }}\`"
+            echo '```text'
+            head -n 80 "trivy-${{ matrix.service }}.txt" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Generate SPDX SBOM (Syft — Go)
+        uses: anchore/sbom-action@v0
+        with:
+          image: ghcr.io/thanhtai040805/${{ matrix.image }}@${{ steps.build.outputs.digest }}
+          format: spdx-json
+          output-file: sbom-${{ matrix.service }}.spdx.json
+          upload-artifact: false
+
+      - name: Upload SBOM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-${{ matrix.service }}-${{ github.sha }}
+          path: sbom-${{ matrix.service }}.spdx.json
+          retention-days: 30
+
+      - name: Install Cosign (Sigstore — Go)
+        uses: sigstore/cosign-installer@v3.8.1
+
+      - name: Sign immutable image digest & attach SBOM attestation (Keyless OIDC)
+        env:
+          IMAGE_DIGEST_REF: ghcr.io/thanhtai040805/${{ matrix.image }}@${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          cosign sign --yes "$IMAGE_DIGEST_REF"
+          cosign attest --yes \
+            --predicate "sbom-${{ matrix.service }}.spdx.json" \
+            --type spdxjson \
+            "$IMAGE_DIGEST_REF"
