@@ -91,7 +91,7 @@ case "$cmd" in
     toc_tmp="$(mktemp)"
     trap 'rm -f "${toc_tmp:-}"' RETURN
     set +e
-    restic dump --tag postgres-core latest /aiinvest-core.dump \
+    restic dump --no-lock --tag postgres-core latest /aiinvest-core.dump \
       | docker exec -i "$core_pg_cid" pg_restore --list >"$toc_tmp"
     pipe_rc=("${PIPESTATUS[@]}")
     set -e
