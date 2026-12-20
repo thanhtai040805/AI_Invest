@@ -122,6 +122,7 @@ jobs:
     steps:
       - name: Skip notice (no backend changes on PR)
         if: github.event_name == 'pull_request' && needs.changes.outputs.backend != 'true' && needs.changes.outputs.ci != 'true'
+        working-directory: .
         run: echo "No back-end changes in this PR — skipping heavy build while preserving required status check."
 
       - uses: actions/checkout@v4
@@ -215,6 +216,7 @@ jobs:
     steps:
       - name: Skip notice (no frontend changes on PR)
         if: github.event_name == 'pull_request' && needs.changes.outputs.frontend != 'true' && needs.changes.outputs.ci != 'true'
+        working-directory: .
         run: echo "No front-end changes in this PR — skipping heavy build while preserving required status check."
 
       - uses: actions/checkout@v4
@@ -252,6 +254,7 @@ jobs:
     steps:
       - name: Skip notice (no ai-engine changes on PR)
         if: github.event_name == 'pull_request' && needs.changes.outputs.ai_engine != 'true' && needs.changes.outputs.ci != 'true'
+        working-directory: .
         run: echo "No ai-engine changes in this PR — skipping heavy test run while preserving required status check."
 
       - uses: actions/checkout@v4
@@ -293,13 +296,15 @@ jobs:
           tests/test_governance_institutional_vnext.py::test_shadow_mode_does_not_infer_broker_failure_but_live_mode_fails_closed
           -k "not TestDualEngineBeneishMScore"
 
-  # ── 6. Docker Compose Configuration Lint (Required Check) ──────────────────
+  # ── 6. Docker Compose Configuration & Deploy Script Lint (Required Check) ──
   compose:
     name: Docker Compose configuration
     needs: [changes]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Syntax-check deployment shell scripts
+        run: bash -n scripts/deploy-vps.sh scripts/vps-deploy-gateway.sh
       - run: docker compose --env-file .env.example config -q
       - run: AIINVEST_IMAGE_TAG=ci docker compose --env-file .env.example --profile research -f docker-compose.yml -f docker-compose.prod-vps.yml config -q
 

@@ -46,7 +46,7 @@ verify_release_health() {
 
   echo "[Smoke] Checking public Arena API (Postgres + Express + Nginx end-to-end)..."
   local arena_json
-  arena_json="$(curl --retry 6 --retry-delay 3 --retry-connrefused --max-time 15 -fsS 'https://aiinvest.cloud/api/v1/arena/leaderboard?period=all&limit=1')"
+  arena_json="$(curl --retry 6 --retry-delay 3 --retry-connrefused --max-time 15 -fsS 'https://aiinvest.cloud/api/v1/arena/leaderboard?period=all&limit=5')" || return 1
   grep -q '"aiFund"' <<<"$arena_json" || {
     echo "[Smoke] Unexpected /api/v1/arena/leaderboard payload" >&2
     return 1
