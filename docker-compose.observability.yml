@@ -33,6 +33,7 @@ services:
       ZO_MEMORY_CACHE_MAX_SIZE: "64"
       ZO_MEMORY_CACHE_DATAFUSION_MAX_SIZE: "128"
       ZO_MEM_TABLE_MAX_SIZE: "32"
+      ZO_DISK_CACHE_MAX_SIZE: "256"
       ZO_TELEMETRY: "false"
     volumes:
       - openobserve_data:/data
@@ -47,12 +48,14 @@ services:
   vector:
     profiles: ["observability"]
     image: timberio/vector:0.64.0-alpine
+    command: ["--config", "/etc/vector/vector.toml"]
     mem_limit: 128m
     environment:
       OPENOBSERVE_ORG: ${OPENOBSERVE_ORG:-default}
       OPENOBSERVE_ROOT_EMAIL: ${OPENOBSERVE_ROOT_EMAIL:-admin@aiinvest.local}
       OPENOBSERVE_ROOT_PASSWORD: ${OPENOBSERVE_ROOT_PASSWORD:?Set OPENOBSERVE_ROOT_PASSWORD in .env}
       VECTOR_DATA_DIR: /var/lib/vector
+      VECTOR_DANGEROUSLY_ALLOW_ENV_VAR_INTERPOLATION: "true"
     volumes:
       - ./observability/vector/vector.toml:/etc/vector/vector.toml:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro

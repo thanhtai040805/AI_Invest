@@ -20,5 +20,6 @@ regexes = [
   '''ci-ephemeral-(access|refresh)-secret-do-not-use-in-prod-123456''',
   '''change-me-to-a-strong-''',
   '''aiinvest_(db|redis|rabbit|sag|openobserve)_.*(change_me|local_only)''',
+  '''AiInv@OpenObserve#ChangeMe1''',
   '''aiinvest_tv_[a-z_]+_v\d+''',
 ]
