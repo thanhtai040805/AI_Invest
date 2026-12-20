@@ -10,6 +10,7 @@ import type {
 import { AtmosphericUpgradeCTA } from "./AtmosphericUpgradeCTA"
 import {
   PlanIdentityBadge,
+  formatCompactTokensVi,
   formatMonthlyTokensVi,
   formatResetCountdownVi,
 } from "./PlanIdentityBadge"
@@ -112,6 +113,17 @@ export function WeeklyTokenMeter({
   const isAtCap = usedPct >= 100
   const isWarning = usedPct >= 80 && !isAtCap
   const isPremium = meter.planCode.toUpperCase() === "PREMIUM"
+  const isMonthly =
+    meter.resetPeriod === "MONTHLY" ||
+    (!meter.resetPeriod && meter.planCode.toUpperCase() === "FREE")
+  const periodLabel = isMonthly ? "tháng" : "tuần"
+  const monthlyScaleLabel =
+    typeof meter.monthlyEquivalentQuotaTokens === "number" &&
+    meter.monthlyEquivalentQuotaTokens > 0
+      ? formatCompactTokensVi(meter.monthlyEquivalentQuotaTokens)
+      : isMonthly
+        ? formatCompactTokensVi(meter.weeklyQuotaTokens)
+        : formatMonthlyTokensVi(meter.weeklyQuotaTokens)
   const nextTargetPlan: "PRO" | "PREMIUM" =
     meter.planCode.toUpperCase() === "PRO" ? "PREMIUM" : "PRO"
   const nextPlan = nextTargetPlan === "PREMIUM" ? premiumPlan : proPlan
@@ -141,7 +153,7 @@ export function WeeklyTokenMeter({
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-controls={open ? popoverId : undefined}
-        title={`Hạn mức tuần gói ${meter.planDisplayName}: đã dùng ${Math.round(usedPct)}%`}
+        title={`Hạn mức ${periodLabel} gói ${meter.planDisplayName}: đã dùng ${Math.round(usedPct)}%`}
         className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-mineral ${pillClasses}`}
       >
         <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" className="-rotate-90 shrink-0">
@@ -185,7 +197,7 @@ export function WeeklyTokenMeter({
             ref={popoverRef}
             role="dialog"
             tabIndex={-1}
-            aria-label="Hạn mức nghiên cứu AI hàng tuần"
+            aria-label={`Hạn mức nghiên cứu AI hàng ${periodLabel}`}
             style={{
               position: "fixed",
               top: coords.top,
@@ -200,7 +212,9 @@ export function WeeklyTokenMeter({
             {/* Quiet Luxury Quota Header */}
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 min-w-0">
-                <span className="text-[12.5px] font-semibold text-ink">Hạn mức tuần này</span>
+                <span className="text-[12.5px] font-semibold text-ink">
+                  Hạn mức {periodLabel} này
+                </span>
                 <PlanIdentityBadge planCode={meter.planCode} size="xs" />
               </div>
               <span className="text-[12px] font-semibold text-ink tnum">
@@ -211,7 +225,7 @@ export function WeeklyTokenMeter({
             {/* Accessible Progress Bar */}
             <div
               role="progressbar"
-              aria-label="Tỷ lệ hạn mức tuần đã sử dụng"
+              aria-label={`Tỷ lệ hạn mức ${periodLabel} đã sử dụng`}
               aria-valuenow={Math.round(usedPct)}
               aria-valuemin={0}
               aria-valuemax={100}
@@ -243,7 +257,7 @@ export function WeeklyTokenMeter({
             <div className="mt-2.5 flex items-center justify-between border-t border-line pt-2.5 text-[11.5px]">
               <span className="text-muted">Quy mô gói {meter.planDisplayName}</span>
               <span className="font-semibold text-ink tnum">
-                ~{formatMonthlyTokensVi(meter.weeklyQuotaTokens)}{" "}
+                ~{monthlyScaleLabel}{" "}
                 <span className="font-normal text-secondary">tokens / tháng</span>
               </span>
             </div>
@@ -270,7 +284,11 @@ export function WeeklyTokenMeter({
             )}
 
             <div className="mt-2.5 flex items-center justify-between border-t border-line pt-2 text-[11.5px]">
-              <span className="text-muted">Cấp lại 00:00 Thứ Hai hàng tuần</span>
+              <span className="text-muted">
+                {isMonthly
+                  ? "Cấp lại 00:00 ngày 01 hàng tháng"
+                  : "Cấp lại 00:00 Thứ Hai hàng tuần"}
+              </span>
               <Link
                 to="/billing"
                 onClick={() => setOpen(false)}

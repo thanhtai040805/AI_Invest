@@ -16,6 +16,8 @@ import {
   isPlanCampaignActive,
   parseCycleDiscountPct,
   resolveIctWeekWindow,
+  resolvePlanTokenWindow,
+  type TokenResetPeriod,
 } from './billing.math';
 import {
   PayOsGatewayError,
@@ -44,9 +46,11 @@ export class BillingServiceError extends Error {
 export interface TokenMeterSnapshot {
   planCode: string;
   planDisplayName: string;
+  resetPeriod: TokenResetPeriod;
   weekKeyIct: string;
   usedEffectiveTokens: number;
   weeklyQuotaTokens: number;
+  monthlyEquivalentQuotaTokens: number;
   usedPct: number;
   remainingPct: number;
   nextResetAtIso: string;
@@ -295,16 +299,24 @@ export class BillingService implements ResearchChatBillingLifecycle {
     if (redisService.isConnected()) {
       try {
         const cached = await redisService.getCache<TokenMeterSnapshot>(cacheKey);
-        const weekNow = resolveIctWeekWindow(now);
-        if (cached && cached.weekKeyIct === weekNow.weekKeyIct) {
-          if (
-            !cached.subscriptionEndsAtIso ||
-            new Date(cached.subscriptionEndsAtIso).getTime() > now.getTime()
-          ) {
-            return {
-              ...cached,
-              secondsUntilReset: weekNow.secondsUntilReset,
-            };
+        if (cached && cached.resetPeriod) {
+          const expectedWindow = resolvePlanTokenWindow(
+            cached.planCode,
+            cached.resetPeriod === 'MONTHLY'
+              ? Math.max(1, Math.round(cached.weeklyQuotaTokens / 4))
+              : cached.weeklyQuotaTokens,
+            now,
+          );
+          if (cached.weekKeyIct === expectedWindow.windowKeyIct) {
+            if (
+              !cached.subscriptionEndsAtIso ||
+              new Date(cached.subscriptionEndsAtIso).getTime() > now.getTime()
+            ) {
+              return {
+                ...cached,
+                secondsUntilReset: expectedWindow.secondsUntilReset,
+              };
+            }
           }
         }
       } catch {
@@ -323,19 +335,19 @@ export class BillingService implements ResearchChatBillingLifecycle {
       plans.find((p) => p.code === 'FREE') ??
       DEFAULT_PLANS[0];
 
-    const weekInfo = resolveIctWeekWindow(now);
+    const windowInfo = resolvePlanTokenWindow(planObj.code, planObj.weeklyTokenQuota, now);
     const windowRow = await this.db.weeklyTokenWindow.findUnique({
       where: {
         userId_weekKeyIct: {
           userId,
-          weekKeyIct: weekInfo.weekKeyIct,
+          weekKeyIct: windowInfo.windowKeyIct,
         },
       },
     });
 
-    const weeklyQuotaTokens = Math.max(1, planObj.weeklyTokenQuota);
+    const periodQuotaTokens = windowInfo.periodQuotaTokens;
     const usedEffectiveTokens = Math.max(0, windowRow?.usedEffectiveTokens ?? 0);
-    const usedPct = computeTokenMeterPct(usedEffectiveTokens, weeklyQuotaTokens);
+    const usedPct = computeTokenMeterPct(usedEffectiveTokens, periodQuotaTokens);
     const rawPrompt = windowRow?.rawPromptTokens ?? 0;
     const rawCached = windowRow?.rawCachedTokens ?? 0;
     const cacheSavingsPct =
@@ -344,13 +356,15 @@ export class BillingService implements ResearchChatBillingLifecycle {
     const snapshot: TokenMeterSnapshot = {
       planCode: planObj.code,
       planDisplayName: planObj.displayName,
-      weekKeyIct: weekInfo.weekKeyIct,
+      resetPeriod: windowInfo.resetPeriod,
+      weekKeyIct: windowInfo.windowKeyIct,
       usedEffectiveTokens,
-      weeklyQuotaTokens,
+      weeklyQuotaTokens: periodQuotaTokens,
+      monthlyEquivalentQuotaTokens: windowInfo.monthlyEquivalentQuotaTokens,
       usedPct,
       remainingPct: Math.max(0, Math.round((100 - usedPct) * 10) / 10),
-      nextResetAtIso: weekInfo.nextResetAtIso,
-      secondsUntilReset: weekInfo.secondsUntilReset,
+      nextResetAtIso: windowInfo.nextResetAtIso,
+      secondsUntilReset: windowInfo.secondsUntilReset,
       cacheSavingsPct,
       turnCount: windowRow?.turnCount ?? 0,
       subscriptionEndsAtIso: activeSub ? activeSub.currentPeriodEnd.toISOString() : null,
@@ -399,6 +413,8 @@ export class BillingService implements ResearchChatBillingLifecycle {
       };
     }
 
+    const periodLabelVi = meter.resetPeriod === 'MONTHLY' ? 'tháng' : 'tuần';
+
     if (meter.usedEffectiveTokens >= meter.weeklyQuotaTokens) {
       void this.recordFunnelEvent(userId, 'METER_100', meter.planCode).catch(() => {});
       return {
@@ -406,7 +422,7 @@ export class BillingService implements ResearchChatBillingLifecycle {
         slotId,
         weekKeyIct: meter.weekKeyIct,
         reasonCode: 'WEEKLY_TOKEN_QUOTA_REACHED',
-        message: `Bạn đã dùng hết 100% hạn mức tuần của gói ${meter.planDisplayName}. Nâng cấp gói để tiếp tục phân tích ngay.`,
+        message: `Bạn đã dùng hết 100% hạn mức ${periodLabelVi} của gói ${meter.planDisplayName}. Nâng cấp gói để tiếp tục phân tích ngay.`,
         tokenMeter: meter,
       };
     }
@@ -433,7 +449,7 @@ export class BillingService implements ResearchChatBillingLifecycle {
         slotId,
         weekKeyIct: meter.weekKeyIct,
         reasonCode: 'WEEKLY_TOKEN_QUOTA_REACHED',
-        message: 'Hạn mức tuần sắp chạm 100% khi đang có câu hỏi khác xử lý. Vui lòng chờ câu hiện tại hoàn tất hoặc nâng cấp gói.',
+        message: `Hạn mức ${periodLabelVi} sắp chạm 100% khi đang có câu hỏi khác xử lý. Vui lòng chờ câu hiện tại hoàn tất hoặc nâng cấp gói.`,
         tokenMeter: meter,
       };
     }
@@ -537,9 +553,6 @@ export class BillingService implements ResearchChatBillingLifecycle {
             reasoningTokens,
           });
 
-    const weekInfo = resolveIctWeekWindow(now);
-    const weekKeyIct = params.pinnedWeekKeyIct || weekInfo.weekKeyIct;
-
     const [plans, activeSub] = await Promise.all([
       this.listActivePlans(now),
       this.resolveActiveSubscriptionForUser(params.userId, now),
@@ -549,6 +562,9 @@ export class BillingService implements ResearchChatBillingLifecycle {
       plans.find((p) => p.code.toUpperCase() === activePlanCode) ??
       plans.find((p) => p.code === 'FREE') ??
       DEFAULT_PLANS[0];
+
+    const windowInfo = resolvePlanTokenWindow(planObj.code, planObj.weeklyTokenQuota, now);
+    const weekKeyIct = params.pinnedWeekKeyIct || windowInfo.windowKeyIct;
 
     await this.db.$transaction([
       this.db.aiUsageLedger.create({
@@ -583,7 +599,7 @@ export class BillingService implements ResearchChatBillingLifecycle {
           userId: params.userId,
           weekKeyIct,
           planCodeSnapshot: planObj.code,
-          quotaSnapshotTokens: planObj.weeklyTokenQuota,
+          quotaSnapshotTokens: windowInfo.periodQuotaTokens,
           usedEffectiveTokens: effectiveTokens,
           rawPromptTokens: promptTokens,
           rawCachedTokens: cachedTokens,
@@ -593,7 +609,7 @@ export class BillingService implements ResearchChatBillingLifecycle {
         },
         update: {
           planCodeSnapshot: planObj.code,
-          quotaSnapshotTokens: planObj.weeklyTokenQuota,
+          quotaSnapshotTokens: windowInfo.periodQuotaTokens,
           usedEffectiveTokens: { increment: effectiveTokens },
           rawPromptTokens: { increment: promptTokens },
           rawCachedTokens: { increment: cachedTokens },
@@ -606,6 +622,7 @@ export class BillingService implements ResearchChatBillingLifecycle {
 
     this.invalidateUserMeterCache(params.userId);
     const freshMeter = await this.getTokenMeterSnapshot(params.userId, now);
+    const periodWord = freshMeter.resetPeriod === 'MONTHLY' ? 'tháng' : 'tuần';
 
     if (freshMeter.usedPct >= 100) {
       void this.recordFunnelEvent(params.userId, 'METER_100', freshMeter.planCode).catch(() => {});
@@ -613,8 +630,8 @@ export class BillingService implements ResearchChatBillingLifecycle {
         userId: params.userId,
         category: 'BILLING',
         type: 'QUOTA_WARNING',
-        title: `Đã dùng hết 100% hạn mức AI tuần (${freshMeter.planCode})`,
-        body: 'Hạn mức token sẽ tự động làm mới vào đầu tuần tới hoặc bạn có thể nâng cấp gói ngay.',
+        title: `Đã dùng hết 100% hạn mức AI ${periodWord} (${freshMeter.planCode})`,
+        body: `Hạn mức token sẽ tự động làm mới vào đầu ${periodWord} tới hoặc bạn có thể nâng cấp gói ngay.`,
         link: '/billing',
         dedupeKey: `quota_100:${weekKeyIct}:${freshMeter.planCode}`,
       });
@@ -624,8 +641,8 @@ export class BillingService implements ResearchChatBillingLifecycle {
         userId: params.userId,
         category: 'BILLING',
         type: 'QUOTA_WARNING',
-        title: `Đã dùng ${Math.round(freshMeter.usedPct)}% hạn mức AI tuần`,
-        body: `Bạn đã dùng phần lớn hạn mức gói ${freshMeter.planCode} tuần này. Theo dõi chi tiết tại Gói & Hạn mức.`,
+        title: `Đã dùng ${Math.round(freshMeter.usedPct)}% hạn mức AI ${periodWord}`,
+        body: `Bạn đã dùng phần lớn hạn mức gói ${freshMeter.planCode} ${periodWord} này. Theo dõi chi tiết tại Gói & Hạn mức.`,
         link: '/billing',
         dedupeKey: `quota_80:${weekKeyIct}:${freshMeter.planCode}`,
       });
@@ -655,7 +672,6 @@ export class BillingService implements ResearchChatBillingLifecycle {
       completionTokens,
       reasoningTokens: 0,
     });
-    const weekInfo = resolveIctWeekWindow(now);
     const [plans, activeSub] = await Promise.all([
       this.listActivePlans(now),
       this.resolveActiveSubscriptionForUser(params.userId, now),
@@ -665,6 +681,7 @@ export class BillingService implements ResearchChatBillingLifecycle {
       plans.find((p) => p.code.toUpperCase() === activePlanCode) ??
       plans.find((p) => p.code === 'FREE') ??
       DEFAULT_PLANS[0];
+    const windowInfo = resolvePlanTokenWindow(planObj.code, planObj.weeklyTokenQuota, now);
 
     await this.db.$transaction([
       this.db.aiUsageLedger.create({
@@ -690,14 +707,14 @@ export class BillingService implements ResearchChatBillingLifecycle {
         where: {
           userId_weekKeyIct: {
             userId: params.userId,
-            weekKeyIct: weekInfo.weekKeyIct,
+            weekKeyIct: windowInfo.windowKeyIct,
           },
         },
         create: {
           userId: params.userId,
-          weekKeyIct: weekInfo.weekKeyIct,
+          weekKeyIct: windowInfo.windowKeyIct,
           planCodeSnapshot: planObj.code,
-          quotaSnapshotTokens: planObj.weeklyTokenQuota,
+          quotaSnapshotTokens: windowInfo.periodQuotaTokens,
           usedEffectiveTokens: effectiveTokens,
           rawPromptTokens: promptTokens,
           rawCachedTokens: 0,
@@ -707,7 +724,7 @@ export class BillingService implements ResearchChatBillingLifecycle {
         },
         update: {
           planCodeSnapshot: planObj.code,
-          quotaSnapshotTokens: planObj.weeklyTokenQuota,
+          quotaSnapshotTokens: windowInfo.periodQuotaTokens,
           usedEffectiveTokens: { increment: effectiveTokens },
           rawPromptTokens: { increment: promptTokens },
           rawCompletionTokens: { increment: completionTokens },
@@ -2545,21 +2562,33 @@ export class BillingService implements ResearchChatBillingLifecycle {
 
     if (params.action === 'RESET_USER_WEEKLY_METER') {
       if (!params.targetUserId) {
-        throw new BillingServiceError(400, 'MISSING_USER_ID', 'Cần targetUserId để reset đồng hồ tuần.');
+        throw new BillingServiceError(400, 'MISSING_USER_ID', 'Cần targetUserId để reset đồng hồ hạn mức.');
       }
-      const weekInfo = resolveIctWeekWindow(now);
+      const targetSub = await this.resolveActiveSubscriptionForUser(params.targetUserId, now);
+      const targetPlanCode = targetSub?.planCode?.toUpperCase() || 'FREE';
+      const targetPlan =
+        plans.find((p) => p.code.toUpperCase() === targetPlanCode) ??
+        plans.find((p) => p.code === 'FREE') ??
+        DEFAULT_PLANS[0];
+      const windowInfo = resolvePlanTokenWindow(targetPlan.code, targetPlan.weeklyTokenQuota, now);
+      const periodWord = windowInfo.resetPeriod === 'MONTHLY' ? 'tháng' : 'tuần';
+
       const before = await this.db.weeklyTokenWindow.findUnique({
-        where: { userId_weekKeyIct: { userId: params.targetUserId, weekKeyIct: weekInfo.weekKeyIct } },
+        where: { userId_weekKeyIct: { userId: params.targetUserId, weekKeyIct: windowInfo.windowKeyIct } },
       });
       const after = await this.db.weeklyTokenWindow.upsert({
-        where: { userId_weekKeyIct: { userId: params.targetUserId, weekKeyIct: weekInfo.weekKeyIct } },
+        where: { userId_weekKeyIct: { userId: params.targetUserId, weekKeyIct: windowInfo.windowKeyIct } },
         create: {
           userId: params.targetUserId,
-          weekKeyIct: weekInfo.weekKeyIct,
+          weekKeyIct: windowInfo.windowKeyIct,
+          planCodeSnapshot: targetPlan.code,
+          quotaSnapshotTokens: windowInfo.periodQuotaTokens,
           usedEffectiveTokens: 0,
           resetGeneration: 1,
         },
         update: {
+          planCodeSnapshot: targetPlan.code,
+          quotaSnapshotTokens: windowInfo.periodQuotaTokens,
           usedEffectiveTokens: 0,
           resetGeneration: { increment: 1 },
         },
@@ -2569,10 +2598,10 @@ export class BillingService implements ResearchChatBillingLifecycle {
         userId: params.targetUserId,
         category: 'BILLING',
         type: 'BILLING_QUOTA_RESET',
-        title: 'Hạn mức AI tuần của bạn vừa được làm mới về 0%',
-        body: 'Quản trị viên đã đặt lại đồng hồ token tuần này. Bạn có thể tiếp tục phân tích doanh nghiệp ngay.',
+        title: `Hạn mức AI ${periodWord} của bạn vừa được làm mới về 0%`,
+        body: `Quản trị viên đã đặt lại đồng hồ token ${periodWord} này. Bạn có thể tiếp tục phân tích doanh nghiệp ngay.`,
         link: '/billing',
-        dedupeKey: `billing_meter_reset:${weekInfo.weekKeyIct}:${after.resetGeneration}`,
+        dedupeKey: `billing_meter_reset:${windowInfo.windowKeyIct}:${after.resetGeneration}`,
       });
       return { before, after };
     }

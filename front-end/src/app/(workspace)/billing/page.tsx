@@ -19,6 +19,7 @@ import {
 } from "@/lib/api/billing"
 import {
   PlanIdentityBadge,
+  formatCompactTokensVi,
   formatMonthlyTokensVi,
   formatVnd,
 } from "@/components/billing/PlanIdentityBadge"
@@ -420,42 +421,63 @@ export default function BillingWorkspacePage() {
               </div>
             </div>
 
-            {meter && (
-              <>
-                <div>
-                  <div className="text-[11.5px] text-muted">Quy mô hạn mức</div>
-                  <div className="mt-1 text-[17px] font-semibold tracking-[-0.02em] text-ink tnum">
-                    ~{formatMonthlyTokensVi(meter.weeklyQuotaTokens)}
-                    <span className="ml-1 text-[12px] font-normal text-secondary">tokens / tháng</span>
-                  </div>
-                  <div className="mt-0.5 text-[11.5px] text-secondary">Phân bổ định kỳ hàng tuần</div>
-                </div>
+            {meter && (() => {
+              const isMonthly =
+                meter.resetPeriod === "MONTHLY" ||
+                (!meter.resetPeriod && meter.planCode.toUpperCase() === "FREE")
+              const monthlyScale =
+                typeof meter.monthlyEquivalentQuotaTokens === "number" &&
+                meter.monthlyEquivalentQuotaTokens > 0
+                  ? formatCompactTokensVi(meter.monthlyEquivalentQuotaTokens)
+                  : isMonthly
+                    ? formatCompactTokensVi(meter.weeklyQuotaTokens)
+                    : formatMonthlyTokensVi(meter.weeklyQuotaTokens)
 
-                <div>
-                  <div className="text-[11.5px] text-muted">Đã dùng tuần này</div>
-                  <div className="mt-1.5 flex items-center gap-2.5">
-                    <div className="h-1.5 flex-1 max-w-[112px] overflow-hidden rounded-full bg-soft">
-                      <div
-                        className="h-full rounded-full bg-mineral transition-all duration-300"
-                        style={{ width: `${Math.min(100, Math.max(0, meter.usedPct))}%` }}
-                      />
+              return (
+                <>
+                  <div>
+                    <div className="text-[11.5px] text-muted">Quy mô hạn mức</div>
+                    <div className="mt-1 text-[17px] font-semibold tracking-[-0.02em] text-ink tnum">
+                      ~{monthlyScale}
+                      <span className="ml-1 text-[12px] font-normal text-secondary">tokens / tháng</span>
                     </div>
-                    <span className="text-[14px] font-semibold text-ink tnum">
-                      {Math.round(meter.usedPct)}%
-                    </span>
+                    <div className="mt-0.5 text-[11.5px] text-secondary">
+                      {isMonthly ? "Cấp trọn gói theo tháng" : "Phân bổ định kỳ hàng tuần"}
+                    </div>
                   </div>
-                  <div className="mt-1 text-[11.5px] text-secondary tnum">
-                    Còn lại {Math.round(meter.remainingPct)}%
-                  </div>
-                </div>
 
-                <div>
-                  <div className="text-[11.5px] text-muted">Chu kỳ làm mới</div>
-                  <div className="mt-1 text-[15px] font-semibold text-ink">Thứ Hai, 00:00</div>
-                  <div className="mt-0.5 text-[11.5px] text-secondary">Tự động cấp lại hàng tuần</div>
-                </div>
-              </>
-            )}
+                  <div>
+                    <div className="text-[11.5px] text-muted">
+                      {isMonthly ? "Đã dùng tháng này" : "Đã dùng tuần này"}
+                    </div>
+                    <div className="mt-1.5 flex items-center gap-2.5">
+                      <div className="h-1.5 flex-1 max-w-[112px] overflow-hidden rounded-full bg-soft">
+                        <div
+                          className="h-full rounded-full bg-mineral transition-all duration-300"
+                          style={{ width: `${Math.min(100, Math.max(0, meter.usedPct))}%` }}
+                        />
+                      </div>
+                      <span className="text-[14px] font-semibold text-ink tnum">
+                        {Math.round(meter.usedPct)}%
+                      </span>
+                    </div>
+                    <div className="mt-1 text-[11.5px] text-secondary tnum">
+                      Còn lại {Math.round(meter.remainingPct)}%
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="text-[11.5px] text-muted">Chu kỳ làm mới</div>
+                    <div className="mt-1 text-[15px] font-semibold text-ink">
+                      {isMonthly ? "Ngày 01, 00:00" : "Thứ Hai, 00:00"}
+                    </div>
+                    <div className="mt-0.5 text-[11.5px] text-secondary">
+                      {isMonthly ? "Tự động cấp lại hàng tháng" : "Tự động cấp lại hàng tuần"}
+                    </div>
+                  </div>
+                </>
+              )
+            })()}
           </div>
         )}
       </header>

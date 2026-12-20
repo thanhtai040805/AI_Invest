@@ -17,7 +17,9 @@ const {
   evaluatePricingAndCoupon,
   extractOrderCodeFromTransferContent,
   generateCrockfordOrderCode,
+  resolveIctMonthWindow,
   resolveIctWeekWindow,
+  resolvePlanTokenWindow,
 } = require('../dist/modules/billing/billing.math');
 const {
   VietQrGatewayManager,
@@ -936,8 +938,9 @@ test('L3: SagResearchChatService + BillingService enforces Fair-Billing (0% dedu
   assert.equal(db._state.aiUsageLedger.length, 1);
   assert.equal(db._state.aiUsageLedger[0].isBillableToUser, false);
 
-  // 2. Successful SSE `done` consuming 260,000 effective tokens (>= 250,000 FREE weekly quota)
-  const sseBody =
+  // 2. Successful SSE `done` consuming 260,000 effective tokens on FREE monthly pool (750,000/month)
+  // User is NOT cut off after 1-2 prompts (~34.7% used, still allowed to continue researching!)
+  const sseBody260k =
     'event: done\n' +
     `data: ${JSON.stringify({
       answer: 'Báo cáo phân tích FPT hoàn chỉnh [C1].',
@@ -959,7 +962,7 @@ test('L3: SagResearchChatService + BillingService enforces Fair-Billing (0% dedu
     fetchImpl: async () =>
       new Response(new ReadableStream({
         start(ctrl) {
-          ctrl.enqueue(new TextEncoder().encode(sseBody));
+          ctrl.enqueue(new TextEncoder().encode(sseBody260k));
           ctrl.close();
         },
       }), { status: 200 }),
@@ -968,16 +971,74 @@ test('L3: SagResearchChatService + BillingService enforces Fair-Billing (0% dedu
   const res2 = makeMockRes();
   await okSag.streamResearchChat('user-free-1', { query: 'Phân tích sâu biên gộp FPT' }, res2);
 
-  const joinedSse = res2.chunks.join('');
+  const meterAfterTurn1 = await billing.getTokenMeterSnapshot('user-free-1');
+  assert.equal(meterAfterTurn1.resetPeriod, 'MONTHLY');
+  assert.equal(meterAfterTurn1.weeklyQuotaTokens, 750_000);
+  assert.equal(meterAfterTurn1.monthlyEquivalentQuotaTokens, 750_000);
+  assert.match(meterAfterTurn1.weekKeyIct, /^\d{4}-M\d{2}$/);
+  assert.equal(meterAfterTurn1.usedEffectiveTokens, 260_000);
+  assert.ok(meterAfterTurn1.usedPct > 30 && meterAfterTurn1.usedPct < 40);
+
+  // 3. Additional turns pushing cumulative monthly usage past 750,000 -> reaches 100%
+  await okSag.streamResearchChat('user-free-1', { query: 'Phân tích câu 2 FPT' }, makeMockRes());
+  const res3 = makeMockRes();
+  await okSag.streamResearchChat('user-free-1', { query: 'Phân tích câu 3 FPT' }, res3);
+
+  const joinedSse = res3.chunks.join('');
   assert.ok(joinedSse.includes('"tokenMeter"'));
   assert.ok(joinedSse.includes('"usedPct":100'));
 
-  // 3. Next turn MUST be blocked pre-flight with 402 WEEKLY_TOKEN_QUOTA_REACHED + full tokenMeter snapshot!
+  // 4. Next turn MUST be blocked pre-flight with 402 WEEKLY_TOKEN_QUOTA_REACHED + monthly message!
   await assert.rejects(
-    () => okSag.streamResearchChat('user-free-1', { query: 'Câu hỏi vượt hạn mức' }, makeMockRes()),
+    () => okSag.streamResearchChat('user-free-1', { query: 'Câu hỏi vượt hạn mức tháng' }, makeMockRes()),
     (err) =>
       err.statusCode === 402 &&
       err.code === 'WEEKLY_TOKEN_QUOTA_REACHED' &&
-      err.details?.tokenMeter?.usedPct === 100,
+      err.details?.tokenMeter?.usedPct === 100 &&
+      err.details?.tokenMeter?.resetPeriod === 'MONTHLY' &&
+      /hạn mức tháng/i.test(err.message),
   );
+
+  // 5. Admin reset on FREE user resets their monthly YYYY-Mmm meter cleanly back to 0%!
+  await billing.adminExecuteReconciliation({
+    action: 'RESET_USER_WEEKLY_METER',
+    targetUserId: 'user-free-1',
+  });
+  const meterAfterAdminReset = await billing.getTokenMeterSnapshot('user-free-1');
+  assert.equal(meterAfterAdminReset.usedEffectiveTokens, 0);
+  assert.equal(meterAfterAdminReset.usedPct, 0);
+  assert.equal(meterAfterAdminReset.resetPeriod, 'MONTHLY');
+});
+
+test('L1: resolveIctMonthWindow & resolvePlanTokenWindow anchor FREE monthly reset to Day 1 00:00 ICT and keep PRO/PREMIUM weekly', () => {
+  // 2026-12-31 23:59:59 ICT == 2026-12-31T16:59:59.000Z
+  const decEnd = resolveIctMonthWindow(new Date('2026-12-31T16:59:59.000Z'));
+  assert.equal(decEnd.monthKeyIct, '2026-M12');
+  assert.equal(decEnd.monthStartsAtIso, '2026-11-30T17:00:00.000Z');
+  assert.equal(decEnd.nextResetAtIso, '2026-12-31T17:00:00.000Z');
+  assert.equal(decEnd.secondsUntilReset, 1);
+
+  // 1 second later -> 2027-01-01 00:00:00 ICT == 2026-12-31T17:00:00.000Z
+  const janStart = resolveIctMonthWindow(new Date('2026-12-31T17:00:00.000Z'));
+  assert.equal(janStart.monthKeyIct, '2027-M01');
+  assert.equal(janStart.nextResetAtIso, '2027-01-31T17:00:00.000Z');
+
+  // Leap year Feb 2028
+  const febLeap = resolveIctMonthWindow(new Date('2028-02-29T10:00:00.000Z'));
+  assert.equal(febLeap.monthKeyIct, '2028-M02');
+  assert.equal(febLeap.nextResetAtIso, '2028-02-29T17:00:00.000Z');
+
+  // Plan window differentiation
+  const now = new Date('2026-12-20T07:00:00.000Z');
+  const freeWin = resolvePlanTokenWindow('FREE', 187_500, now);
+  assert.equal(freeWin.resetPeriod, 'MONTHLY');
+  assert.equal(freeWin.windowKeyIct, '2026-M12');
+  assert.equal(freeWin.periodQuotaTokens, 750_000);
+  assert.equal(freeWin.monthlyEquivalentQuotaTokens, 750_000);
+
+  const proWin = resolvePlanTokenWindow('PRO', 2_200_000, now);
+  assert.equal(proWin.resetPeriod, 'WEEKLY');
+  assert.match(proWin.windowKeyIct, /^\d{4}-W\d{2}$/);
+  assert.equal(proWin.periodQuotaTokens, 2_200_000);
+  assert.equal(proWin.monthlyEquivalentQuotaTokens, 8_800_000);
 });

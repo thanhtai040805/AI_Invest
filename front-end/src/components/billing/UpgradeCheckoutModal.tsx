@@ -480,9 +480,9 @@ export function PricingAndCheckoutPanel({
     // Asymmetric feature lists with ZERO repetition of the quota line above
     const features: string[] = isFree
       ? [
-          "Hạn mức trải nghiệm cơ bản, cấp dần từng tuần",
+          `Hạn mức ${freeMonthlyLabel} tokens cấp trọn theo tháng, không ngắt quãng`,
           "Tra cứu tổng quan doanh nghiệp & định giá nhanh",
-          "Phù hợp làm quen 1–2 mã cổ phiếu theo dõi",
+          "Phù hợp trải nghiệm phân tích 5–10 câu hỏi sâu mỗi tháng",
         ]
       : isPro
         ? [
