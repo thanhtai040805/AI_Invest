@@ -63,6 +63,36 @@ test('mapScreenerUniverseRow normalizes VND prices, marketCap, ROE, and preserve
   assert.equal(sparse.roe, 19.2);
   assert.equal(sparse.de, null);
   assert.equal(sparse.rsi, null);
+
+  // Corrupted year-leak pe=2025 is rejected and 1-quarter bank ROE is reconciled with P/B ÷ P/E
+  const corruptedYearPe = mapScreenerUniverseRow({
+    symbol: 'BID',
+    name: 'BIDV',
+    exchange: 'HOSE',
+    latest_close_unadj: 24_850,
+    prev_close: 24_900,
+    latest_volume: 2_000_000,
+    pe: 2025,
+    pb: 1.55,
+    roe: 0.0417,
+  });
+  assert.equal(corruptedYearPe.pe, null);
+  assert.equal(corruptedYearPe.pb, 1.55);
+
+  const bankQuarterlyRoe = mapScreenerUniverseRow({
+    symbol: 'VCB',
+    name: 'Vietcombank',
+    exchange: 'HOSE',
+    latest_close_unadj: 49_200,
+    prev_close: 49_500,
+    latest_volume: 2_189_300,
+    pe: 12.48,
+    pb: 2.09,
+    roe: 0.0055, // corrupted 0.55% single-quarter snapshot -> implied TTM ROE = 2.09/12.48 = 16.75%
+  });
+  assert.equal(bankQuarterlyRoe.pe, 12.48);
+  assert.equal(bankQuarterlyRoe.pb, 2.09);
+  assert.equal(bankQuarterlyRoe.roe, 16.75);
 });
 
 test('applyLiveQuoteToScreenerRow updates live price/change/marketCap and preserves EOD volume when tick volume is 0', () => {

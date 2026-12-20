@@ -76,6 +76,12 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       changeFrequency: "daily",
       priority: 0.85,
     },
+    {
+      url: `${SITE_URL}/tools/integrations`,
+      lastModified: safeLastMod,
+      changeFrequency: "weekly",
+      priority: 0.75,
+    },
   ]
 
   // YMYL Quality Gate: Only emit rich HOSE stock profiles with real pricing, cap & fundamentals
