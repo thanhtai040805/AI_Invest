@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import dynamic from "next/dynamic"
 import {
   ArrowUpRight,
+  Download,
   FastForward,
   Flag,
   Lock,
@@ -14,6 +15,9 @@ import {
   X,
 } from "lucide-react"
 import { Link } from "@/lib/router"
+import { useAuth } from "@/lib/auth"
+import { openSoftAuthModal } from "@/components/SoftAuthModal"
+import { downloadInstitutionalSharePng } from "@/lib/share-card-canvas"
 import { fmt } from "@/components/ui"
 import {
   replayApi,
@@ -100,8 +104,18 @@ const GRADE_STYLE: Record<string, string> = {
 const FEE_RATE = 0.0015
 
 export default function ReplayStudioPage() {
+  const { authed, loading: authLoading } = useAuth()
   const [pageTab, setPageTab] = useState<PageTab>("play")
   const [rulesOpen, setRulesOpen] = useState(false)
+
+  const promptGuestReplayAuth = useCallback(() => {
+    openSoftAuthModal({
+      title: "Bắt đầu luyện đọc nến HOSE miễn phí",
+      description:
+        "Tạo tài khoản miễn phí để nhận 3 ván luyện nến ẩn mã mỗi ngày với vốn giả lập 1 tỷ ₫, luật T+2.5 thật và xếp hạng S/A/B/C/D.",
+      nextPath: "/replay",
+    })
+  }, [])
 
   const [entitlements, setEntitlements] = useState<ReplayEntitlements | null>(null)
   const [scenario, setScenario] = useState<ReplayScenarioMode>("RANDOM")
@@ -137,39 +151,61 @@ export default function ReplayStudioPage() {
 
   // Lazy-loaded tab data: NEVER fire history/leaderboard on initial mount while viewing Thực chiến!
   const [historyData, setHistoryData] = useState<ReplayHistoryResponse | null>(null)
-  const [historyLoading, setHistoryLoading] = useState(false)
+  const [historySettled, setHistorySettled] = useState(false)
   const [lbData, setLbData] = useState<ReplayLeaderboardResponse | null>(null)
-  const [lbLoading, setLbLoading] = useState(false)
+  const [lbSettled, setLbSettled] = useState(false)
 
   const reloadHistory = useCallback(async () => {
-    setHistoryLoading(true)
     try {
       setHistoryData(await replayApi.history())
     } catch {
       // Non-fatal
     } finally {
-      setHistoryLoading(false)
+      setHistorySettled(true)
     }
   }, [])
 
   const reloadLeaderboard = useCallback(async () => {
-    setLbLoading(true)
     try {
       setLbData(await replayApi.leaderboard(25))
     } catch {
       // Non-fatal
     } finally {
-      setLbLoading(false)
+      setLbSettled(true)
     }
   }, [])
 
   useEffect(() => {
-    if (pageTab === "history" && !historyData && !historyLoading) {
-      void reloadHistory()
-    } else if (pageTab === "leaderboard" && !lbData && !lbLoading) {
-      void reloadLeaderboard()
+    if (authLoading) return
+    let cancelled = false
+    if (pageTab === "history" && authed && !historyData && !historySettled) {
+      replayApi
+        .history()
+        .then((data) => {
+          if (!cancelled) setHistoryData(data)
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setHistorySettled(true)
+        })
+    } else if ((pageTab === "leaderboard" || !authed) && !lbData && !lbSettled) {
+      replayApi
+        .leaderboard(25)
+        .then((data) => {
+          if (!cancelled) setLbData(data)
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setLbSettled(true)
+        })
     }
-  }, [pageTab, historyData, historyLoading, lbData, lbLoading, reloadHistory, reloadLeaderboard])
+    return () => {
+      cancelled = true
+    }
+  }, [authLoading, authed, pageTab, historyData, historySettled, lbData, lbSettled])
+
+  const historyLoading = pageTab === "history" && authed && !historySettled && !historyData
+  const lbLoading = (pageTab === "leaderboard" || !authed) && !lbSettled && !lbData
 
   const applyActiveSession = useCallback((sess: PublicReplaySession) => {
     setSession(sess)
@@ -232,8 +268,9 @@ export default function ReplayStudioPage() {
     [scenario, barsToPlay, applyActiveSession],
   )
 
-  // Initial mount: resume unfinished session without burning a FREE credit, otherwise auto-start
+  // Initial mount: resume unfinished session for signed-in users; keep public guest view zero-401
   useEffect(() => {
+    if (authLoading || !authed) return
     let cancelled = false
     const init = async () => {
       setLoadingSession(true)
@@ -278,7 +315,7 @@ export default function ReplayStudioPage() {
     return () => {
       cancelled = true
     }
-  }, [applyActiveSession])
+  }, [authLoading, authed, applyActiveSession])
 
   const currentIndex = liveState?.currentIndex ?? 0
   const lastBarIndex = session ? session.totalBars - 1 : 0
@@ -540,8 +577,51 @@ export default function ReplayStudioPage() {
   const parsedQty = Math.floor(Number(qtyInput.replace(/\D/g, "")) / 100) * 100 || 0
   const estValue = currentCandle ? parsedQty * currentCandle.close : 0
 
+  const handleDownloadResultCard = () => {
+    if (!result) return
+    downloadInstitutionalSharePng({
+      filename: `aiinvest-phong-tap-nen-${result.reveal.symbol}`,
+      kicker: `PHÒNG TẬP NẾN HOSE · HẠNG ${result.forfeited ? "BỎ CUỘC" : result.run.grade}`,
+      title: `Lật bài ${result.reveal.symbol} — ${signedPctVi(result.run.returnPct, 2)}`,
+      subtitle: `${fmtFullDateVi(result.reveal.startDate)} – ${fmtFullDateVi(result.reveal.endDate)} · Vốn giả lập 1 tỷ ₫ · Luật T+2.5`,
+      headlineLabel: "Alpha vs Mua & Giữ",
+      headlineValue: signedPctVi(result.run.alphaPct, 2),
+      headlineTone: result.run.alphaPct >= 0 ? "gain" : "loss",
+      subHeadline: `Mua & Giữ ${signedPctVi(result.run.buyHoldPct, 2)}`,
+      metrics: [
+        {
+          label: "Xếp hạng ván tập",
+          value: result.forfeited ? "Bỏ cuộc" : `Hạng ${result.run.grade}`,
+          tone: result.run.grade === "S" || result.run.grade === "A" ? "teal" : "mineral",
+        },
+        {
+          label: "Lợi nhuận của bạn",
+          value: signedPctVi(result.run.returnPct, 2),
+          tone: result.run.returnPct >= 0 ? "gain" : "loss",
+        },
+        {
+          label: "Max Drawdown",
+          value: signedPctVi(result.run.maxDrawdownPct, 2),
+          tone: "loss",
+        },
+        {
+          label: "Số lệnh khớp",
+          value: `${result.run.totalTrades} lệnh`,
+        },
+      ],
+      footerLeft: "aiinvest.cloud/replay",
+      footerRight: "Luyện đọc nến HOSE ẩn mã miễn phí · AIInvest Việt Nam",
+    })
+  }
+
   return (
-    <div className="relative w-full min-h-[calc(100dvh-48px)] lg:h-[calc(100dvh-48px)] bg-surface flex flex-col">
+    <div
+      className={
+        authed
+          ? "relative w-full min-h-[calc(100dvh-48px)] lg:h-[calc(100dvh-48px)] bg-surface flex flex-col"
+          : "relative w-full min-h-[calc(100dvh-48px)] bg-surface flex flex-col"
+      }
+    >
       {/* Unified 48px Frameless Workspace Header */}
       <header className="min-h-[48px] px-4 sm:px-5 border-b border-line bg-surface flex flex-wrap items-center justify-between gap-x-4 gap-y-2 shrink-0">
         <div className="flex items-center gap-2.5 py-1.5">
@@ -575,7 +655,13 @@ export default function ReplayStudioPage() {
                 type="button"
                 role="tab"
                 aria-selected={active}
-                onClick={() => setPageTab(t.id)}
+                onClick={() => {
+                  if (t.id === "history" && !authed) {
+                    promptGuestReplayAuth()
+                    return
+                  }
+                  setPageTab(t.id)
+                }}
                 className={`relative h-full inline-flex items-center text-[12.5px] whitespace-nowrap transition-colors ${
                   active
                     ? "font-semibold text-ink after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-ink"
@@ -619,6 +705,10 @@ export default function ReplayStudioPage() {
             aria-label="Chọn kịch bản lịch sử"
             value={scenario}
             onChange={(e) => {
+              if (!authed) {
+                promptGuestReplayAuth()
+                return
+              }
               const next = e.target.value as ReplayScenarioMode
               const allowed = entitlements?.allowedModes.includes(next) ?? next === "RANDOM"
               if (!allowed) {
@@ -656,6 +746,10 @@ export default function ReplayStudioPage() {
                   key={cnt}
                   type="button"
                   onClick={() => {
+                    if (!authed) {
+                      promptGuestReplayAuth()
+                      return
+                    }
                     if (locked) {
                       setUpgradeHint(`Độ dài ${cnt} phiên dành cho gói Pro trở lên (gói Free hỗ trợ 40P).`)
                       return
@@ -682,15 +776,19 @@ export default function ReplayStudioPage() {
 
           <button
             type="button"
-            disabled={loadingSession}
+            disabled={authed && loadingSession}
             onClick={() => {
+              if (!authed) {
+                promptGuestReplayAuth()
+                return
+              }
               setPageTab("play")
               void startNewGame(scenario, barsToPlay)
             }}
             className="btn-primary-tone inline-flex h-8 items-center gap-1.5 rounded-[6px] px-3 text-[12px] font-semibold whitespace-nowrap disabled:opacity-50"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${loadingSession ? "animate-spin" : ""}`} aria-hidden="true" />
-            <span>Ván mới</span>
+            <RefreshCw className={`h-3.5 w-3.5 ${authed && loadingSession ? "animate-spin" : ""}`} aria-hidden="true" />
+            <span>{authed ? "Ván mới" : "Bắt đầu miễn phí"}</span>
           </button>
         </div>
       </header>
@@ -797,7 +895,15 @@ export default function ReplayStudioPage() {
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleDownloadResultCard}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-[6px] border border-line bg-surface px-2.5 text-[12px] font-medium text-ink-2 hover:border-ink hover:text-ink transition-colors"
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Tải thẻ PNG</span>
+                </button>
                 <Link
                   to={`/trade?symbol=${encodeURIComponent(result.reveal.symbol)}`}
                   className="inline-flex h-8 items-center gap-1 rounded-[6px] border border-line-strong bg-surface px-3 text-[12px] font-medium text-ink hover:border-ink transition-colors"
@@ -816,8 +922,218 @@ export default function ReplayStudioPage() {
             </section>
           )}
 
-          {/* Free Daily Limit Reached State — calm frameless editorial notice */}
-          {dailyLimitReached && !session ? (
+          {/* Public Ungated Guest Preview (SSR-crawlable + Zero 401 + Live Top Records) */}
+          {!authed ? (
+            <div className="flex-1 flex flex-col divide-y divide-line">
+              <section className="px-5 py-7 lg:px-6 bg-paper/25">
+                <div className="max-w-3xl space-y-3">
+                  <h2 className="text-[20px] sm:text-[22px] font-semibold tracking-tight text-ink leading-snug">
+                    Luyện đọc biểu đồ nến lịch sử sàn HOSE ẩn mã — miễn phí 3 ván mỗi ngày
+                  </h2>
+                  <p className="text-[13.5px] leading-[1.7] text-ink-2">
+                    Phòng tập Nến trên AIInvest Việt Nam lấy ngẫu nhiên một chuỗi phiên giao dịch thực trên sàn HOSE, ẩn hoàn toàn tên cổ phiếu và mốc thời gian để loại bỏ thiên kiến nhìn trước tương lai. Bạn giao dịch với tài khoản giả lập{" "}
+                    <strong className="font-mono text-ink">1 tỷ ₫</strong> theo đúng{" "}
+                    <strong className="text-ink">luật T+2.5</strong>, phí 0,15% và nhận chấm điểm hạng{" "}
+                    <strong className="font-mono text-ink">S / A / B / C / D</strong> đối chiếu trực tiếp với Mua &amp; Giữ.
+                  </p>
+                  <div className="pt-1 flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={promptGuestReplayAuth}
+                      className="btn-primary-tone inline-flex h-9 items-center gap-1.5 rounded-[6px] px-4 text-[12.5px] font-semibold"
+                    >
+                      <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Bắt đầu ván luyện nến miễn phí</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRulesOpen(true)}
+                      className="inline-flex h-9 items-center rounded-[6px] border border-line bg-surface px-3.5 text-[12.5px] font-medium text-ink-2 hover:border-ink hover:text-ink transition-colors"
+                    >
+                      Xem luật chơi &amp; cách tính hạng
+                    </button>
+                    <Link
+                      to="/arena"
+                      className="inline-flex h-9 items-center gap-1 px-2 text-[12.5px] font-medium text-mineral hover:underline"
+                    >
+                      <span>Xem Đấu trường 1 Tỷ</span>
+                      <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    </Link>
+                  </div>
+                </div>
+              </section>
+
+              <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-line bg-surface">
+                <div className="px-5 py-4 lg:px-6">
+                  <dt className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                    Ẩn mã &amp; chống nhìn trước
+                  </dt>
+                  <dd className="mt-1 text-[12.5px] leading-relaxed text-secondary">
+                    Máy chủ cấp từng phiên lịch sử thật của sàn HOSE — chỉ lật bài tên cổ phiếu và giai đoạn sau khi kết thúc ván.
+                  </dd>
+                </div>
+                <div className="px-5 py-4 lg:px-6">
+                  <dt className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                    Chuẩn luật HOSE T+2.5
+                  </dt>
+                  <dd className="mt-1 text-[12.5px] leading-relaxed text-secondary">
+                    Đặt lệnh lô chẵn 100 CP, phí khớp 0,15%, cổ phiếu về tài khoản sau 2 phiên mới được bán — sát thực chiến thị trường Việt Nam.
+                  </dd>
+                </div>
+                <div className="px-5 py-4 lg:px-6">
+                  <dt className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                    Chấm điểm Alpha &amp; Max DD
+                  </dt>
+                  <dd className="mt-1 text-[12.5px] leading-relaxed text-secondary">
+                    Xếp hạng S/A/B/C/D dựa trên tỷ suất thực đạt, mức vượt trội (Alpha) so với Mua &amp; Giữ và độ sụt giảm tài sản tối đa.
+                  </dd>
+                </div>
+                <div className="px-5 py-4 lg:px-6">
+                  <dt className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                    Miễn phí mỗi ngày
+                  </dt>
+                  <dd className="mt-1 text-[12.5px] leading-relaxed text-secondary">
+                    Gói Free nhận 3 ván 40 phiên mỗi ngày (0₫) — không cần mua gói Bar Replay quốc tế đắt đỏ để rèn phản xạ giao dịch.
+                  </dd>
+                </div>
+              </dl>
+
+              <section aria-label="Kỷ lục Phòng tập Nến công khai" className="flex flex-col">
+                <div className="px-5 py-3 lg:px-6 border-b border-line bg-paper/35 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-[14px] font-semibold text-ink">
+                      Kỷ lục Phòng tập Nến HOSE công khai
+                    </h2>
+                    <p className="text-[12px] text-secondary">
+                      Các ván hoàn thành 100% số phiên với tối thiểu 2 lệnh khớp, đối soát trực tiếp trên máy chủ
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPageTab("leaderboard")}
+                    className="inline-flex items-center gap-1 text-[12px] font-medium text-mineral hover:underline"
+                  >
+                    <span>Xem toàn bộ Top điểm cao</span>
+                    <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+
+                {lbLoading && !lbData ? (
+                  <div className="p-5 space-y-2">
+                    {[1, 2, 3].map((i) => (
+                      <div key={i} className="h-9 rounded bg-paper relative overflow-hidden">
+                        <span className="skeleton-shimmer" />
+                      </div>
+                    ))}
+                  </div>
+                ) : lbData && lbData.entries.length > 0 ? (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-[12.5px]">
+                      <thead>
+                        <tr className="bg-soft/75 text-[10.5px] font-semibold uppercase tracking-wider text-muted border-b border-line">
+                          <th className="py-2.5 pl-5 pr-3 text-left w-14">#</th>
+                          <th className="py-2.5 px-3 text-left">Nhà đầu tư</th>
+                          <th className="py-2.5 px-3 text-left">Mã &amp; Giai đoạn</th>
+                          <th className="py-2.5 px-3 text-right">Lợi nhuận</th>
+                          <th className="py-2.5 px-3 text-right">Alpha vs B&amp;H</th>
+                          <th className="py-2.5 px-3 text-right">Max DD</th>
+                          <th className="py-2.5 pr-5 pl-3 text-right">Hạng</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-line">
+                        {lbData.entries.slice(0, 10).map((e) => (
+                          <tr key={e.id} className="hover:bg-soft/50">
+                            <td className="py-2.5 pl-5 pr-3 font-mono font-semibold tnum text-ink">
+                              #{e.rank}
+                            </td>
+                            <td className="py-2.5 px-3 font-medium text-ink">
+                              <Link
+                                to={`/profile/${encodeURIComponent(e.userId)}`}
+                                className="hover:text-mineral hover:underline"
+                              >
+                                {e.displayName}
+                              </Link>
+                            </td>
+                            <td className="py-2.5 px-3 font-mono tnum text-secondary">
+                              <Link
+                                to={`/stock/${encodeURIComponent(e.symbol)}`}
+                                className="font-bold text-ink hover:text-mineral hover:underline"
+                              >
+                                {e.symbol}
+                              </Link>{" "}
+                              · {fmtFullDateVi(e.startDate)}–{fmtFullDateVi(e.endDate)}
+                            </td>
+                            <td
+                              className={`py-2.5 px-3 text-right font-mono font-semibold tnum ${
+                                e.returnPct >= 0 ? "text-gain" : "text-loss"
+                              }`}
+                            >
+                              {signedPctVi(e.returnPct, 2)}
+                            </td>
+                            <td
+                              className={`py-2.5 px-3 text-right font-mono font-semibold tnum ${
+                                e.alphaPct >= 0 ? "text-gain" : "text-loss"
+                              }`}
+                            >
+                              {signedPctVi(e.alphaPct, 2)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tnum text-loss">
+                              {signedPctVi(e.maxDrawdownPct, 2)}
+                            </td>
+                            <td className="py-2.5 pr-5 pl-3 text-right">
+                              <span
+                                className={`inline-grid h-6 w-6 place-items-center rounded-[5px] border font-mono text-[11.5px] font-bold ${
+                                  GRADE_STYLE[e.grade] ?? GRADE_STYLE.B
+                                }`}
+                              >
+                                {e.grade}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="px-5 py-8 text-[12.5px] text-secondary">
+                    Chưa có kỷ lục hợp lệ trong kỳ này. Tạo tài khoản miễn phí để trở thành người đầu tiên ghi danh hạng S trên Phòng tập Nến HOSE.
+                  </div>
+                )}
+              </section>
+
+              <section className="px-5 py-5 lg:px-6 bg-paper/20">
+                <h2 className="text-[14px] font-semibold text-ink">
+                  Câu hỏi thường gặp về Phòng tập Nến HOSE
+                </h2>
+                <div className="mt-2 divide-y divide-line/65 max-w-[88ch]">
+                  <details className="py-2.5" open>
+                    <summary className="cursor-pointer list-none text-[13px] font-medium text-ink">
+                      Phòng tập Nến HOSE trên AIInvest Việt Nam có miễn phí không?
+                    </summary>
+                    <p className="mt-1.5 text-[12.5px] leading-[1.7] text-secondary">
+                      Có. Tài khoản miễn phí nhận 3 ván luyện đọc nến ẩn mã (40 phiên/ván) mỗi ngày hoàn toàn miễn phí — thay thế hiệu quả cho tính năng Bar Replay trả phí hàng tháng.
+                    </p>
+                  </details>
+                  <details className="py-2.5" open>
+                    <summary className="cursor-pointer list-none text-[13px] font-medium text-ink">
+                      Phòng tập Nến có áp dụng luật T+2.5 và phí giao dịch thật của HOSE không?
+                    </summary>
+                    <p className="mt-1.5 text-[12.5px] leading-[1.7] text-secondary">
+                      Có. Lệnh khớp theo lô chẵn 100 CP, phí 0,15% và cổ phiếu chỉ bán được sau khi về tài khoản theo luật T+2.5 của thị trường Việt Nam.
+                    </p>
+                  </details>
+                  <details className="py-2.5" open>
+                    <summary className="cursor-pointer list-none text-[13px] font-medium text-ink">
+                      Cách tính hạng S/A/B/C/D và điều kiện vào Top điểm cao là gì?
+                    </summary>
+                    <p className="mt-1.5 text-[12.5px] leading-[1.7] text-secondary">
+                      Điểm hạng đánh giá đồng thời lợi nhuận ròng, Alpha vượt trội so với Mua &amp; Giữ và mức sụt giảm tối đa (Max Drawdown). Ván hoàn thành 100% số phiên với từ 2 lệnh khớp trở lên sẽ tự động ghi danh Top điểm cao.
+                    </p>
+                  </details>
+                </div>
+              </section>
+            </div>
+          ) : dailyLimitReached && !session ? (
             <div className="flex-1 flex items-center justify-center p-6">
               <div className="w-full max-w-[460px] space-y-4">
                 <div className="space-y-1.5">

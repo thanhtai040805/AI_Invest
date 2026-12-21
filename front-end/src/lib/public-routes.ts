@@ -9,6 +9,8 @@
 export const PUBLIC_READONLY_EXACT_OR_SUBPATH = [
   "/stock",
   "/tools",
+  "/compare",
+  "/replay",
   "/arena",
   "/agent",
   "/discovery",

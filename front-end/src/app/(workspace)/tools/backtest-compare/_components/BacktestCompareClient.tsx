@@ -2,9 +2,10 @@
 
 import { useMemo, useState } from "react"
 import NextLink from "next/link"
-import { ArrowUpRight, Check, Share2, Trophy } from "lucide-react"
+import { ArrowUpRight, Check, Download, Share2, Trophy } from "lucide-react"
 import { stockApi } from "@/lib/api"
 import { useResource } from "@/lib/api/use-resource"
+import { downloadInstitutionalSharePng } from "@/lib/share-card-canvas"
 import {
   computeBacktestSimulation,
   pickTopLiquidSymbols,
@@ -216,6 +217,45 @@ export function BacktestCompareClient({
     } catch {
       // Ignore clipboard permission errors
     }
+  }
+
+  const handleDownloadPng = () => {
+    if (!summary) return
+    const stratLabel = strategy === "dca_monthly" ? "Tích sản định kỳ (DCA)" : "Giải ngân 1 lần"
+    downloadInstitutionalSharePng({
+      filename: `aiinvest-backtest-${symbol}-${period.toLowerCase()}`,
+      kicker: `MÔ PHỎNG LỊCH SỬ HOSE · ${periodSpec.label.toUpperCase()}`,
+      title: `${symbol} · ${fmtVndCompact(summary.endingCapitalVnd)}`,
+      subtitle: `${stratLabel} tổng ${fmtVndCompact(capital)} (${formatDateVi(summary.startDate)} → ${formatDateVi(summary.endDate)})`,
+      headlineLabel: "Tổng tỷ suất",
+      headlineValue: fmtSignedPct(summary.totalReturnPct),
+      headlineTone: summary.totalReturnPct >= 0 ? "gain" : "loss",
+      subHeadline: `CAGR ${fmtSignedPct(summary.cagrPct, 1)}/năm`,
+      metrics: [
+        {
+          label: "Lãi / lỗ ròng",
+          value: `${summary.netProfitVnd >= 0 ? "+" : ""}${fmtVndCompact(summary.netProfitVnd)}`,
+          tone: summary.netProfitVnd >= 0 ? "gain" : "loss",
+        },
+        {
+          label: "Max Drawdown",
+          value: fmtSignedPct(summary.maxDrawdownPct),
+          tone: "loss",
+        },
+        {
+          label: `Vs Tiết kiệm ${savingsRatePct}%`,
+          value: fmtSignedPct(summary.alphaVsSavingsPct, 1),
+          tone: summary.alphaVsSavingsPct >= 0 ? "teal" : "loss",
+        },
+        {
+          label: "Giá vốn bình quân",
+          value: fmtVndPrice(summary.avgCostPrice),
+          tone: "mineral",
+        },
+      ],
+      footerLeft: `aiinvest.cloud/tools/backtest-compare?symbol=${symbol}&period=${period}`,
+      footerRight: `${summary.sessions} phiên HOSE · Chỉ phục vụ tham chiếu lịch sử`,
+    })
   }
 
   const isPositive = (summary?.totalReturnPct ?? 0) >= 0
@@ -474,23 +514,33 @@ export function BacktestCompareClient({
                   )}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => void handleCopySocial()}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-[6px] border border-line bg-surface px-2.5 text-[12px] font-medium text-secondary hover:border-ink hover:text-ink transition-colors"
-                >
-                  {copiedSummary ? (
-                    <>
-                      <Check className="h-3.5 w-3.5 text-gain" aria-hidden="true" />
-                      <span className="text-gain">Đã chép tóm tắt</span>
-                    </>
-                  ) : (
-                    <>
-                      <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Chép kết quả chia sẻ</span>
-                    </>
-                  )}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleDownloadPng}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-[6px] border border-line bg-surface px-2.5 text-[12px] font-medium text-ink-2 hover:border-ink hover:text-ink transition-colors"
+                  >
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Tải ảnh PNG</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopySocial()}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-[6px] border border-line bg-surface px-2.5 text-[12px] font-medium text-secondary hover:border-ink hover:text-ink transition-colors"
+                  >
+                    {copiedSummary ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-gain" aria-hidden="true" />
+                        <span className="text-gain">Đã chép tóm tắt</span>
+                      </>
+                    ) : (
+                      <>
+                        <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Chép kết quả chia sẻ</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
 
               <div className="relative">

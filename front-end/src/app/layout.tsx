@@ -2,7 +2,7 @@ import type { Metadata } from "next"
 import { Be_Vietnam_Pro, JetBrains_Mono, Source_Serif_4 } from "next/font/google"
 import { Providers } from "@/components/providers"
 import { DEFAULT_THEME, THEME_INIT_SCRIPT } from "@/lib/theme-constants"
-import { SITE_BRAND_VI, SITE_NAME, SITE_URL } from "@/lib/seo/site"
+import { INDEXABLE_ROBOTS, SITE_BRAND_VI, SITE_NAME, SITE_URL } from "@/lib/seo/site"
 import "./globals.css"
 
 const sans = Be_Vietnam_Pro({
@@ -62,6 +62,7 @@ export const metadata: Metadata = {
   alternates: {
     canonical: SITE_URL,
   },
+  robots: INDEXABLE_ROBOTS,
 }
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

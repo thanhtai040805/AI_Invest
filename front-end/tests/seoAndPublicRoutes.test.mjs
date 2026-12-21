@@ -12,11 +12,26 @@ import {
   isIndexableStock,
   normalizePercentRatio,
 } from "../src/lib/seo/stock-seo-pure.ts"
+import {
+  buildComparisonAnswerSummary,
+  buildComparisonFaqs,
+  buildComparisonJsonLd,
+  computeRelativeReturnSeries,
+  generateTopSectorComparisonPairs,
+  parseComparisonPairSlug,
+  pickDiverseQuickPairs,
+} from "../src/lib/seo/compare-pure.ts"
 
 test("isPublicReadonlyPath allows ungated public workspace routes and protects private routes", () => {
   for (const path of [
     "/stock/FPT",
     "/stock/HPG/md",
+    "/tools",
+    "/tools/valuation",
+    "/tools/compare",
+    "/compare",
+    "/compare/VCB-vs-BID",
+    "/replay",
     "/arena",
     "/agent",
     "/discovery",
@@ -34,7 +49,6 @@ test("isPublicReadonlyPath allows ungated public workspace routes and protects p
     "/portfolio",
     "/billing",
     "/trade",
-    "/replay",
     "/admin",
     "/login",
     "/signup",
@@ -248,4 +262,112 @@ test("SEO/GEO generators produce disambiguated Entity JSON-LD, FAQPage, and Mark
   assert.match(md, /^# FPT — CTCP FPT \(HOSE\)/)
   assert.match(md, /## Điểm định lượng 7-Factor/)
   assert.match(md, /\[CMG — CTCP Tập đoàn Công nghệ CMC\]/)
+})
+
+test("compare-pure parses pair slugs, generates DB sector pairs, aligns relative returns, and builds GEO JSON-LD", () => {
+  assert.deepEqual(parseComparisonPairSlug("vcb-vs-bid"), ["VCB", "BID"])
+  assert.deepEqual(parseComparisonPairSlug("FPT-vs-CMG"), ["FPT", "CMG"])
+  assert.equal(parseComparisonPairSlug("VCB-vs-VCB"), null)
+  assert.equal(parseComparisonPairSlug("VCB-BID"), null)
+  assert.equal(parseComparisonPairSlug("../../etc-vs-FPT"), null)
+
+  const pairs = generateTopSectorComparisonPairs([
+    { symbol: "VCB", sector: "BANK", price: 65000, marketCap: 500_000_000_000_000 },
+    { symbol: "BID", sector: "BANK", price: 45000, marketCap: 300_000_000_000_000 },
+    { symbol: "MBB", sector: "BANK", price: 24000, marketCap: 150_000_000_000_000 },
+    { symbol: "FPT", sector: "TECH", price: 110000, marketCap: 160_000_000_000_000 },
+    { symbol: "CMG", sector: "TECH", price: 42000, marketCap: 8_000_000_000_000 },
+    { symbol: "ZERO", sector: "BANK", price: 0, marketCap: 999_000_000_000_000 },
+    { symbol: "NOSEC", sector: "", price: 20000, marketCap: 999_000_000_000_000 },
+  ])
+  assert.equal(pairs[0]?.slug, "VCB-vs-BID")
+  assert.ok(pairs.some((p) => p.slug === "FPT-vs-CMG"))
+  assert.equal(pairs.some((p) => p.symbolA === "ZERO" || p.symbolB === "ZERO"), false)
+  assert.equal(pairs.some((p) => p.symbolA === "NOSEC" || p.symbolB === "NOSEC"), false)
+
+  const diverse = pickDiverseQuickPairs(pairs, 2)
+  assert.equal(diverse.length, 2)
+  assert.notEqual(diverse[0].sector, diverse[1].sector)
+
+  const rel = computeRelativeReturnSeries(
+    [
+      { date: "2026-01-02", close: 100 },
+      { date: "2026-01-03", close: 110 },
+      { date: "2026-01-06", close: 120 },
+    ],
+    [
+      { date: "2026-01-02", close: 50_000 },
+      { date: "2026-01-06", close: 55_000 },
+    ],
+  )
+  assert.equal(rel.length, 2)
+  assert.equal(rel[0]?.pctA, 0)
+  assert.equal(rel[0]?.pctB, 0)
+  assert.equal(Math.round(rel[1].pctA), 20)
+  assert.equal(Math.round(rel[1].pctB), 10)
+  assert.equal(rel[0]?.priceA, 100_000)
+
+  const dossierA = {
+    symbol: "VCB",
+    exists: true,
+    indexable: true,
+    companyName: "Ngân hàng TMCP Ngoại thương Việt Nam",
+    exchange: "HOSE",
+    sectorCode: "BANK",
+    sectorLabel: "Ngân hàng",
+    industryLabel: "Ngân hàng",
+    asOf: "2026-12-18",
+    lastUpdate: null,
+    price: 65000,
+    refPrice: 64500,
+    ceilingPrice: 69000,
+    floorPrice: 60000,
+    change: 500,
+    changePct: 0.78,
+    volume: 2_000_000,
+    marketCap: 500_000_000_000_000,
+    sharesOutstanding: null,
+    pe: 12.5,
+    pb: 2.1,
+    roePct: 18.2,
+    roaPct: 1.8,
+    debtToEquity: null,
+    rsi14: 55,
+    signal: null,
+    fundamentals: null,
+    factorScores: { total_factor_score: 72.4 },
+    dividends: [],
+    foreignFlow: null,
+    news: [],
+    sentiment: null,
+    peers: [],
+    sectorMedianPe: 10.5,
+    sectorMedianRoe: 17.0,
+    aiFund: null,
+    heldByAiFund: false,
+  }
+  const dossierB = {
+    ...dossierA,
+    symbol: "BID",
+    companyName: "Ngân hàng TMCP Đầu tư và Phát triển Việt Nam",
+    price: 45000,
+    pe: 10.8,
+    pb: 1.9,
+    roePct: 16.5,
+    marketCap: 300_000_000_000_000,
+    factorScores: { total_factor_score: 64.1 },
+  }
+
+  const cmpSummary = buildComparisonAnswerSummary(dossierA, dossierB, 14.2, 8.6)
+  assert.match(cmpSummary, /AIInvest Việt Nam/)
+  assert.match(cmpSummary, /VCB/)
+  assert.match(cmpSummary, /BID/)
+
+  const cmpFaqs = buildComparisonFaqs(dossierA, dossierB, 14.2, 8.6)
+  assert.equal(cmpFaqs.length, 3)
+
+  const cmpLd = buildComparisonJsonLd(dossierA, dossierB, "https://aiinvest.cloud", cmpFaqs)
+  assert.equal(cmpLd["@graph"].length, 3)
+  assert.match(serializeJsonLd(cmpLd), /Dataset/)
+  assert.match(serializeJsonLd(cmpLd), /FAQPage/)
 })

@@ -1,11 +1,12 @@
 import NextLink from "next/link"
 
-export type ToolsTabId = "valuation" | "backtest" | "rankings"
+export type ToolsTabId = "valuation" | "backtest" | "rankings" | "compare"
 
 const TABS: Array<{ id: ToolsTabId; label: string; href: string }> = [
   { id: "valuation", label: "Định giá Cổ phiếu", href: "/tools/valuation" },
   { id: "backtest", label: "Mô phỏng 1 Tỷ & Tích sản", href: "/tools/backtest-compare" },
   { id: "rankings", label: "Quét Cơ hội Định giá", href: "/tools/top-factors" },
+  { id: "compare", label: "So sánh 2 Cổ phiếu", href: "/tools/compare" },
 ]
 
 export function ToolsSubHeader({

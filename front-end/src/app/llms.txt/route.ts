@@ -4,9 +4,9 @@ import { CONTENT_SIGNAL_HEADER, SITE_URL } from "@/lib/seo/site"
 export const revalidate = 3600
 
 export function GET() {
-  const body = `# AIInvest (aiinvest.cloud)
+  const body = `# AIInvest Việt Nam (aiinvest.cloud)
 
-> Nền tảng trí tuệ đầu tư và nghiên cứu doanh nghiệp niêm yết Việt Nam (sàn HOSE), cung cấp dữ liệu báo cáo tài chính công bố, chấm điểm định lượng 7-Factor và Quỹ mẫu 12 AI Agents công khai minh bạch. (Không liên quan tới AInvest / ainvest.com của Mỹ.)
+> Nền tảng trí tuệ đầu tư và nghiên cứu doanh nghiệp niêm yết Việt Nam (sàn HOSE), cung cấp dữ liệu báo cáo tài chính công bố, chấm điểm định lượng 7-Factor, công cụ định giá miễn phí, phòng tập nến lịch sử và Quỹ mẫu 12 AI Agents công khai minh bạch. (Sản phẩm độc lập tại Việt Nam, không liên quan tới AInvest / ainvest.com của Mỹ.)
 
 ## Trang công khai chính (Không cần đăng nhập)
 
@@ -18,6 +18,8 @@ export function GET() {
 - [Hồ sơ Luận điểm](${SITE_URL}/research): Kho luận điểm đầu tư công khai qua từng phiên.
 - [Cộng đồng Đầu tư](${SITE_URL}/community): Thảo luận cổ phiếu và tin tức thị trường Việt Nam.
 - [Công cụ Định giá HOSE Miễn phí](${SITE_URL}/tools): Máy tính định giá P/E · Justified P/B Ngân hàng · Graham (${SITE_URL}/tools/valuation), Mô phỏng đầu tư 1 tỷ & Tích sản DCA (${SITE_URL}/tools/backtest-compare), Quét cơ hội định giá Chiết khấu Ngành & Magic Formula (${SITE_URL}/tools/top-factors).
+- [So sánh 2 Cổ phiếu HOSE Trực tiếp](${SITE_URL}/tools/compare): Đối chiếu giá, P/E, P/B, ROE, BCTC, 7-Factor và hiệu suất 1 năm giữa 2 cổ phiếu cùng ngành tại \`${SITE_URL}/compare/{SYM1}-vs-{SYM2}\` (ví dụ: ${SITE_URL}/compare/VCB-vs-BID, ${SITE_URL}/compare/FPT-vs-CMG).
+- [Phòng tập Nến HOSE Miễn phí](${SITE_URL}/replay): Luyện đọc biểu đồ nến lịch sử sàn HOSE ẩn mã cổ phiếu theo luật T+2.5, chấm điểm hạng S/A/B/C/D và bảng xếp hạng công khai.
 
 ## Hồ sơ Cổ phiếu HOSE (HTML & Markdown cho AI Agents)
 
