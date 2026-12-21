@@ -7,6 +7,18 @@ export const SITE_BRAND_VI = "AIInvest — Trí tuệ đầu tư Việt Nam"
 
 export const CONTENT_SIGNAL_HEADER = "search=yes, ai-input=yes, ai-train=no"
 
+export const INDEXABLE_ROBOTS = {
+  index: true,
+  follow: true,
+  googleBot: {
+    index: true,
+    follow: true,
+    "max-image-preview": "large" as const,
+    "max-snippet": -1,
+    "max-video-preview": -1,
+  },
+}
+
 export const INDEXNOW_KEY = (
   process.env.INDEXNOW_KEY || "aiinvest-hose-indexnow-2026"
 ).trim()
@@ -39,14 +51,22 @@ export function serializeJsonLd(data: unknown): string {
  * at aiinvest.cloud to prevent entity collision with US-based AInvest (ainvest.com).
  */
 export function buildRootEntityJsonLd() {
+  const extraSameAs = (process.env.NEXT_PUBLIC_SAME_AS_URLS || "")
+    .split(",")
+    .map((u) => u.trim())
+    .filter((u) => /^https?:\/\//i.test(u))
+  const sameAs = Array.from(
+    new Set(["https://github.com/thanhtai040805/AI_Invest", ...extraSameAs]),
+  )
+
   return {
     "@context": "https://schema.org",
     "@graph": [
       {
         "@type": "Organization",
         "@id": `${SITE_URL}/#organization`,
-        name: "AIInvest",
-        alternateName: ["AIInvest Việt Nam", "AIInvest HOSE", "aiinvest.cloud"],
+        name: "AIInvest Việt Nam",
+        alternateName: ["AIInvest", "AIInvest HOSE", "AIInvest VN", "aiinvest.cloud"],
         url: SITE_URL,
         logo: {
           "@type": "ImageObject",
@@ -55,13 +75,15 @@ export function buildRootEntityJsonLd() {
           height: 630,
         },
         description:
-          "Nền tảng trí tuệ đầu tư và nghiên cứu doanh nghiệp niêm yết Việt Nam (HOSE) dựa trên báo cáo tài chính công bố, mô hình định lượng 7-Factor và hệ thống 12 AI Agents.",
+          "AIInvest Việt Nam (aiinvest.cloud) là nền tảng trí tuệ đầu tư và định lượng cho thị trường chứng khoán Việt Nam (sàn HOSE), cung cấp hồ sơ BCTC, chấm điểm 7-Factor, công cụ định giá Justified P/B – Magic Formula – Graham, Phòng tập Nến và Quỹ mẫu 12 AI Agents công khai.",
+        disambiguatingDescription:
+          "Nền tảng phân tích chứng khoán Việt Nam (sàn HOSE, đơn vị VND) tại aiinvest.cloud; độc lập và không liên quan đến AInvest (ainvest.com) tại Hoa Kỳ.",
         areaServed: {
           "@type": "Country",
           name: "Vietnam",
         },
         knowsLanguage: ["vi-VN", "en"],
-        sameAs: ["https://github.com/thanhtai040805/AI_Invest"],
+        sameAs,
       },
       {
         "@type": "WebSite",
@@ -82,7 +104,7 @@ export function buildRootEntityJsonLd() {
       {
         "@type": "SoftwareApplication",
         "@id": `${SITE_URL}/#app`,
-        name: "AIInvest — Nền tảng Phân tích BCTC & Định lượng HOSE",
+        name: "AIInvest Việt Nam — Nền tảng Định giá, Phân tích BCTC & Định lượng HOSE",
         applicationCategory: "FinanceApplication",
         operatingSystem: "Web",
         inLanguage: "vi-VN",
@@ -93,14 +115,15 @@ export function buildRootEntityJsonLd() {
           price: "0",
           priceCurrency: "VND",
           description:
-            "Gói FREE miễn phí gồm 750.000 token AI phân tích BCTC mỗi tháng, hồ sơ 400+ mã HOSE và Đấu trường thực tập 1 tỷ ₫ cùng 12 AI Agents.",
+            "Gói FREE miễn phí gồm 750.000 token AI phân tích BCTC mỗi tháng, hồ sơ 400+ mã HOSE, bộ công cụ định giá Justified P/B – Magic Formula – DCA, Phòng tập Nến và Đấu trường thực tập 1 tỷ ₫ cùng 12 AI Agents.",
         },
         featureList: [
-          "Hồ sơ tài chính & định lượng 7-Factor cho hơn 400 cổ phiếu HOSE",
-          "AI Research hỏi đáp trực tiếp trên Báo cáo tài chính có trích dẫn nguồn",
-          "Quỹ mẫu 12 AI Agents công khai minh bạch NAV và lịch sử giao dịch",
-          "Đấu trường thực tập 1 tỷ ₫ so kè hiệu suất trực tiếp với 12 AI Agents",
-          "Bộ lọc cổ phiếu HOSE & bản đồ dòng tiền nhóm ngành",
+          "Hồ sơ tài chính & định lượng 7-Factor cho toàn bộ cổ phiếu HOSE đạt chuẩn dữ liệu",
+          "Máy tính định giá Justified P/B Ngân hàng, P/E – P/B mục tiêu, Benjamin Graham & Ma trận độ nhạy 5×5",
+          "Quét cơ hội định giá Chiết khấu Ngành & Magic Formula (Joel Greenblatt) toàn sàn HOSE",
+          "Mô phỏng đầu tư 1 lần (Lump-Sum) & Tích sản định kỳ (DCA) đối chiếu gửi tiết kiệm & VN-Index",
+          "So sánh trực diện 2 cổ phiếu HOSE song song trên BCTC, định giá và hiệu suất 1 năm",
+          "Phòng tập Nến HOSE miễn phí & Đấu trường 1 tỷ ₫ so kè cùng Quỹ mẫu 12 AI Agents",
         ],
       },
     ],

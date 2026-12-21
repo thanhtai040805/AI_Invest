@@ -22,7 +22,6 @@ const nextConfig: NextConfig = {
       { source: "/market-news", destination: "/research", permanent: true },
       { source: "/market-heatmap", destination: "/sectors", permanent: true },
       { source: "/auto-pilot", destination: "/agent", permanent: true },
-      { source: "/compare", destination: "/portfolio", permanent: true },
       { source: "/correlation", destination: "/portfolio", permanent: true },
       { source: "/alpha-zoo/:path*", destination: "/agent", permanent: true },
       { source: "/runs/:path*", destination: "/agent", permanent: true },

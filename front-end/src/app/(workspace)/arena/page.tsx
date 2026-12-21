@@ -6,6 +6,7 @@ import {
   ArrowLeft,
   ArrowUpRight,
   Cpu,
+  Download,
   Eye,
   EyeOff,
   RefreshCw,
@@ -17,6 +18,7 @@ import {
 import { Link } from "@/lib/router"
 import { useAuth } from "@/lib/auth"
 import { useResource } from "@/lib/api/use-resource"
+import { downloadInstitutionalSharePng } from "@/lib/share-card-canvas"
 import {
   arenaApi,
   type ArenaPeriod,
@@ -156,6 +158,69 @@ export default function ArenaPage() {
     leaderboard?.aiFund?.openPositionsCount ??
     0
 
+  const handleDownloadArenaCard = () => {
+    const periodLabel = period === "30d" ? "30 ngày" : period === "90d" ? "90 ngày" : "Toàn kỳ"
+    if (user && (h2h || leaderboard?.me)) {
+      const myRet = h2h?.myReturnPct ?? leaderboard?.me?.returnPct ?? 0
+      const oppRet = h2h?.aiReturnPct ?? leaderboard?.aiFund?.returnPct ?? 0
+      const myNav = h2h?.myNav ?? leaderboard?.me?.navVnd ?? 1_000_000_000
+      const myRank = h2h?.myRank ?? leaderboard?.me?.rank ?? null
+      const totalComp = h2h?.totalCompetitors ?? leaderboard?.totalCompetitors ?? 0
+      downloadInstitutionalSharePng({
+        filename: `aiinvest-dau-truong-${period}`,
+        kicker: `ĐẤU TRƯỜNG 1 TỶ · ${periodLabel.toUpperCase()}`,
+        title: `So kè với ${activeOpponentShort}`,
+        subtitle: `Tài khoản 1 tỷ ₫ khớp lệnh giá HOSE thực · Luật T+2.5`,
+        headlineLabel: `Alpha vs ${activeOpponentShort}`,
+        headlineValue: signedPctVi(alphaVsOpponent, 2),
+        headlineTone: alphaVsOpponent >= 0 ? "gain" : "loss",
+        subHeadline: `Bạn ${signedPctVi(myRet, 2)} · ${activeOpponentShort} ${signedPctVi(oppRet, 2)}`,
+        metrics: [
+          { label: "NAV hiện tại", value: fmtVnd(myNav) },
+          {
+            label: "Hạng Đấu trường",
+            value: myRank ? `#${myRank} / ${totalComp}` : `— / ${totalComp}`,
+            tone: "mineral",
+          },
+          {
+            label: "Hiệu quả R/DD",
+            value: fmtRiskScore(myRiskScore),
+            tone: "teal",
+          },
+          {
+            label: "Max Drawdown",
+            value: signedPctVi(myMaxDd, 2),
+            tone: "loss",
+          },
+        ],
+        footerLeft: "aiinvest.cloud/arena",
+        footerRight: `${leaderboard?.seasonLabel || "HOSE"} · Đối soát minh bạch công khai`,
+      })
+      return
+    }
+
+    const ai = leaderboard?.aiFund
+    if (!ai) return
+    downloadInstitutionalSharePng({
+      filename: `aiinvest-quy-12-ai-agents-${period}`,
+      kicker: `QUỸ MẪU 12 AI AGENTS · ${periodLabel.toUpperCase()}`,
+      title: "Đấu trường 1 Tỷ HOSE",
+      subtitle: `${leaderboard?.totalCompetitors ?? 0} tài khoản so kè công khai · ${leaderboard?.beatingAiCount ?? 0} đang vượt Quỹ AI`,
+      headlineLabel: "Hiệu suất Quỹ 12 AI",
+      headlineValue: signedPctVi(ai.returnPct, 2),
+      headlineTone: ai.returnPct >= 0 ? "gain" : "loss",
+      subHeadline: `NAV ${fmtVnd(ai.navVnd)}`,
+      metrics: [
+        { label: "Hiệu quả R/DD", value: fmtRiskScore(ai.riskScore), tone: "mineral" },
+        { label: "Max Drawdown", value: signedPctVi(ai.maxDrawdownPct, 2), tone: "loss" },
+        { label: "Lệnh đã khớp", value: `${ai.totalTrades} lệnh` },
+        { label: "Vị thế mở", value: `${ai.openPositionsCount} mã`, tone: "teal" },
+      ],
+      footerLeft: "aiinvest.cloud/arena",
+      footerRight: `${leaderboard?.seasonLabel || "HOSE"} · Công khai 100% lịch sử khớp lệnh`,
+    })
+  }
+
   return (
     <div className="relative w-full min-h-[calc(100dvh-48px)] bg-surface flex flex-col">
       {(lbRes.fetching || h2hRes.fetching) && (
@@ -232,6 +297,15 @@ export default function ArenaPage() {
               <span className="hidden sm:inline">{arenaPublic ? "Công khai" : "Riêng tư"}</span>
             </button>
           )}
+          <button
+            type="button"
+            onClick={handleDownloadArenaCard}
+            disabled={!leaderboard}
+            className="inline-flex h-7.5 items-center gap-1.5 rounded-[6px] border border-line px-2.5 text-[12px] font-medium text-ink-2 hover:border-ink hover:text-ink disabled:opacity-50 transition-colors"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="hidden lg:inline">Tải thẻ PNG</span>
+          </button>
           <button
             type="button"
             onClick={() => {

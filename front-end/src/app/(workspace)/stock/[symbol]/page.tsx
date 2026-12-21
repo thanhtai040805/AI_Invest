@@ -17,7 +17,7 @@ import {
   type StockDossier,
 } from "@/lib/seo/stock-data"
 import { isBankSector } from "@/lib/tools/valuation-engine"
-import { serializeJsonLd, SITE_NAME, SITE_URL } from "@/lib/seo/site"
+import { INDEXABLE_ROBOTS, serializeJsonLd, SITE_NAME, SITE_URL } from "@/lib/seo/site"
 import { StockProfileActions } from "./_components/StockProfileActions"
 import { StockInlineChart } from "./_components/StockInlineChart"
 
@@ -66,7 +66,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
       },
     },
     robots: dossier.indexable
-      ? { index: true, follow: true }
+      ? INDEXABLE_ROBOTS
       : { index: false, follow: true },
     openGraph: {
       title: `${dossier.symbol} — ${dossier.companyName} | ${SITE_NAME}`,
@@ -827,13 +827,24 @@ export default async function StockProfilePage({ params }: PageProps) {
                 Đối chiếu P/E, P/B, ROE của {dossier.symbol} với các doanh nghiệp đầu ngành trên HOSE
               </p>
             </div>
-            <NextLink
-              href="/discovery"
-              className="inline-flex items-center gap-1 text-[12px] font-medium text-mineral hover:underline"
-            >
-              <span>Mở Bộ lọc HOSE</span>
-              <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </NextLink>
+            <div className="flex flex-wrap items-center gap-3">
+              {dossier.peers[0] && (
+                <NextLink
+                  href={`/compare/${encodeURIComponent(`${dossier.symbol}-vs-${dossier.peers[0].symbol}`)}`}
+                  className="inline-flex items-center gap-1 text-[12px] font-medium text-mineral hover:underline"
+                >
+                  <span>So sánh {dossier.symbol} vs {dossier.peers[0].symbol}</span>
+                  <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </NextLink>
+              )}
+              <NextLink
+                href="/discovery"
+                className="inline-flex items-center gap-1 text-[12px] font-medium text-secondary hover:text-ink transition-colors"
+              >
+                <span>Mở Bộ lọc HOSE</span>
+                <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </NextLink>
+            </div>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-[13px]">
@@ -912,12 +923,22 @@ export default async function StockProfilePage({ params }: PageProps) {
                         {fmtVndCompact(peer.marketCap)}
                       </td>
                       <td className="py-2.5 pl-3 pr-5 lg:pr-6 text-right whitespace-nowrap">
-                        <NextLink
-                          href={`/tools/valuation?symbol=${encodeURIComponent(peer.symbol)}`}
-                          className="text-[12px] font-medium text-secondary hover:text-mineral transition-colors"
-                        >
-                          Định giá
-                        </NextLink>
+                        <div className="inline-flex items-center justify-end gap-2.5 text-[12px] font-medium">
+                          {!peer.isSelf && (
+                            <NextLink
+                              href={`/compare/${encodeURIComponent(`${dossier.symbol}-vs-${peer.symbol}`)}`}
+                              className="text-mineral hover:underline"
+                            >
+                              So sánh
+                            </NextLink>
+                          )}
+                          <NextLink
+                            href={`/tools/valuation?symbol=${encodeURIComponent(peer.symbol)}`}
+                            className="text-secondary hover:text-ink transition-colors"
+                          >
+                            Định giá
+                          </NextLink>
+                        </div>
                       </td>
                     </tr>
                   )

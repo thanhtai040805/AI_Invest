@@ -40,6 +40,8 @@ export const config = {
     "/",
     "/stock/:path*",
     "/tools/:path*",
+    "/compare/:path*",
+    "/replay/:path*",
     "/arena/:path*",
     "/agent/:path*",
     "/discovery/:path*",

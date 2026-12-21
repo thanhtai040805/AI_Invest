@@ -2,9 +2,10 @@
 
 import { useMemo, useState } from "react"
 import NextLink from "next/link"
-import { ArrowUpRight, Check, MessageSquareText, RotateCcw, Share2 } from "lucide-react"
+import { ArrowUpRight, Check, Download, MessageSquareText, RotateCcw, Share2 } from "lucide-react"
 import { useAuth } from "@/lib/auth"
 import { openSoftAuthModal } from "@/components/SoftAuthModal"
+import { downloadInstitutionalSharePng } from "@/lib/share-card-canvas"
 import { computeStockValuation, pickTopLiquidSymbols } from "@/lib/tools/valuation-engine"
 import { formatSectorName } from "@/lib/sector-weights"
 import {
@@ -137,6 +138,48 @@ export function ValuationCalculatorClient({
     } catch {
       // Ignore clipboard permission errors
     }
+  }
+
+  const handleDownloadPng = () => {
+    if (!selected) return
+    const upside = valuation.upsidePct
+    const mos = valuation.marginOfSafetyPct
+    downloadInstitutionalSharePng({
+      filename: `aiinvest-dinh-gia-${selected.symbol}`,
+      kicker: `ĐỊNH GIÁ ${valuation.isBankModel ? "NGÂN HÀNG · JUSTIFIED P/B" : "ĐA PHƯƠNG PHÁP"} · HOSE`,
+      title: `${selected.symbol} — ${fmtExactVnd(valuation.blendedFairValue)}`,
+      subtitle: `${selected.name || selected.symbol} · Ngành ${sectorDisplay}`,
+      headlineLabel: "Dư địa vs thị giá",
+      headlineValue: fmtSignedPct(upside, 1),
+      headlineTone: upside == null ? "default" : upside >= 0 ? "gain" : "loss",
+      subHeadline: `Thị giá ${fmtVndPrice(selected.price)}`,
+      metrics: [
+        {
+          label: "Biên an toàn (MoS)",
+          value: mos != null && mos > 0 ? `+${fmtViNumber(mos, 1)}%` : "Không có",
+          tone: mos != null && mos >= 20 ? "teal" : mos != null && mos > 0 ? "default" : "loss",
+        },
+        {
+          label: "P/E hiện tại / Mục tiêu",
+          value: `${selected.pe != null ? `${fmtViNumber(selected.pe, 1)}x` : "—"} / ${fmtViNumber(targetPe, 1)}x`,
+        },
+        {
+          label: "P/B · ROE",
+          value: `${selected.pb != null ? `${fmtViNumber(selected.pb, 2)}x` : "—"} · ${selected.roe != null ? `${fmtViNumber(selected.roe, 1)}%` : "—"}`,
+          tone: "teal",
+        },
+        {
+          label: "Kịch bản Thận trọng – Lạc quan",
+          value:
+            valuation.scenarios.length >= 3
+              ? `${Math.round(valuation.scenarios[0]!.fairValue).toLocaleString("vi-VN")} – ${Math.round(valuation.scenarios[2]!.fairValue).toLocaleString("vi-VN")}`
+              : "—",
+          tone: "mineral",
+        },
+      ],
+      footerLeft: `aiinvest.cloud/tools/valuation?symbol=${selected.symbol}`,
+      footerRight: `Tham chiếu nghiên cứu · g=${expectedGrowthPct}% · r=${requiredReturnPct}%`,
+    })
   }
 
   // Football Field Valuation Bar coordinates
@@ -638,23 +681,34 @@ export function ValuationCalculatorClient({
               <span>Mô phỏng 1 tỷ {symbol}</span>
               <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
             </NextLink>
-            <button
-              type="button"
-              onClick={() => void handleCopyShare()}
-              className="ml-auto inline-flex h-8 items-center gap-1.5 rounded-[6px] border border-line bg-surface px-2.5 text-[12px] text-secondary hover:text-ink transition-colors"
-            >
-              {copied ? (
-                <>
-                  <Check className="h-3.5 w-3.5 text-gain" aria-hidden="true" />
-                  <span className="text-gain">Đã chép link</span>
-                </>
-              ) : (
-                <>
-                  <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Chia sẻ</span>
-                </>
-              )}
-            </button>
+            <div className="ml-auto flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleDownloadPng}
+                disabled={!selected || valuation.blendedFairValue == null}
+                className="inline-flex h-8 items-center gap-1.5 rounded-[6px] border border-line bg-surface px-2.5 text-[12px] font-medium text-ink-2 hover:border-ink hover:text-ink disabled:opacity-45 transition-colors"
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Tải ảnh PNG</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCopyShare()}
+                className="inline-flex h-8 items-center gap-1.5 rounded-[6px] border border-line bg-surface px-2.5 text-[12px] text-secondary hover:text-ink transition-colors"
+              >
+                {copied ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-gain" aria-hidden="true" />
+                    <span className="text-gain">Đã chép link</span>
+                  </>
+                ) : (
+                  <>
+                    <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Chia sẻ</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </section>
       </div>
