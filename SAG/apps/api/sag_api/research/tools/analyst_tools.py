@@ -30,7 +30,12 @@ from sag_api.research.analytics import (
 from sag_api.research.analytics.agm_targets import extract_plan_targets
 from sag_api.research.facts import FactSet, FinancialFact, LookupStatus, Template, load_fact_set
 from sag_api.research.facts.catalog import CATALOG_BY_ID, items_for_template
-from sag_api.research.tools.context import ResearchToolContext
+from sag_api.research.tools.context import (
+    ResearchToolContext,
+    coerce_str_list,
+    is_strict_int,
+    safe_int,
+)
 
 MAX_ANALYTICS_TICKERS = 6
 
@@ -66,14 +71,14 @@ def _require_ctx(tool_ctx: ToolContext) -> ResearchToolContext:
 
 def _clamp(raw: Any, ctx: ResearchToolContext) -> tuple[list[str], list[str]]:
     """ACL-only clamp: analytics run on Core PG statements, independent of SAG document coverage."""
-    if not isinstance(raw, list | tuple):
+    normalized = coerce_str_list(raw, upper=True)
+    if not normalized:
         return [], []
     allowed = ctx.principal.allowed_project_ids
     ok: list[str] = []
     denied: list[str] = []
-    for item in raw:
-        sym = str(item or "").strip().upper()
-        if not sym or sym in ok or sym in denied:
+    for sym in normalized:
+        if sym in ok or sym in denied:
             continue
         if "*" not in allowed and sym not in allowed:
             denied.append(sym)
@@ -228,7 +233,7 @@ async def get_financial_statements_tool(arguments: Mapping[str, Any], tool_ctx: 
         raise ValueError("Cần ít nhất 1 mã cổ phiếu hợp lệ (trong quyền truy cập).")
     view = str(arguments.get("view") or "recent_quarters")
     ptype = {"recent_quarters": "Q", "annual_history": "FY", "ttm": "TTM"}.get(view, "Q")
-    n = max(1, min(8, int(arguments.get("periods") or 5)))
+    n = max(1, min(8, safe_int(arguments.get("periods"), 5)))
     fs = await _fact_set(ctx, tickers)
     blocks: list[str] = []
     sheets: list[dict[str, Any]] = []
@@ -237,7 +242,7 @@ async def get_financial_statements_tool(arguments: Mapping[str, Any], tool_ctx: 
         if tmpl is None:
             continue
         valid_items = {it.item_id for it in items_for_template(tmpl)}
-        req = [str(i).strip() for i in (arguments.get("items") or ()) if str(i).strip() in valid_items]
+        req = [i for i in coerce_str_list(arguments.get("items")) if i in valid_items]
         items = req or list(DEFAULT_SHEET_ITEMS[tmpl])
         periods = sorted({(f.fiscal_year, f.fiscal_quarter) for f in fs.facts_for(tk) if f.period_type == ptype})[-n:]
         facts: list[FinancialFact] = []
@@ -316,13 +321,13 @@ async def get_sector_kpis_tool(arguments: Mapping[str, Any], tool_ctx: ToolConte
     fs = await _fact_set(ctx, tickers)
     fy = arguments.get("fiscal_year")
     known_ids = {s.kpi_id for s in KPI_SPECS}
-    kpi_ids = [k for k in (arguments.get("kpi_ids") or ()) if k in known_ids] or None
+    kpi_ids = [k for k in coerce_str_list(arguments.get("kpi_ids")) if k in known_ids] or None
     blocks: list[str] = []
     registered = 0
     for tk in tickers:
         if tk not in fs.templates:
             continue
-        period = PeriodRef("FY", int(fy), 0) if isinstance(fy, int) else latest_analysis_period(fs, tk)
+        period = PeriodRef("FY", int(fy), 0) if is_strict_int(fy) else latest_analysis_period(fs, tk)
         pack = compute_kpi_pack(fs, tk, period, kpi_ids=kpi_ids)
         lines = [f"{tk} ({fs.templates[tk].value}) — kỳ phân tích {period.label if period else '-'}"]
         for kv in pack:
@@ -470,7 +475,7 @@ async def compare_peers_tool(arguments: Mapping[str, Any], tool_ctx: ToolContext
         raise ValueError("Cần ít nhất 2 mã cổ phiếu hợp lệ để so sánh.")
     fs = await _fact_set(ctx, tickers)
     known_ids = {s.kpi_id for s in KPI_SPECS}
-    kpi_ids = [k for k in (arguments.get("kpi_ids") or ()) if k in known_ids] or None
+    kpi_ids = [k for k in coerce_str_list(arguments.get("kpi_ids")) if k in known_ids] or None
     out = peer_compare(fs, tickers, kpi_ids)
     if out["status"] != "OK":
         await _trace(ctx, "compare_peers", started, status=out["status"])
@@ -550,7 +555,7 @@ async def check_plan_vs_actual_tool(arguments: Mapping[str, Any], tool_ctx: Tool
     if not tickers:
         raise ValueError("Cần ít nhất 1 mã cổ phiếu hợp lệ (trong quyền truy cập).")
     fy_arg = arguments.get("fiscal_year")
-    fy = int(fy_arg) if isinstance(fy_arg, int) else ctx.as_of_date.year
+    fy = int(fy_arg) if is_strict_int(fy_arg) else ctx.as_of_date.year
     fs = await _fact_set(ctx, tickers)
     blocks: list[str] = []
     statuses: dict[str, str] = {}

@@ -4599,6 +4599,7 @@ class ResearchChatOrchestrator:
         started: float,
         blindspots: list[DeclaredBlindspotItem],
         catalog_profiles: tuple[dict[str, Any], ...] = (),
+        alias_to_ticker: Mapping[str, str] | None = None,
         smart_read: Any | None = None,
         include_recent_pairs: bool = True,
     ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
@@ -4635,6 +4636,7 @@ class ResearchChatOrchestrator:
             evidence=evidence,
             available_tickers=frozenset(available_tickers),
             catalog_profiles=catalog_profiles,
+            alias_to_ticker=dict(alias_to_ticker) if alias_to_ticker else {},
             engine_manager=self._engine_manager,
             core_reader=self._core_reader,
             # When session_factory is configured, never share request-scoped SQLAlchemy stores across
@@ -5556,6 +5558,7 @@ class ResearchChatOrchestrator:
                 started=started,
                 blindspots=blindspots,
                 catalog_profiles=catalog_profiles,
+                alias_to_ticker=alias_to_ticker,
                 smart_read=smart_read,
                 include_recent_pairs=include_recent_pairs,
             ):

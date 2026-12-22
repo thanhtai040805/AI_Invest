@@ -24,7 +24,12 @@ from sag_api.research.financial_metrics_store import (
     screen_universe_metrics,
 )
 from sag_api.research.kg_store import SQLAlchemyKGStore
-from sag_api.research.tools.context import ResearchToolContext
+from sag_api.research.tools.context import (
+    ResearchToolContext,
+    coerce_str_list,
+    is_strict_int,
+    safe_int,
+)
 from sag_api.services.reranker_client import rerank_and_grade_sections
 
 
@@ -37,15 +42,15 @@ def _require_ctx(tool_ctx: ToolContext) -> ResearchToolContext:
 
 def _clamp_tickers(raw_tickers: Any, ctx: ResearchToolContext, *, max_count: int = 6) -> tuple[list[str], list[str]]:
     """Intersect LLM-requested tickers with PIT-authorized `available_tickers` + principal ACL."""
-    if not isinstance(raw_tickers, (list, tuple)):
+    normalized = coerce_str_list(raw_tickers, upper=True)
+    if not normalized:
         return [], []
     allowed = ctx.principal.allowed_project_ids
     valid: list[str] = []
     unknown: list[str] = []
     seen: set[str] = set()
-    for item in raw_tickers:
-        sym = str(item or "").strip().upper()
-        if not sym or sym in seen:
+    for sym in normalized:
+        if sym in seen:
             continue
         seen.add(sym)
         if "*" not in allowed and sym not in allowed:
@@ -179,11 +184,12 @@ async def screen_financial_universe_tool(
     ctx = _require_ctx(tool_ctx)
     started = time.perf_counter()
 
-    raw_sectors = [str(s).strip() for s in (arguments.get("sectors") or ()) if str(s).strip()]
-    raw_tickers = [str(t).strip().upper() for t in (arguments.get("tickers") or ()) if str(t).strip()]
+    raw_sectors = coerce_str_list(arguments.get("sectors"))
+    raw_tickers = coerce_str_list(arguments.get("tickers"), upper=True)
+    raw_filters_in = arguments.get("filters")
     raw_filters = [
         f
-        for f in (arguments.get("filters") or ())
+        for f in (raw_filters_in if isinstance(raw_filters_in, (list, tuple)) else ())
         if isinstance(f, Mapping) and str(f.get("metric") or "") in ALLOWED_SCREEN_METRICS
     ]
     sort_by = str(arguments.get("sort_by") or "").strip() or None
@@ -193,7 +199,7 @@ async def screen_financial_universe_tool(
     use_quality = bool(arguments.get("use_default_quality_screen", False))
     prefer_annual = bool(arguments.get("prefer_annual", True))
     scope = "core_universe" if str(arguments.get("scope") or "") == "core_universe" else "sag_ingested"
-    limit = max(1, min(20, int(arguments.get("limit") or 10)))
+    limit = max(1, min(20, safe_int(arguments.get("limit"), 10)))
 
     async with ctx.session_factory() as isolated_session:
         rows, total_matched, desc = await screen_universe_metrics(
@@ -734,7 +740,7 @@ async def search_disclosures_tool(
 ) -> ToolResult:
     ctx = _require_ctx(tool_ctx)
     question = str(arguments.get("question") or "").strip()
-    vas_terms = [str(t).strip() for t in (arguments.get("vas_terms") or ()) if str(t).strip()][:5]
+    vas_terms = coerce_str_list(arguments.get("vas_terms"))[:5]
     raw_slots = arguments.get("sub_doc_slots") or arguments.get("doc_types")
     slots = normalize_disclosure_slots(raw_slots)
     fy = arguments.get("fiscal_year")
@@ -746,10 +752,10 @@ async def search_disclosures_tool(
         dense_queries=[question] if question else [],
         vas_terms=vas_terms,
         slots_filter=slots,
-        years_filter=[int(fy)] if isinstance(fy, int) else [],
-        quarters_filter=[int(fq)] if isinstance(fq, int) else [],
+        years_filter=[int(fy)] if is_strict_int(fy) else [],
+        quarters_filter=[int(fq)] if is_strict_int(fq) else [],
         include_cross_ref=bool(arguments.get("include_cross_ref", False)),
-        top_k=max(3, min(12, int(arguments.get("top_k") or 6))),
+        top_k=max(3, min(12, safe_int(arguments.get("top_k"), 6))),
     )
 
 
@@ -816,11 +822,21 @@ async def search_corporate_filings_tool(
     tool_ctx: ToolContext,
 ) -> ToolResult:
     ctx = _require_ctx(tool_ctx)
-    bm25_qs = [str(q).strip() for q in (arguments.get("bm25_vas_queries") or ()) if str(q).strip()][:5]
-    dense_qs = [str(q).strip() for q in (arguments.get("dense_semantic_queries") or ()) if str(q).strip()][:3]
+    bm25_qs = coerce_str_list(arguments.get("bm25_vas_queries"))[:5]
+    dense_qs = coerce_str_list(arguments.get("dense_semantic_queries"))[:3]
     slots = normalize_disclosure_slots(arguments.get("sub_doc_slots"))
-    years = [int(y) for y in (arguments.get("fiscal_years") or ()) if isinstance(y, int)]
-    quarters = [int(q) for q in (arguments.get("fiscal_quarters") or ()) if isinstance(q, int)]
+    raw_years = arguments.get("fiscal_years")
+    years = (
+        [int(raw_years)]
+        if is_strict_int(raw_years)
+        else [int(y) for y in (raw_years if isinstance(raw_years, (list, tuple)) else ()) if is_strict_int(y)]
+    )
+    raw_quarters = arguments.get("fiscal_quarters")
+    quarters = (
+        [int(raw_quarters)]
+        if is_strict_int(raw_quarters)
+        else [int(q) for q in (raw_quarters if isinstance(raw_quarters, (list, tuple)) else ()) if is_strict_int(q)]
+    )
     return await _execute_disclosure_search(
         tool_name="search_corporate_filings",
         ctx=ctx,
@@ -831,7 +847,7 @@ async def search_corporate_filings_tool(
         years_filter=years,
         quarters_filter=quarters,
         include_cross_ref=bool(arguments.get("include_cross_ref", False)),
-        top_k=max(3, min(12, int(arguments.get("top_k") or 6))),
+        top_k=max(3, min(12, safe_int(arguments.get("top_k"), 6))),
     )
 
 
@@ -891,13 +907,13 @@ async def hydrate_financial_tables_tool(
     ctx = _require_ctx(tool_ctx)
     started = time.perf_counter()
 
-    table_ids = [str(tid).strip() for tid in (arguments.get("table_ids") or ()) if str(tid).strip()][:12]
+    table_ids = coerce_str_list(arguments.get("table_ids"))[:12]
     target_tickers, _unknown = _clamp_tickers(arguments.get("tickers") or [], ctx, max_count=6)
     stmt_kind = str(arguments.get("statement_kind") or "ALL").strip().upper()
     fiscal_year = arguments.get("fiscal_year")
-    fy_filter = int(fiscal_year) if isinstance(fiscal_year, int) else None
+    fy_filter = int(fiscal_year) if is_strict_int(fiscal_year) else None
     fiscal_quarter = arguments.get("fiscal_quarter")
-    fq_filter = int(fiscal_quarter) if isinstance(fiscal_quarter, int) else None
+    fq_filter = int(fiscal_quarter) if is_strict_int(fiscal_quarter) else None
     slot_raw = str(arguments.get("sub_doc_slot") or "").strip().upper() or None
 
     if not table_ids and not target_tickers:
@@ -1038,7 +1054,7 @@ async def query_knowledge_graph_tool(
     macro_factor = str(arguments.get("macro_factor") or "").strip()
     direction_str = str(arguments.get("direction") or "any").strip().lower()
     direction_filter = 1 if direction_str == "positive" else (-1 if direction_str == "negative" else None)
-    limit = max(1, min(20, int(arguments.get("limit") or 10)))
+    limit = max(1, min(20, safe_int(arguments.get("limit"), 10)))
 
     allowed_scope = ctx.available_tickers or ctx.principal.allowed_project_ids
     new_hops: list[dict[str, Any]] = []
@@ -1273,7 +1289,7 @@ async def query_knowledge_graph_tool(
                     "effective_from": str(row.get("effective_from") or ctx.as_of_date.isoformat()),
                 }
                 new_hops.append(hop)
-                dir_sign = row.get("direction_sign", 0)
+                dir_sign = safe_int(row.get("direction_sign"), 0)
                 sign_lbl = "+" if dir_sign > 0 else ("-" if dir_sign < 0 else "0")
                 lines.append(
                     f"[KG:MACRO|{tier}] {row['ticker']} nhạy {sign_lbl} với {row['macro_factor']} "
@@ -1461,9 +1477,9 @@ async def recall_session_memory_tool(
     ctx = _require_ctx(tool_ctx)
     started = time.perf_counter()
     scope = str(arguments.get("scope") or "current_session").strip().lower()
-    limit = max(1, min(6, int(arguments.get("limit") or 4)))
-    tickers = [str(t).strip().upper() for t in (arguments.get("tickers") or ()) if str(t).strip()]
-    query_terms = [str(q).strip() for q in (arguments.get("query_terms") or ()) if str(q).strip()]
+    limit = max(1, min(6, safe_int(arguments.get("limit"), 4)))
+    tickers = coerce_str_list(arguments.get("tickers"), upper=True)
+    query_terms = coerce_str_list(arguments.get("query_terms"))
     q_text = str(arguments.get("query") or " ".join(query_terms) or " ".join(tickers)).strip()
 
     if scope == "current_session":
@@ -2035,7 +2051,8 @@ async def run_grounded_calc_tool(
     started = time.perf_counter()
     ticker = str(arguments.get("ticker") or "*").strip().upper() or "*"
     raw_inputs = arguments.get("inputs")
-    steps = arguments.get("steps") or []
+    raw_steps = arguments.get("steps")
+    steps = list(raw_steps) if isinstance(raw_steps, (list, tuple)) else []
 
     # Merge any prior verified calc results + supplied grounded inputs
     vars_pool: dict[str, float] = {}
@@ -2066,9 +2083,7 @@ async def run_grounded_calc_tool(
     res = cm.execute_script(steps)
     lines: list[str] = []
     saved_traces: list[dict[str, Any]] = []
-    for st, td in zip(steps[: len(res.calc_traces)], res.calc_traces, strict=False):
-        if isinstance(st, Mapping) and st.get("var"):
-            td["var_name"] = str(st["var"])
+    for td in res.calc_traces:
         saved = await ctx.evidence.register_calculator_trace(td)
         saved_traces.append(saved)
         coerced_note = " [tự chuẩn hóa đơn vị số tuyệt đối thay vì %]" if td.get("unit_coerced") else ""
@@ -2388,7 +2403,7 @@ async def build_macro_and_market_brief(
                         seen_pairs.add((r_mf, r_tk))
                         tier = str(row.get("verification_tier") or "QUANT_ONLY")
                         m_vi = _MACRO_LABEL_VI.get(r_mf, r_mf)
-                        dir_sign = row.get("direction_sign", 0)
+                        dir_sign = safe_int(row.get("direction_sign"), 0)
                         sign_lbl = "cùng chiều (+)" if dir_sign > 0 else ("ngược chiều (-)" if dir_sign < 0 else "nhạy cảm")
                         hop = {
                             "layer": "MACRO",
@@ -2459,7 +2474,12 @@ async def get_macro_context_tool(
 ) -> ToolResult:
     ctx = _require_ctx(tool_ctx)
     started = time.perf_counter()
-    raw_tks = [str(t).strip().upper() for t in (arguments.get("tickers") or ()) if str(t).strip()][:3]
+    allowed = ctx.principal.allowed_project_ids
+    raw_tks = [
+        tk
+        for tk in coerce_str_list(arguments.get("tickers"), upper=True)
+        if "*" in allowed or tk in allowed
+    ][:3]
     macro_factor = str(arguments.get("macro_factor") or "").strip()
     content, meta = await build_macro_and_market_brief(
         ctx,

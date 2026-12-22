@@ -11,6 +11,7 @@ Concurrency invariant:
 from __future__ import annotations
 
 import asyncio
+import math
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
@@ -26,6 +27,54 @@ from sag_api.research.session_memory import FinancialZeroMemLedger
 from sag_api.services.reranker_client import CrossEncoderRerankerClient
 
 SessionFactoryFn = Callable[[], AbstractAsyncContextManager[AsyncSession]]
+
+
+def is_strict_int(value: Any) -> bool:
+    """Return True only for real integers (excluding `bool`, which subclasses `int`)."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def safe_int(value: Any, default: int = 0) -> int:
+    """Convert numeric/string LLM or DB values to int safely (rejects `bool`, NaN/Inf, dicts/lists)."""
+    if value is None or isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if math.isfinite(value) else default
+    if isinstance(value, str):
+        clean = value.strip()
+        if not clean:
+            return default
+        try:
+            return int(clean)
+        except ValueError:
+            return default
+    return default
+
+
+def coerce_str_list(raw: Any, *, upper: bool = False) -> list[str]:
+    """Normalize an LLM array-or-scalar argument into strings without splitting scalars or accepting bool/containers."""
+    if raw is None or isinstance(raw, (bool, Mapping)):
+        return []
+    if isinstance(raw, str):
+        items: list[Any] = [raw]
+    elif isinstance(raw, (list, tuple, set)):
+        items = list(raw)
+    else:
+        return []
+    out: list[str] = []
+    for item in items:
+        if item is None or isinstance(item, (bool, Mapping)):
+            continue
+        if isinstance(item, float) and not math.isfinite(item):
+            continue
+        if not isinstance(item, (str, int, float)):
+            continue
+        s = str(item).strip()
+        if s:
+            out.append(s.upper() if upper else s)
+    return out
 
 
 @dataclass
@@ -275,6 +324,7 @@ class ResearchToolContext:
     evidence: ResearchEvidenceLedger
     available_tickers: frozenset[str] = frozenset()
     catalog_profiles: tuple[dict[str, Any], ...] = ()
+    alias_to_ticker: Mapping[str, str] = field(default_factory=dict)
     engine_manager: Any = None
     core_reader: CoreMetricsReaderProtocol | None = None
     kg_store_override: KGStoreProtocol | None = None

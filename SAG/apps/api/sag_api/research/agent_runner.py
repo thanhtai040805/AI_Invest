@@ -29,7 +29,7 @@ from sag_agent.types import (
     ToolExecutionMode,
 )
 from sag_api.research.playbooks import execute_playbook_prefetch, resolve_playbook
-from sag_api.research.tools.context import ResearchToolContext
+from sag_api.research.tools.context import ResearchToolContext, coerce_str_list
 
 logger = logging.getLogger(__name__)
 
@@ -130,29 +130,17 @@ _TOOL_TO_SSE_STAGE: dict[str, tuple[str, str]] = {
 
 def _summarize_tool_args(tool_name: str, arguments: Mapping[str, Any]) -> tuple[str, list[str], list[str]]:
     """Build a crisp Vietnamese argument preview + ticker/query lists for live UI streaming."""
-    tickers = [
-        str(t).strip().upper()
-        for t in (arguments.get("tickers") or ())
-        if str(t).strip()
-    ]
-    if not tickers and arguments.get("ticker"):
-        tk = str(arguments.get("ticker")).strip().upper()
-        if tk:
-            tickers = [tk]
+    tickers = coerce_str_list(arguments.get("tickers"), upper=True)
+    if not tickers and arguments.get("ticker") is not None:
+        tickers = coerce_str_list(arguments.get("ticker"), upper=True)
 
     queries: list[str] = []
     if tool_name in {"search_disclosures", "search_corporate_filings"}:
-        vas_qs = [
-            str(q).strip()
-            for q in (arguments.get("vas_terms") or arguments.get("bm25_vas_queries") or ())
-            if str(q).strip()
-        ]
+        vas_qs = coerce_str_list(arguments.get("vas_terms") or arguments.get("bm25_vas_queries"))
         q_single = str(arguments.get("question") or "").strip()
-        dense_qs = [q_single] if q_single else [
-            str(q).strip() for q in (arguments.get("dense_semantic_queries") or ()) if str(q).strip()
-        ]
+        dense_qs = [q_single] if q_single else coerce_str_list(arguments.get("dense_semantic_queries"))
         queries = list(dict.fromkeys([*vas_qs, *dense_qs]))[:4]
-        slots = [str(s).strip().upper() for s in (arguments.get("sub_doc_slots") or ()) if str(s).strip()]
+        slots = coerce_str_list(arguments.get("sub_doc_slots"), upper=True)
         fy = arguments.get("fiscal_year")
         fq = arguments.get("fiscal_quarter")
         period_lbl = f" · Q{fq}/{fy}" if (fy and fq) else (f" · FY{fy}" if fy else "")
@@ -161,7 +149,7 @@ def _summarize_tool_args(tool_name: str, arguments: Mapping[str, Any]) -> tuple[
         return f"Mã {tk_txt}{slot_txt}{period_lbl} ({len(vas_qs)} VAS + {len(dense_qs)} ngữ nghĩa)", tickers, queries
 
     if tool_name == "hydrate_financial_tables":
-        tids = [str(t).strip() for t in (arguments.get("table_ids") or ()) if str(t).strip()]
+        tids = coerce_str_list(arguments.get("table_ids"))
         stmt = str(arguments.get("statement_kind") or "ALL").upper()
         fy = arguments.get("fiscal_year")
         parts: list[str] = []
@@ -191,7 +179,7 @@ def _summarize_tool_args(tool_name: str, arguments: Mapping[str, Any]) -> tuple[
         return preview[:160], tickers, ([formula] if formula else [])
 
     if tool_name == "screen_financial_universe":
-        sectors = [str(s).strip() for s in (arguments.get("sectors") or ()) if str(s).strip()]
+        sectors = coerce_str_list(arguments.get("sectors"))
         sort_by = str(arguments.get("sort_by") or "").strip()
         parts = []
         if tickers:
@@ -855,11 +843,7 @@ async def run_research_agent_turn(
                 "status": "running",
                 "tickers": arg_tickers,
                 "queries": arg_queries,
-                "sub_doc_slots": [
-                    str(s).strip().upper()
-                    for s in (args_map.get("sub_doc_slots") or ())
-                    if str(s).strip()
-                ],
+                "sub_doc_slots": coerce_str_list(args_map.get("sub_doc_slots"), upper=True),
                 "args_preview": args_preview,
                 "timestamp_ms": _elapsed_ms(),
             }
