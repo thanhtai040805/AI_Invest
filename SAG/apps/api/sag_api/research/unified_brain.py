@@ -42,7 +42,6 @@ from sag_agent.types import (
 )
 from sag_api.research.agent_runner import (
     AgentTurnOutcome,
-    _as_str_list,
     _summarize_tool_args,
     strip_reasoning_tags,
 )
@@ -51,7 +50,7 @@ from sag_api.research.skill_catalog import (
     render_skill_index_prompt,
     route_high_confidence_method_zero_token,
 )
-from sag_api.research.tools.context import ResearchToolContext
+from sag_api.research.tools.context import ResearchToolContext, coerce_str_list, is_strict_int
 from sag_api.research.tools.research_tools import build_unified_brain_tools
 from sag_api.research.working_state import (
     EnterpriseUnderstandingWorkspace,
@@ -607,7 +606,7 @@ def _build_natural_tool_start(
     _, arg_tks, arg_qs = _summarize_tool_args(tool_name, arguments)
     tks = list(arg_tks) if arg_tks else [str(t).strip().upper() for t in fallback_tickers if str(t).strip()][:3]
     tk_phrase = f" của {', '.join(tks[:3])}" if tks else ""
-    slots = _as_str_list(arguments.get("sub_doc_slots"), upper=True)
+    slots = coerce_str_list(arguments.get("sub_doc_slots"), upper=True)
 
     if tool_name in {"search_corporate_filings", "search_disclosures"}:
         label = f"Đọc thuyết minh và báo cáo công bố{tk_phrase}"
@@ -640,9 +639,9 @@ def _build_natural_tool_start(
         fy = arguments.get("fiscal_year")
         fq = arguments.get("fiscal_quarter")
         period_str = ""
-        if isinstance(fq, int) and 1 <= fq <= 4 and isinstance(fy, int):
+        if is_strict_int(fq) and 1 <= fq <= 4 and is_strict_int(fy):
             period_str = f" (Q{fq}/{fy})"
-        elif isinstance(fy, int):
+        elif is_strict_int(fy):
             period_str = f" (năm {fy})"
         label = f"Xem {stmt_name}{tk_phrase}{period_str}"
         q_hint = str(arguments.get("query") or "").strip()
@@ -704,7 +703,7 @@ def _build_natural_tool_start(
 
     if tool_name == "screen_financial_universe":
         label = "Rà soát mặt bằng các doanh nghiệp trên sàn"
-        sectors = _as_str_list(arguments.get("sectors"))
+        sectors = coerce_str_list(arguments.get("sectors"))
         args_preview = (
             f"Đối chiếu các doanh nghiệp thuộc nhóm ngành {', '.join(sectors[:3])}."
             if sectors
@@ -770,7 +769,12 @@ def _build_natural_tool_outcome(
         return "", {}
 
     if tool_name == "run_grounded_calc":
-        raw_traces = [t for t in (details.get("traces") or ()) if isinstance(t, Mapping)]
+        raw_traces_in = details.get("traces")
+        raw_traces = [
+            t
+            for t in (raw_traces_in if isinstance(raw_traces_in, (list, tuple)) else ())
+            if isinstance(t, Mapping)
+        ]
         calc_previews = [
             {
                 "calc_id": str(t.get("calc_id") or ""),
@@ -1000,21 +1004,27 @@ def _resolve_scope_tickers_zero_token(
     if not resolved and query:
         from sag_api.research.chat_orchestrator import extract_query_tickers
 
-        alias_map: dict[str, str] = {
-            str(k).strip(): str(v).strip().upper()
-            for k, v in (ctx.alias_to_ticker or {}).items()
-            if str(k).strip() and str(v).strip()
-        }
+        alias_map: dict[str, str] = {}
+        for k, v in (ctx.alias_to_ticker or {}).items():
+            if not isinstance(k, str) or not isinstance(v, str):
+                continue
+            k_norm = " ".join(k.split()).lower()
+            v_norm = v.strip().upper()
+            if len(k_norm) >= 3 and v_norm:
+                alias_map[k_norm] = v_norm
         for p in ctx.catalog_profiles or ():
             tk = str(p.get("ticker") or "").strip().upper()
             if not tk:
                 continue
-            cname = str(p.get("company_name") or "").strip()
-            if len(cname) >= 4:
-                alias_map.setdefault(cname, tk)
-            for al in _as_str_list(p.get("aliases")):
-                if len(al) >= 4:
-                    alias_map.setdefault(al, tk)
+            cname_raw = p.get("company_name")
+            if isinstance(cname_raw, str):
+                cname_norm = " ".join(cname_raw.split()).lower()
+                if len(cname_norm) >= 4:
+                    alias_map.setdefault(cname_norm, tk)
+            for al in coerce_str_list(p.get("aliases")):
+                al_norm = " ".join(al.split()).lower()
+                if len(al_norm) >= 4:
+                    alias_map.setdefault(al_norm, tk)
         matched, _ = extract_query_tickers(
             query,
             available_tickers=set(ctx.available_tickers) if ctx.available_tickers else None,
@@ -2085,9 +2095,10 @@ async def run_unified_adaptive_turn(
         total_usage = total_usage.plus(audit_usage)
         llm_calls += 1
         audit_obj = _parse_json_obj(raw_audit) or {}
-        if str(audit_obj.get("verdict") or "").upper() == "NEEDS_REPAIR" and (audit_obj.get("issues") or audit_obj.get("fix_guidance")):
-            issues_txt = "; ".join(_as_str_list(audit_obj.get("issues"))[:4])
-            guidance_txt = str(audit_obj.get("fix_guidance") or "")
+        audit_issues = coerce_str_list(audit_obj.get("issues"))[:4]
+        guidance_txt = str(audit_obj.get("fix_guidance") or "").strip()
+        if str(audit_obj.get("verdict") or "").upper() == "NEEDS_REPAIR" and (audit_issues or guidance_txt):
+            issues_txt = "; ".join(audit_issues)
             repair_req = ModelRequest(
                 messages=(
                     *messages,

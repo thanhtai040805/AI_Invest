@@ -370,6 +370,10 @@ async def test_e2e_unified_adaptive_get_macro_context_tool_does_not_crash_stream
     events_empty = [ev async for ev in orch_empty.stream_chat(req_found, principal=_principal())]
     assert any(ev == "done" for ev, _ in events_empty)
     assert not any(ev == "error" for ev, _ in events_empty)
+    empty_tool_results = [p for ev, p in events_empty if ev == "tool_result" and p.get("tool") == "get_macro_context"]
+    assert len(empty_tool_results) == 1
+    assert empty_tool_results[0]["status"] == "done"
+    assert empty_tool_results[0].get("returned_count") == 0
 
 
 def test_all_unified_brain_tools_start_and_outcome_formatters_and_malformed_args_contract() -> None:
@@ -475,7 +479,32 @@ async def test_unified_brain_step6_audit_handles_scalar_issues_and_db_aliases_re
         ctx=ctx_alias,
     ) == ["ZZZ"]
 
-    # 2. Step-6 semantic audit with non-list `issues` JSON (int / str) must NOT raise TypeError
+    # Mixed-case catalog_profiles must NEVER overwrite ctx.alias_to_ticker, and None keys must be ignored
+    ctx_collision = ResearchToolContext(
+        as_of_date=date(2026, 12, 8),
+        principal=_principal(),
+        chat_mode="GENERAL",
+        session_factory=lambda: None,  # type: ignore[arg-type, return-value]
+        session_ledger=FinancialZeroMemLedger(request_as_of_date=date(2026, 12, 8)),
+        evidence=ResearchEvidenceLedger(),
+        available_tickers=frozenset({"AAA", "BBB"}),
+        catalog_profiles=(
+            {"ticker": "BBB", "company_name": "Ngân Hàng Thương Mại Ví Dụ"},
+        ),
+        alias_to_ticker={"ngân hàng thương mại ví dụ": "AAA", None: "AAA"},  # type: ignore[dict-item]
+    )
+    assert _resolve_scope_tickers_zero_token(
+        query="Phân tích Ngân hàng Thương mại Ví dụ",
+        explicit_tickers=(),
+        ctx=ctx_collision,
+    ) == ["AAA"]
+    assert _resolve_scope_tickers_zero_token(
+        query="This returns None in Python",
+        explicit_tickers=(),
+        ctx=ctx_collision,
+    ) == []
+
+    # 2. Step-6 semantic audit with non-list `issues` JSON (int) + fix_guidance executes repair cleanly
     long_draft = (
         "Doanh thu tăng trưởng mạnh nhờ biên gộp cải thiện đáng kể trong quý gần nhất trên toàn bộ mảng kinh doanh "
         "cốt lõi, tạo nền tảng lợi nhuận vững chắc cho giai đoạn tiếp theo và củng cố vị thế dẫn đầu thị trường "
@@ -504,3 +533,204 @@ async def test_unified_brain_step6_audit_handles_scalar_issues_and_db_aliases_re
     assert len(model_audit.requests) == 3, "Expected draft -> Step 6 audit -> Step 6 repair turns"
     assert any(ev == "done" for ev, _ in events)
     assert not any(ev == "error" for ev, _ in events)
+
+    # 3. Step-6 semantic audit with malformed non-str `issues: 123` and NO fix_guidance must skip blank repair turn
+    model_audit_blank = _E2EScriptedModel(
+        turns=[
+            (long_draft, (), ""),
+            ('{"verdict": "NEEDS_REPAIR", "issues": 123}', (), ""),
+            ("SHOULD NOT BE CALLED", (), ""),
+        ]
+    )
+    orch_blank = ResearchChatOrchestrator(
+        session=None,
+        llm=model_audit_blank,
+        engine_manager=None,
+        brain_mode="unified_adaptive",
+    )
+    events_blank = [ev async for ev in orch_blank.stream_chat(req, principal=_principal())]
+    assert len(model_audit_blank.requests) == 2, "Must skip repair when both issues and fix_guidance are empty"
+    assert any(ev == "done" for ev, _ in events_blank)
+
+
+@pytest.mark.asyncio
+async def test_real_tool_execution_scalar_tickers_fail_closed_and_malformed_args_hardening() -> None:
+    """Layer 2 real-tool seam tests covering review findings:
+    1. Scalar uningested `tickers="KLB"` fails closed NOT_FOUND (never falls back to available_tickers).
+    2. `fiscal_years=[True]` / `fiscal_quarters=[True]` ignores bools instead of filtering year/quarter 1.
+    3. `query_knowledge_graph` & `build_macro_and_market_brief` tolerate `direction_sign=None` / `"bad"` / `NaN`.
+    4. `run_grounded_calc` preserves `var_name` even when earlier steps fail (no `zip` misalignment).
+    5. `get_macro_context` enforces principal ACL on requested `tickers`.
+    """
+    from contextlib import asynccontextmanager
+
+    from sag_agent.tools import ToolContext
+    from sag_api.research.session_memory import FinancialZeroMemLedger
+    from sag_api.research.tools.context import ResearchEvidenceLedger, ResearchToolContext
+    from sag_api.research.tools.research_tools import (
+        build_macro_and_market_brief,
+        get_macro_context_tool,
+        query_knowledge_graph_tool,
+        run_grounded_calc_tool,
+        search_corporate_filings_tool,
+    )
+
+    @asynccontextmanager
+    async def _noop_session():
+        yield None  # type: ignore[misc]
+
+    async def _noop_prog(_prog: Any) -> None:
+        return None
+
+    class _SpyRetriever:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, Any]] = []
+
+        async def retrieve(self, **kwargs: Any) -> Any:
+            self.calls.append(kwargs)
+            from sag_api.research.chat_orchestrator import RetrievalResult, RetrievedResearchSection
+
+            return RetrievalResult(
+                sections=[
+                    RetrievedResearchSection(
+                        ticker="HPG",
+                        doc_id="doc-hpg-1",
+                        document_version_id="ver-hpg-1",
+                        sub_doc_slot="QUARTER_NOTES",
+                        page_from=12,
+                        page_to=12,
+                        published_date=date(2025, 10, 25),
+                        content="Doanh thu HPG quý 3/2025 tăng trưởng tích cực nhờ sản lượng thép HRC.",
+                        heading="Thuyết minh doanh thu",
+                        fiscal_year=2025,
+                        fiscal_quarter=3,
+                        score=0.9,
+                    )
+                ]
+            )
+
+    class _BadDirSignKGStore:
+        async def get_subgraph_for_ticker(self, ticker: str, as_of_date: date) -> dict[str, Any]:
+            del ticker, as_of_date
+            return {"nodes": [], "edges": [], "macro_snapshots": [], "true_peers": []}
+
+        async def get_tickers_by_macro_factor(
+            self,
+            macro_factor: str,
+            as_of_date: date,
+            *,
+            allowed_tickers: Any = None,
+            direction_filter: int | None = None,
+            limit: int = 10,
+        ) -> list[dict[str, Any]]:
+            del as_of_date, allowed_tickers, direction_filter, limit
+            return [
+                {"ticker": "HPG", "macro_factor": macro_factor, "beta": 0.5, "p_value": 0.01, "direction_sign": None},
+                {"ticker": "VCB", "macro_factor": macro_factor, "beta": 0.3, "p_value": 0.02, "direction_sign": "bad"},
+                {"ticker": "FPT", "macro_factor": macro_factor, "beta": 0.2, "p_value": 0.03, "direction_sign": float("nan")},
+            ]
+
+    spy_ret = _SpyRetriever()
+    ctx = ResearchToolContext(
+        as_of_date=date(2026, 12, 8),
+        principal=_principal(),
+        chat_mode="GENERAL",
+        session_factory=_noop_session,  # type: ignore[arg-type]
+        session_ledger=FinancialZeroMemLedger(request_as_of_date=date(2026, 12, 8)),
+        evidence=ResearchEvidenceLedger(),
+        available_tickers=frozenset({"AAA", "BBB", "HPG"}),
+        retriever_override=spy_ret,
+        kg_store_override=_BadDirSignKGStore(),  # type: ignore[arg-type]
+    )
+    tctx = ToolContext(
+        run_id="r-hardening",
+        tool_call_id="tc-h",
+        data=ctx,
+        cancellation=CancellationToken(),
+        _on_progress=_noop_prog,
+    )
+
+    # 1. Scalar uningested `tickers="KLB"` MUST fail closed NOT_FOUND and NEVER query AAA/BBB/HPG
+    res_klb = await search_corporate_filings_tool.execute(
+        {
+            "tickers": "KLB",
+            "bm25_vas_queries": "nợ xấu",
+            "dense_semantic_queries": "nợ xấu KLB",
+        },
+        tctx,
+    )
+    assert "STATUS=NOT_FOUND" in res_klb.content
+    assert res_klb.details.get("unknown_tickers") == ["KLB"]
+    assert spy_ret.calls == [], f"Fail-closed bypassed! Retriever queried {spy_ret.calls}"
+
+    # 2. `fiscal_years=[True]` / `fiscal_quarters=[True]` must not filter out FY2025 Q3 as year 1 / Q1
+    res_hpg = await search_corporate_filings_tool.execute(
+        {
+            "tickers": "HPG",
+            "bm25_vas_queries": ["doanh thu"],
+            "dense_semantic_queries": ["doanh thu HPG"],
+            "fiscal_years": [True],
+            "fiscal_quarters": [True],
+            "top_k": "bad",
+        },
+        tctx,
+    )
+    assert len(spy_ret.calls) == 1
+    assert spy_ret.calls[0]["tickers"] == ["HPG"]
+    assert res_hpg.details.get("returned_count") == 1
+
+    # 3. `query_knowledge_graph` & `build_macro_and_market_brief` tolerate None/"bad"/NaN direction_sign without desync
+    kg_res = await query_knowledge_graph_tool.execute({"macro_factor": "cpi", "limit": "bad"}, tctx)
+    assert kg_res.details.get("returned_hops") == 3
+    brief_txt, brief_meta = await build_macro_and_market_brief(ctx, (), macro_factor="vninbr_interbank_rate")
+    assert brief_meta["kg_macro_hops_count"] == 3
+    assert "HPG" in brief_txt and "VCB" in brief_txt and "FPT" in brief_txt
+
+    # 4. `run_grounded_calc` preserves `var_name` even when step 0 fails
+    calc_res = await run_grounded_calc_tool.execute(
+        {
+            "ticker": "HPG",
+            "inputs": {"a": 100.0, "b": 40.0},
+            "steps": [
+                {"var": "bad_step", "formula": "missing_var / b", "description": "bad", "format_style": "ratio"},
+                {"var": "good_ratio", "formula": "a / b", "description": "good", "format_style": "ratio"},
+            ],
+        },
+        tctx,
+    )
+    traces = calc_res.details.get("traces") or []
+    assert len(traces) == 1
+    assert traces[0].get("var_name") == "good_ratio"
+
+    # 5. `get_macro_context` enforces principal ACL on tickers
+    restricted_principal = VerifiedPrincipal(
+        subject="u-acl",
+        organization_id="aiinvest-default",
+        allowed_project_ids=frozenset({"HPG"}),
+        issuer="test-issuer",
+        key_id="kid-1",
+        token_id="tok-1",
+        issued_at=1_700_000_000,
+        expires_at=1_900_000_000,
+        tenant_id="aiinvest-default",
+        allowed_partition_ids=frozenset({"HPG"}),
+        conversation_scope="private",
+    )
+    ctx_acl = ResearchToolContext(
+        as_of_date=date(2026, 12, 8),
+        principal=restricted_principal,
+        chat_mode="GENERAL",
+        session_factory=_noop_session,  # type: ignore[arg-type]
+        session_ledger=FinancialZeroMemLedger(request_as_of_date=date(2026, 12, 8)),
+        evidence=ResearchEvidenceLedger(),
+        available_tickers=frozenset({"HPG"}),
+    )
+    tctx_acl = ToolContext(
+        run_id="r-acl",
+        tool_call_id="tc-acl",
+        data=ctx_acl,
+        cancellation=CancellationToken(),
+        _on_progress=_noop_prog,
+    )
+    await get_macro_context_tool.execute({"tickers": ["HPG", "SECRET"]}, tctx_acl)
+    assert ctx_acl.evidence.tool_traces[-1]["tickers"] == ["HPG"]

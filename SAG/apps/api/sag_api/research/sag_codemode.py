@@ -547,6 +547,7 @@ class StoryProofCodeMode:
                 }
             td["inputs"] = enriched_inputs
             td["ticker"] = self.ticker
+            td["var_name"] = var_name
             td["format_style"] = effective_fmt
             td["unit_coerced"] = unit_coerced
             td["source"] = "CODEMODE_PROOF_SANDBOX"
