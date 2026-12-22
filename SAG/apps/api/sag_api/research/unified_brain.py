@@ -42,6 +42,7 @@ from sag_agent.types import (
 )
 from sag_api.research.agent_runner import (
     AgentTurnOutcome,
+    _as_str_list,
     _summarize_tool_args,
     strip_reasoning_tags,
 )
@@ -606,7 +607,7 @@ def _build_natural_tool_start(
     _, arg_tks, arg_qs = _summarize_tool_args(tool_name, arguments)
     tks = list(arg_tks) if arg_tks else [str(t).strip().upper() for t in fallback_tickers if str(t).strip()][:3]
     tk_phrase = f" của {', '.join(tks[:3])}" if tks else ""
-    slots = [str(s).strip().upper() for s in (arguments.get("sub_doc_slots") or ()) if str(s).strip()]
+    slots = _as_str_list(arguments.get("sub_doc_slots"), upper=True)
 
     if tool_name in {"search_corporate_filings", "search_disclosures"}:
         label = f"Đọc thuyết minh và báo cáo công bố{tk_phrase}"
@@ -662,10 +663,11 @@ def _build_natural_tool_start(
 
     if tool_name == "run_grounded_calc":
         label = f"Tính toán và kiểm chứng chỉ tiêu{tk_phrase}"
-        raw_steps = arguments.get("steps") or ()
+        raw_steps = arguments.get("steps")
+        steps_seq = raw_steps if isinstance(raw_steps, (list, tuple)) else ()
         descs = [
             str(s.get("description") or "").strip()
-            for s in raw_steps
+            for s in steps_seq
             if isinstance(s, Mapping) and str(s.get("description") or "").strip()
         ]
         if descs:
@@ -702,7 +704,7 @@ def _build_natural_tool_start(
 
     if tool_name == "screen_financial_universe":
         label = "Rà soát mặt bằng các doanh nghiệp trên sàn"
-        sectors = [str(s).strip() for s in (arguments.get("sectors") or ()) if str(s).strip()]
+        sectors = _as_str_list(arguments.get("sectors"))
         args_preview = (
             f"Đối chiếu các doanh nghiệp thuộc nhóm ngành {', '.join(sectors[:3])}."
             if sectors
@@ -805,16 +807,6 @@ def _build_natural_tool_outcome(
         )
         summary = f"{desc}: {fmt}." if desc and fmt else (f"Kết quả: {fmt}." if fmt else "Hoàn tất phép tính.")
         return summary, {"calc_result": calc_one}
-
-    if tool_name == "get_macro_context":
-        mf = str(arguments.get("macro_factor") or "").strip()
-        label = f"Đối chiếu bối cảnh vĩ mô và dòng tiền thị trường{tk_phrase}"
-        args_preview = (
-            f"Kiểm tra tác động của yếu tố {mf} cùng bối cảnh lãi suất, tỷ giá và dòng tiền."
-            if mf
-            else "Đối chiếu lãi suất, tỷ giá, CPI, định giá lịch sử 5 năm và dòng tiền khối ngoại."
-        )
-        return label, args_preview, tks, ([mf] if mf else []), []
 
     if tool_name == "query_knowledge_graph":
         hops = list(details.get("kg_hops") or ())[:8]
@@ -1008,12 +1000,21 @@ def _resolve_scope_tickers_zero_token(
     if not resolved and query:
         from sag_api.research.chat_orchestrator import extract_query_tickers
 
-        alias_map: dict[str, str] = {}
+        alias_map: dict[str, str] = {
+            str(k).strip(): str(v).strip().upper()
+            for k, v in (ctx.alias_to_ticker or {}).items()
+            if str(k).strip() and str(v).strip()
+        }
         for p in ctx.catalog_profiles or ():
             tk = str(p.get("ticker") or "").strip().upper()
+            if not tk:
+                continue
             cname = str(p.get("company_name") or "").strip()
-            if tk and cname and len(cname) >= 4:
-                alias_map[cname] = tk
+            if len(cname) >= 4:
+                alias_map.setdefault(cname, tk)
+            for al in _as_str_list(p.get("aliases")):
+                if len(al) >= 4:
+                    alias_map.setdefault(al, tk)
         matched, _ = extract_query_tickers(
             query,
             available_tickers=set(ctx.available_tickers) if ctx.available_tickers else None,
@@ -1818,9 +1819,24 @@ async def run_unified_adaptive_turn(
         # Pre-allocate deterministic activity entries in tool_calls order so parallel completion never scrambles order
         pending_entries: dict[str, dict[str, Any]] = {}
         for tc in tool_calls:
-            display_label, args_preview, tks, qs, slots = _build_natural_tool_start(
-                tc.name, tc.arguments, fallback_scope_tickers
-            )
+            try:
+                display_label, args_preview, tks, qs, slots = _build_natural_tool_start(
+                    tc.name, tc.arguments, fallback_scope_tickers
+                )
+            except Exception as fmt_exc:  # noqa: BLE001
+                logger.warning(
+                    "Tool start activity formatter degraded for %s (%s): %s",
+                    tc.name,
+                    type(fmt_exc).__name__,
+                    fmt_exc,
+                )
+                display_label, args_preview, tks, qs, slots = (
+                    "Tra cứu và đối chiếu dữ liệu",
+                    "",
+                    list(fallback_scope_tickers[:3]),
+                    [],
+                    [],
+                )
             entry: dict[str, Any] = {
                 "id": tc.id,
                 "call_id": tc.id,
@@ -1902,9 +1918,23 @@ async def run_unified_adaptive_turn(
                 st_label = "TOOL_ERROR"
 
             dur_ms = int((time.perf_counter() - t_start) * 1000)
-            outcome_summary, extra_fields = _build_natural_tool_outcome(
-                tc.name, details, st_label, error_msg=error_msg
-            )
+            try:
+                outcome_summary, extra_fields = _build_natural_tool_outcome(
+                    tc.name, details, st_label, error_msg=error_msg
+                )
+            except Exception as fmt_exc:  # noqa: BLE001
+                logger.warning(
+                    "Tool outcome activity formatter degraded for %s (%s): %s",
+                    tc.name,
+                    type(fmt_exc).__name__,
+                    fmt_exc,
+                )
+                outcome_summary, extra_fields = (
+                    "Không thể truy xuất dữ liệu cho bước này ở thời điểm hiện tại."
+                    if st_label == "TOOL_ERROR" or error_msg
+                    else "Hoàn tất bước đối chiếu.",
+                    {"error": error_msg} if error_msg else {},
+                )
             entry.update(
                 {
                     "status": "done" if st_label != "TOOL_ERROR" else "error",
@@ -1950,12 +1980,14 @@ async def run_unified_adaptive_turn(
                 if mid:
                     loaded_methods.add(mid)
             elif tc.name == "run_grounded_calc":
-                for tr in (details.get("traces") or [])[:4]:
-                    lws.register_claim(
-                        f"{tr.get('description', '')} = {tr.get('formatted', '')}",
-                        origin="CALC",
-                        source_refs=[str(tr.get("calc_id") or "CALC")],
-                    )
+                raw_traces = details.get("traces")
+                for tr in (raw_traces if isinstance(raw_traces, (list, tuple)) else ())[:4]:
+                    if isinstance(tr, Mapping):
+                        lws.register_claim(
+                            f"{tr.get('description', '')} = {tr.get('formatted', '')}",
+                            origin="CALC",
+                            source_refs=[str(tr.get("calc_id") or "CALC")],
+                        )
 
             messages.append(
                 AgentMessage(
@@ -2054,7 +2086,7 @@ async def run_unified_adaptive_turn(
         llm_calls += 1
         audit_obj = _parse_json_obj(raw_audit) or {}
         if str(audit_obj.get("verdict") or "").upper() == "NEEDS_REPAIR" and (audit_obj.get("issues") or audit_obj.get("fix_guidance")):
-            issues_txt = "; ".join(str(x) for x in (audit_obj.get("issues") or [])[:4])
+            issues_txt = "; ".join(_as_str_list(audit_obj.get("issues"))[:4])
             guidance_txt = str(audit_obj.get("fix_guidance") or "")
             repair_req = ModelRequest(
                 messages=(

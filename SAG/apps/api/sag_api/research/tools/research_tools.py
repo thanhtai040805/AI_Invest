@@ -35,6 +35,24 @@ def _require_ctx(tool_ctx: ToolContext) -> ResearchToolContext:
     return data
 
 
+def _coerce_str_list(raw: Any, *, upper: bool = False) -> list[str]:
+    """Normalize an LLM array-or-scalar argument into strings without char-splitting scalars."""
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        items = [raw]
+    elif isinstance(raw, (list, tuple, set)):
+        items = list(raw)
+    else:
+        return []
+    out: list[str] = []
+    for item in items:
+        s = str(item or "").strip()
+        if s:
+            out.append(s.upper() if upper else s)
+    return out
+
+
 def _clamp_tickers(raw_tickers: Any, ctx: ResearchToolContext, *, max_count: int = 6) -> tuple[list[str], list[str]]:
     """Intersect LLM-requested tickers with PIT-authorized `available_tickers` + principal ACL."""
     if not isinstance(raw_tickers, (list, tuple)):
@@ -179,11 +197,12 @@ async def screen_financial_universe_tool(
     ctx = _require_ctx(tool_ctx)
     started = time.perf_counter()
 
-    raw_sectors = [str(s).strip() for s in (arguments.get("sectors") or ()) if str(s).strip()]
-    raw_tickers = [str(t).strip().upper() for t in (arguments.get("tickers") or ()) if str(t).strip()]
+    raw_sectors = _coerce_str_list(arguments.get("sectors"))
+    raw_tickers = _coerce_str_list(arguments.get("tickers"), upper=True)
+    raw_filters_in = arguments.get("filters")
     raw_filters = [
         f
-        for f in (arguments.get("filters") or ())
+        for f in (raw_filters_in if isinstance(raw_filters_in, (list, tuple)) else ())
         if isinstance(f, Mapping) and str(f.get("metric") or "") in ALLOWED_SCREEN_METRICS
     ]
     sort_by = str(arguments.get("sort_by") or "").strip() or None
@@ -816,11 +835,13 @@ async def search_corporate_filings_tool(
     tool_ctx: ToolContext,
 ) -> ToolResult:
     ctx = _require_ctx(tool_ctx)
-    bm25_qs = [str(q).strip() for q in (arguments.get("bm25_vas_queries") or ()) if str(q).strip()][:5]
-    dense_qs = [str(q).strip() for q in (arguments.get("dense_semantic_queries") or ()) if str(q).strip()][:3]
+    bm25_qs = _coerce_str_list(arguments.get("bm25_vas_queries"))[:5]
+    dense_qs = _coerce_str_list(arguments.get("dense_semantic_queries"))[:3]
     slots = normalize_disclosure_slots(arguments.get("sub_doc_slots"))
-    years = [int(y) for y in (arguments.get("fiscal_years") or ()) if isinstance(y, int)]
-    quarters = [int(q) for q in (arguments.get("fiscal_quarters") or ()) if isinstance(q, int)]
+    raw_years = arguments.get("fiscal_years")
+    years = [int(y) for y in (raw_years if isinstance(raw_years, (list, tuple)) else ()) if isinstance(y, int)]
+    raw_quarters = arguments.get("fiscal_quarters")
+    quarters = [int(q) for q in (raw_quarters if isinstance(raw_quarters, (list, tuple)) else ()) if isinstance(q, int)]
     return await _execute_disclosure_search(
         tool_name="search_corporate_filings",
         ctx=ctx,
@@ -891,7 +912,7 @@ async def hydrate_financial_tables_tool(
     ctx = _require_ctx(tool_ctx)
     started = time.perf_counter()
 
-    table_ids = [str(tid).strip() for tid in (arguments.get("table_ids") or ()) if str(tid).strip()][:12]
+    table_ids = _coerce_str_list(arguments.get("table_ids"))[:12]
     target_tickers, _unknown = _clamp_tickers(arguments.get("tickers") or [], ctx, max_count=6)
     stmt_kind = str(arguments.get("statement_kind") or "ALL").strip().upper()
     fiscal_year = arguments.get("fiscal_year")
@@ -2035,7 +2056,8 @@ async def run_grounded_calc_tool(
     started = time.perf_counter()
     ticker = str(arguments.get("ticker") or "*").strip().upper() or "*"
     raw_inputs = arguments.get("inputs")
-    steps = arguments.get("steps") or []
+    raw_steps = arguments.get("steps")
+    steps = list(raw_steps) if isinstance(raw_steps, (list, tuple)) else []
 
     # Merge any prior verified calc results + supplied grounded inputs
     vars_pool: dict[str, float] = {}
@@ -2388,7 +2410,7 @@ async def build_macro_and_market_brief(
                         seen_pairs.add((r_mf, r_tk))
                         tier = str(row.get("verification_tier") or "QUANT_ONLY")
                         m_vi = _MACRO_LABEL_VI.get(r_mf, r_mf)
-                        dir_sign = row.get("direction_sign", 0)
+                        dir_sign = int(row.get("direction_sign") or 0)
                         sign_lbl = "cùng chiều (+)" if dir_sign > 0 else ("ngược chiều (-)" if dir_sign < 0 else "nhạy cảm")
                         hop = {
                             "layer": "MACRO",
@@ -2459,7 +2481,7 @@ async def get_macro_context_tool(
 ) -> ToolResult:
     ctx = _require_ctx(tool_ctx)
     started = time.perf_counter()
-    raw_tks = [str(t).strip().upper() for t in (arguments.get("tickers") or ()) if str(t).strip()][:3]
+    raw_tks = _coerce_str_list(arguments.get("tickers"), upper=True)[:3]
     macro_factor = str(arguments.get("macro_factor") or "").strip()
     content, meta = await build_macro_and_market_brief(
         ctx,

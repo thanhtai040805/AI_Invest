@@ -275,6 +275,7 @@ class ResearchToolContext:
     evidence: ResearchEvidenceLedger
     available_tickers: frozenset[str] = frozenset()
     catalog_profiles: tuple[dict[str, Any], ...] = ()
+    alias_to_ticker: Mapping[str, str] = field(default_factory=dict)
     engine_manager: Any = None
     core_reader: CoreMetricsReaderProtocol | None = None
     kg_store_override: KGStoreProtocol | None = None

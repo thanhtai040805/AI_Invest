@@ -13,7 +13,6 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from datetime import date
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -238,3 +237,270 @@ async def test_e2e_unified_adaptive_seam_post_stage7_delivery_and_eu_v1_persiste
     t2_prompt = str(model_t2.requests[0].messages[1].content)
     assert '<ENTERPRISE_UNDERSTANDING ticker="HPG"' in t2_prompt
     assert "45.75%" in t2_prompt
+
+
+@pytest.mark.asyncio
+async def test_e2e_unified_adaptive_get_macro_context_tool_does_not_crash_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression for production `[stream_error]` NameError in `_build_natural_tool_outcome('get_macro_context')`.
+
+    Exercises the real `ResearchChatOrchestrator.stream_chat` -> `run_unified_adaptive_turn` ->
+    `get_macro_context` tool seam (both FOUND with live macro tape + NOT_FOUND with no core reader),
+    including KG `direction_sign=None` and scalar string `tickers="KLB"` LLM arguments.
+    """
+    monkeypatch.setattr(settings, "decision_provider", "disabled")
+
+    class _FakeMacroCoreReader:
+        async def fetch_pit_market_and_macro_tape(self, as_of_date: date, *, tickers: Any = ()) -> dict[str, Any]:
+            del as_of_date, tickers
+            return {
+                "macro": {
+                    "vninbr_interbank_rate": {
+                        "latest": 4.85,
+                        "date": "2026-12-08",
+                        "unit": "%",
+                        "change_1m_pct": 0.08,
+                    }
+                },
+                "vnindex_close": 1275.5,
+            }
+
+    class _FakeMacroKGStore:
+        async def get_subgraph_for_ticker(self, ticker: str, as_of_date: date) -> dict[str, Any]:
+            del ticker, as_of_date
+            return {"nodes": [], "edges": [], "macro_snapshots": [], "true_peers": []}
+
+        async def get_true_peers(self, ticker: str, as_of_date: date, limit: int = 5) -> list[dict[str, Any]]:
+            del ticker, as_of_date, limit
+            return []
+
+        async def get_tickers_by_macro_factor(
+            self,
+            macro_factor: str,
+            as_of_date: date,
+            *,
+            allowed_tickers: Any = None,
+            limit: int = 10,
+        ) -> list[dict[str, Any]]:
+            del as_of_date, allowed_tickers, limit
+            return [
+                {
+                    "ticker": "VCB",
+                    "macro_factor": macro_factor,
+                    "beta": 0.42,
+                    "p_value": 0.01,
+                    "direction_sign": None,  # nullable DB column must not raise TypeError
+                    "verification_tier": "QUANT_ONLY",
+                    "effective_from": "2026-11-01",
+                }
+            ]
+
+    # Case A: FOUND path + scalar string `tickers` + KG `direction_sign=None`
+    model_found = _E2EScriptedModel(
+        turns=[
+            (
+                "",
+                (
+                    ToolCall(
+                        id="tc-macro-1",
+                        name="get_macro_context",
+                        arguments={"tickers": "KLB", "macro_factor": "vninbr_interbank_rate"},
+                    ),
+                ),
+                "Cần đối chiếu mặt bằng lãi suất liên ngân hàng cho bối cảnh ngành ngân hàng.",
+            ),
+            (
+                "Lãi suất liên ngân hàng VNIBOR hiện ở mức 4.85% [CALC-1]; hiện chưa có hồ sơ BCTC của mã này trong kho PIT.",
+                (),
+                "Đã tổng hợp bối cảnh vĩ mô và nêu rõ phạm vi dữ liệu.",
+            ),
+        ]
+    )
+    orch_found = ResearchChatOrchestrator(
+        session=None,
+        llm=model_found,
+        engine_manager=None,
+        core_reader=_FakeMacroCoreReader(),  # type: ignore[arg-type]
+        kg_store=_FakeMacroKGStore(),  # type: ignore[arg-type]
+        brain_mode="unified_adaptive",
+    )
+    req_found = ResearchChatStreamRequest(
+        query="Phân tích ngân hàng Kiên Long trong bối cảnh lãi suất hiện tại",
+        session_id="sess-macro-crash-reg-1",
+        as_of_date=date(2026, 12, 8),
+        memory_mode="incognito",
+    )
+    events_found = [ev async for ev in orch_found.stream_chat(req_found, principal=_principal())]
+    assert not any(ev == "error" for ev, _ in events_found)
+    done_found = next(p for ev, p in events_found if ev == "done")
+    tool_results = [p for ev, p in events_found if ev == "tool_result" and p.get("tool") == "get_macro_context"]
+    assert len(tool_results) == 1
+    assert tool_results[0]["status"] == "done"
+    assert "bối cảnh vĩ mô" in tool_results[0]["summary"].lower()
+    # Scalar "KLB" must NOT be character-split into ["K", "L", "B"]
+    assert tool_results[0]["tickers"] == ["KLB"]
+    assert any(t.get("tool") == "get_macro_context" and t.get("tickers") == ["KLB"] for t in done_found["metadata"]["tool_traces"])
+    assert any(h.get("layer") == "MACRO" and "VCB" in str(h.get("dst_label")) for h in done_found["metadata"]["graph_hops"])
+
+    # Case B: NOT_FOUND path (no core_reader / empty macro tape) must also complete cleanly without crashing
+    model_empty = _E2EScriptedModel(
+        turns=[
+            (
+                "",
+                (
+                    ToolCall(
+                        id="tc-macro-2",
+                        name="get_macro_context",
+                        arguments={"macro_factor": "vninbr_interbank_rate"},
+                    ),
+                ),
+                "Kiểm tra nhanh dữ liệu vĩ mô.",
+            ),
+            ("Hiện chưa có dữ liệu vĩ mô PIT khả dụng để đánh giá thêm.", (), ""),
+        ]
+    )
+    orch_empty = ResearchChatOrchestrator(
+        session=None,
+        llm=model_empty,
+        engine_manager=None,
+        core_reader=None,
+        brain_mode="unified_adaptive",
+    )
+    events_empty = [ev async for ev in orch_empty.stream_chat(req_found, principal=_principal())]
+    assert any(ev == "done" for ev, _ in events_empty)
+    assert not any(ev == "error" for ev, _ in events_empty)
+
+
+def test_all_unified_brain_tools_start_and_outcome_formatters_and_malformed_args_contract() -> None:
+    """Layer 2 contract: EVERY tool in `build_unified_brain_tools()` must format start & outcome cleanly,
+    including malformed/scalar LLM tool arguments without char-splitting or TypeError.
+    """
+    from sag_api.research.tools.research_tools import build_unified_brain_tools
+    from sag_api.research.unified_brain import _build_natural_tool_outcome, _build_natural_tool_start
+
+    all_tools = build_unified_brain_tools()
+    assert len(all_tools) >= 13
+
+    for tool in all_tools:
+        name = tool.spec.name
+        # 1. Valid normal args
+        label, preview, tks, qs, slots = _build_natural_tool_start(
+            name,
+            {"tickers": ["HPG"], "sectors": ["Thép"], "sub_doc_slots": ["BCTN_CORE"], "macro_factor": "cpi"},
+            ["HPG"],
+        )
+        assert isinstance(label, str) and label
+        assert isinstance(preview, str)
+        assert isinstance(tks, list)
+        assert isinstance(qs, list)
+        assert isinstance(slots, list)
+
+        # 2. Malformed/scalar LLM args (string instead of list, non-iterable int/bool)
+        s_label, s_preview, s_tks, s_qs, s_slots = _build_natural_tool_start(
+            name,
+            {
+                "tickers": "KLB",
+                "sectors": "Ngân hàng",
+                "sub_doc_slots": "BCTN_CORE",
+                "steps": "not-a-list",
+                "table_ids": 999,
+                "vas_terms": 123,
+                "dense_semantic_queries": True,
+            },
+            [],
+        )
+        assert isinstance(s_label, str) and s_label
+        assert isinstance(s_preview, str)
+        assert s_tks == ["KLB"], f"{name} split scalar ticker into {s_tks}"
+        if name in {"search_corporate_filings", "hydrate_financial_tables"}:
+            assert s_slots == ["BCTN_CORE"], f"{name} split scalar slot into {s_slots}"
+        else:
+            assert all(len(s) > 1 for s in s_slots), f"{name} split scalar slot into {s_slots}"
+        assert "K, L, B" not in s_label and "N, g, â" not in s_preview
+
+        # 3. Outcome formatter across FOUND / NOT_FOUND / TOOL_ERROR
+        for st_label in ("FOUND", "NOT_FOUND", "LOADED", "EXECUTED", "TOOL_ERROR"):
+            res = _build_natural_tool_outcome(
+                name,
+                {"returned_count": 3 if st_label == "FOUND" else 0, "kg_hops": [{"layer": "MACRO"}]},
+                st_label,
+                error_msg="boom" if st_label == "TOOL_ERROR" else None,
+            )
+            assert isinstance(res, tuple) and len(res) == 2, f"{name} returned invalid tuple: {res!r}"
+            summary, extra = res
+            assert isinstance(summary, str)
+            assert isinstance(extra, dict)
+
+
+@pytest.mark.asyncio
+async def test_unified_brain_step6_audit_handles_scalar_issues_and_db_aliases_resolve_beyond_80(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify Step-6 semantic audit handles scalar `issues` JSON without TypeError, and
+    `_resolve_scope_tickers_zero_token` honors DB-derived `aliases` & `ctx.alias_to_ticker` (0% hardcoded).
+    """
+    from sag_api.research.session_memory import FinancialZeroMemLedger
+    from sag_api.research.tools.context import ResearchEvidenceLedger, ResearchToolContext
+    from sag_api.research.unified_brain import _resolve_scope_tickers_zero_token
+
+    monkeypatch.setattr(settings, "decision_provider", "disabled")
+
+    # 1. Zero-overfitting DB alias resolution (profile aliases + full org alias_to_ticker beyond 80-profile cap)
+    ctx_alias = ResearchToolContext(
+        as_of_date=date(2026, 12, 8),
+        principal=_principal(),
+        chat_mode="GENERAL",
+        session_factory=lambda: None,  # type: ignore[arg-type, return-value]
+        session_ledger=FinancialZeroMemLedger(request_as_of_date=date(2026, 12, 8)),
+        evidence=ResearchEvidenceLedger(),
+        available_tickers=frozenset({"AAA", "ZZZ"}),
+        catalog_profiles=(
+            {
+                "ticker": "AAA",
+                "company_name": "Công ty Cổ phần Nhựa An Phát Xanh",
+                "aliases": ["Công ty Cổ phần Nhựa An Phát Xanh", "Nhựa An Phát Xanh"],
+            },
+        ),
+        alias_to_ticker={"ngân hàng thương mại ví dụ": "ZZZ"},
+    )
+    assert _resolve_scope_tickers_zero_token(
+        query="Phân tích Nhựa An Phát Xanh cho tôi nhé",
+        explicit_tickers=(),
+        ctx=ctx_alias,
+    ) == ["AAA"]
+    assert _resolve_scope_tickers_zero_token(
+        query="Phân tích Ngân hàng Thương mại Ví dụ giúp mình",
+        explicit_tickers=(),
+        ctx=ctx_alias,
+    ) == ["ZZZ"]
+
+    # 2. Step-6 semantic audit with non-list `issues` JSON (int / str) must NOT raise TypeError
+    long_draft = (
+        "Doanh thu tăng trưởng mạnh nhờ biên gộp cải thiện đáng kể trong quý gần nhất trên toàn bộ mảng kinh doanh "
+        "cốt lõi, tạo nền tảng lợi nhuận vững chắc cho giai đoạn tiếp theo và củng cố vị thế dẫn đầu thị trường "
+        "với dòng tiền ổn định hơn nhiều so với cùng kỳ năm trước."
+    )
+    model_audit = _E2EScriptedModel(
+        turns=[
+            (long_draft, (), ""),
+            ('{"verdict": "NEEDS_REPAIR", "issues": 123, "fix_guidance": "Giữ giọng trung tính"}', (), ""),
+            ("Doanh thu và lợi nhuận có tín hiệu tích cực nhưng cần đối chiếu thêm thuyết minh.", (), ""),
+        ]
+    )
+    orch = ResearchChatOrchestrator(
+        session=None,
+        llm=model_audit,
+        engine_manager=None,
+        brain_mode="unified_adaptive",
+    )
+    req = ResearchChatStreamRequest(
+        query="Có đúng không khi cho rằng doanh thu tăng mạnh nhờ biên gộp?",
+        session_id="sess-audit-scalar-1",
+        as_of_date=date(2026, 12, 8),
+        memory_mode="incognito",
+    )
+    events = [ev async for ev in orch.stream_chat(req, principal=_principal())]
+    assert len(model_audit.requests) == 3, "Expected draft -> Step 6 audit -> Step 6 repair turns"
+    assert any(ev == "done" for ev, _ in events)
+    assert not any(ev == "error" for ev, _ in events)
