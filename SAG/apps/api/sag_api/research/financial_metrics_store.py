@@ -1058,9 +1058,9 @@ class AsyncPGCoreMetricsReader:
             if norm_tks:
                 tk_px_rows = await conn.fetch(
                     """
-                    SELECT UPPER(TRIM(ticker)) AS ticker, date, close_adj, close_unadj, adtv20_continuous
+                    SELECT ticker, date, close_adj, close_unadj, adtv20_continuous
                     FROM market_data_daily
-                    WHERE UPPER(TRIM(ticker)) = ANY($1::text[])
+                    WHERE ticker = ANY($1::text[])
                       AND date <= $2 AND date >= $3
                     ORDER BY date ASC
                     """,
@@ -1081,24 +1081,24 @@ class AsyncPGCoreMetricsReader:
                         SELECT trade_date, ROW_NUMBER() OVER (ORDER BY trade_date DESC) AS rn FROM f_d
                     ),
                     agg AS (
-                        SELECT UPPER(TRIM(ff.symbol)) AS ticker,
+                        SELECT ff.symbol AS ticker,
                                SUM(CASE WHEN rk.rn <= 5 THEN COALESCE(ff.net_value, 0) ELSE 0 END) AS net_5d_vnd,
                                SUM(CASE WHEN rk.rn <= 20 THEN COALESCE(ff.net_value, 0) ELSE 0 END) AS net_20d_vnd,
                                SUM(COALESCE(ff.net_value, 0)) AS net_60d_vnd
                         FROM foreign_flow ff
                         JOIN rk ON rk.trade_date = ff.trade_date
-                        WHERE UPPER(TRIM(ff.symbol)) = ANY($1::text[])
+                        WHERE ff.symbol = ANY($1::text[])
                         GROUP BY 1
                     ),
                     latest_ff AS (
-                        SELECT DISTINCT ON (UPPER(TRIM(symbol)))
-                               UPPER(TRIM(symbol)) AS ticker,
+                        SELECT DISTINCT ON (symbol)
+                               symbol AS ticker,
                                ownership_pct,
                                room_remaining
                         FROM foreign_flow
-                        WHERE UPPER(TRIM(symbol)) = ANY($1::text[])
+                        WHERE symbol = ANY($1::text[])
                           AND trade_date <= $2
-                        ORDER BY UPPER(TRIM(symbol)), trade_date DESC
+                        ORDER BY symbol, trade_date DESC
                     )
                     SELECT COALESCE(agg.ticker, latest_ff.ticker) AS ticker,
                            agg.net_5d_vnd,
@@ -1148,9 +1148,9 @@ class AsyncPGCoreMetricsReader:
                 )
                 tk_rat_rows = await conn.fetch(
                     """
-                    SELECT UPPER(TRIM(symbol)) AS ticker, ratio_date, pe, pb
+                    SELECT symbol AS ticker, ratio_date, pe, pb
                     FROM financial_ratios
-                    WHERE UPPER(TRIM(symbol)) = ANY($1::text[])
+                    WHERE symbol = ANY($1::text[])
                       AND LOWER(TRIM(frequency)) = 'quarterly'
                       AND ratio_date <= $2 AND ratio_date >= $3
                       AND COALESCE(

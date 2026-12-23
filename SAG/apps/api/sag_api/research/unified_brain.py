@@ -64,6 +64,8 @@ MAX_TOOL_ROUNDS_THINKING = 4
 MAX_SEARCH_CALLS_PER_TURN = 2
 MAX_SEARCH_CALLS_THINKING = 4
 MAX_LOADED_METHODS_PER_TURN = 2
+DEFAULT_UNIFIED_OVERALL_TIMEOUT_SECONDS = 120.0
+DEFAULT_TOOL_TIMEOUT_SECONDS = 25.0
 
 _SEARCH_TOOL_NAMES: frozenset[str] = frozenset({"search_corporate_filings", "search_disclosures"})
 _LIGHT_FACT_TOOL_NAMES: frozenset[str] = frozenset(
@@ -1367,9 +1369,30 @@ async def run_unified_adaptive_turn(
     on_tool_result: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     cancellation: CancellationToken | None = None,
     enable_semantic_audit: bool = True,
+    overall_timeout_seconds: float = DEFAULT_UNIFIED_OVERALL_TIMEOUT_SECONDS,
 ) -> UnifiedTurnResult:
     """Execute one complete `ARCH_U+` Unified Adaptive Brain turn (Steps 2–7)."""
     started = time.perf_counter()
+    loop = asyncio.get_running_loop()
+    eff_overall_budget = max(0.2, float(overall_timeout_seconds))
+    overall_deadline = loop.time() + eff_overall_budget
+    synthesis_reserve = min(32.0, max(0.08, eff_overall_budget * 0.28))
+
+    def _remaining_seconds() -> float:
+        return overall_deadline - loop.time()
+
+    def _fold_budget_note(target_msgs: list[AgentMessage], note: str) -> None:
+        if target_msgs and target_msgs[-1].role in ("tool", "user"):
+            prev_m = target_msgs[-1]
+            target_msgs[-1] = AgentMessage(
+                role=prev_m.role,
+                content=f"{prev_m.content}{note}",
+                tool_call_id=prev_m.tool_call_id,
+                name=prev_m.name,
+            )
+        else:
+            target_msgs.append(AgentMessage(role="user", content=note.strip()))
+
     cancel_token = cancellation or CancellationToken()
     run_id = f"uab-{uuid.uuid4().hex[:10]}"
 
@@ -1560,13 +1583,25 @@ async def run_unified_adaptive_turn(
         if (is_buy_sell_boundary and bool(core_snapshot_block))
         else (1 if is_buy_sell_boundary else (MAX_TOOL_ROUNDS_THINKING if thinking_active else MAX_TOOL_ROUNDS))
     )
+    time_budget_wrap_up = False
     for rnd in range(1, MAX_TOOL_ROUNDS_THINKING + 2):
         cancel_token.raise_if_cancelled()
-        if thinking_active and not is_buy_sell_boundary:
+        if thinking_active and not is_buy_sell_boundary and not time_budget_wrap_up:
             max_rounds_cap = MAX_TOOL_ROUNDS_THINKING
         if rnd > max_rounds_cap + 1:
             break
-        allow_tools = rnd <= max_rounds_cap
+        allow_tools = rnd <= max_rounds_cap and not time_budget_wrap_up
+        rem_now = _remaining_seconds()
+        if allow_tools and rem_now <= synthesis_reserve:
+            allow_tools = False
+            time_budget_wrap_up = True
+            max_rounds_cap = rnd - 1
+            circuit_breaker_events.append(f"R{rnd}:TIME_BUDGET_WRAP_UP(rem={max(0.0, rem_now):.2f}s)")
+            wrap_note = (
+                "\n[HARNESS_TIME_BUDGET: Quỹ thời gian tra cứu đã đạt ngưỡng dự phòng để đảm bảo hoàn tất kiểm chứng. "
+                "Hãy tổng hợp ngay câu trả lời hoàn chỉnh từ toàn bộ bằng chứng đã thu thập và nêu rõ điểm còn thiếu.]"
+            )
+            _fold_budget_note(messages, wrap_note)
         active_schemas: list[dict[str, Any]] = []
         if allow_tools:
             allowed_names: frozenset[str] | None = None
@@ -1638,6 +1673,17 @@ async def run_unified_adaptive_turn(
             thinking_used_in_turn = True
             req_meta["thinking_budget"] = 600
 
+        rem_turn = _remaining_seconds()
+        if active_schemas and rem_turn <= synthesis_reserve + 0.05:
+            active_schemas = []
+            time_budget_wrap_up = True
+            max_rounds_cap = rnd - 1
+            circuit_breaker_events.append(f"R{rnd}:TIME_BUDGET_WRAP_UP(rem={max(0.0, rem_turn):.2f}s)")
+            _fold_budget_note(
+                messages,
+                "\n[HARNESS_TIME_BUDGET: Quỹ thời gian tra cứu đã đạt ngưỡng dự phòng để đảm bảo hoàn tất kiểm chứng. "
+                "Hãy tổng hợp ngay câu trả lời hoàn chỉnh từ toàn bộ bằng chứng đã thu thập và nêu rõ điểm còn thiếu.]",
+            )
         req = ModelRequest(
             messages=tuple(messages),
             tools=tuple(active_schemas),
@@ -1646,12 +1692,47 @@ async def run_unified_adaptive_turn(
             turn=rnd,
             metadata=req_meta,
         )
-        raw_text, raw_reasoning, tool_calls, turn_usage = await _collect_model_turn(
-            model,
-            req,
-            cancel_token,
-            on_reasoning_delta=_on_r_delta if thinking_active else None,
-        )
+        rem_turn = _remaining_seconds()
+        if active_schemas:
+            turn_timeout = max(0.05, rem_turn - synthesis_reserve)
+        else:
+            turn_timeout = max(0.05, rem_turn)
+        try:
+            async with asyncio.timeout(turn_timeout):
+                raw_text, raw_reasoning, tool_calls, turn_usage = await _collect_model_turn(
+                    model,
+                    req,
+                    cancel_token,
+                    on_reasoning_delta=_on_r_delta if thinking_active else None,
+                )
+        except TimeoutError:
+            logger.warning(
+                "Unified brain round %d model turn timed out after %.2fs (tools=%d)",
+                rnd,
+                turn_timeout,
+                len(active_schemas),
+            )
+            if thinking_active and think_streamed_parts:
+                tail_clean = think_emitter.flush()
+                if tail_clean:
+                    think_streamed_parts.append(tail_clean)
+                done_think_evt = {
+                    "id": round_think_id,
+                    "type": "thought",
+                    "turn": rnd,
+                    "kind": "reasoning",
+                    "title": round_think_title,
+                    "text": "".join(think_streamed_parts).strip(),
+                    "append": False,
+                    "status": "done",
+                    "timestamp_ms": int((time.perf_counter() - started) * 1000),
+                }
+                activity_log.append(done_think_evt)
+                if on_thought is not None:
+                    await on_thought(done_think_evt)
+            circuit_breaker_events.append(f"R{rnd}:MODEL_TURN_TIMEOUT")
+            time_budget_wrap_up = True
+            break
         total_usage = total_usage.plus(turn_usage)
         llm_calls += 1
 
@@ -1728,6 +1809,8 @@ async def run_unified_adaptive_turn(
             )
             if (
                 not dig_gate_triggered
+                and not time_budget_wrap_up
+                and _remaining_seconds() > synthesis_reserve
                 and search_calls_made == 0
                 and not search_disabled
                 and has_unread_archive_filings
@@ -1902,30 +1985,66 @@ async def run_unified_adaptive_turn(
                 cancellation=cancel_token,
                 _on_progress=_on_prog,
             )
+            nonlocal time_budget_wrap_up
             error_msg: str | None = None
-            try:
-                res = await tool_obj.execute(tc.arguments, tctx)
-                content = str(res.content or "")
-                details = dict(res.details or {})
-                low_c = content.lower()
-                if tc.name == "load_analysis_method":
-                    st_label = "NOT_FOUND" if "status=not_found" in low_c else "LOADED"
-                elif tc.name == "run_grounded_calc":
-                    st_label = "EXECUTED"
-                elif (
-                    "status=not_found" in low_c
-                    or "không tìm thấy" in low_c
-                    or details.get("status") == "NOT_FOUND"
-                    or details.get("returned_count") == 0
-                ):
-                    st_label = "NOT_FOUND"
-                else:
-                    st_label = "FOUND"
-            except Exception as exc:  # noqa: BLE001
-                error_msg = str(exc)
-                content = f"STATUS=TOOL_ERROR: Công cụ `{tc.name}` gặp lỗi: {exc}"
-                details = {"error": error_msg}
+            raw_tool_timeout = float(tool_obj.spec.timeout_seconds or DEFAULT_TOOL_TIMEOUT_SECONDS)
+            rem_tool = _remaining_seconds()
+            tool_reserve_floor = synthesis_reserve * 0.5
+            if rem_tool <= tool_reserve_floor + 0.05:
+                time_budget_wrap_up = True
+                error_msg = (
+                    f"Bỏ qua công cụ `{tc.name}` vì quỹ thời gian còn lại ({max(0.0, rem_tool):.1f}s) "
+                    "đã chạm ngưỡng dự phòng tổng hợp."
+                )
+                logger.warning(
+                    "Unified brain short-circuited tool %s to protect synthesis reserve (rem=%.2fs, floor=%.2fs)",
+                    tc.name,
+                    rem_tool,
+                    tool_reserve_floor,
+                )
+                content = (
+                    f"STATUS=TOOL_ERROR: {error_msg} "
+                    "Hãy tổng hợp ngay từ dữ liệu đã thu thập và nêu rõ điểm còn thiếu."
+                )
+                details = {"error": error_msg, "budget_short_circuit": True}
                 st_label = "TOOL_ERROR"
+            else:
+                eff_tool_timeout = min(raw_tool_timeout, max(0.05, rem_tool - tool_reserve_floor))
+                try:
+                    res = await asyncio.wait_for(
+                        tool_obj.execute(tc.arguments, tctx),
+                        timeout=eff_tool_timeout,
+                    )
+                    content = str(res.content or "")
+                    details = dict(res.details or {})
+                    low_c = content.lower()
+                    if tc.name == "load_analysis_method":
+                        st_label = "NOT_FOUND" if "status=not_found" in low_c else "LOADED"
+                    elif tc.name == "run_grounded_calc":
+                        st_label = "EXECUTED"
+                    elif (
+                        "status=not_found" in low_c
+                        or "không tìm thấy" in low_c
+                        or details.get("status") == "NOT_FOUND"
+                        or details.get("returned_count") == 0
+                    ):
+                        st_label = "NOT_FOUND"
+                    else:
+                        st_label = "FOUND"
+                except TimeoutError:
+                    error_msg = f"Công cụ `{tc.name}` vượt quá thời gian chờ ({eff_tool_timeout:.1f}s)."
+                    logger.warning("Unified brain tool %s timed out after %.2fs", tc.name, eff_tool_timeout)
+                    content = (
+                        f"STATUS=TOOL_ERROR: {error_msg} "
+                        "Hãy tiếp tục tổng hợp từ dữ liệu đã có hoặc thu hẹp phạm vi."
+                    )
+                    details = {"error": error_msg, "timeout_seconds": round(eff_tool_timeout, 2)}
+                    st_label = "TOOL_ERROR"
+                except Exception as exc:  # noqa: BLE001
+                    error_msg = str(exc)
+                    content = f"STATUS=TOOL_ERROR: Công cụ `{tc.name}` gặp lỗi: {exc}"
+                    details = {"error": error_msg}
+                    st_label = "TOOL_ERROR"
 
             dur_ms = int((time.perf_counter() - t_start) * 1000)
             try:
@@ -2050,6 +2169,40 @@ async def run_unified_adaptive_turn(
                 name=prev_msg.name,
             )
 
+    # Rescue synthesis if loop ended with empty draft (e.g., final round timed out) while reserve remains
+    rescue_min_remaining = min(0.15, synthesis_reserve * 0.35)
+    if not draft_answer and _remaining_seconds() > rescue_min_remaining:
+        cancel_token.raise_if_cancelled()
+        rescue_msgs = list(messages)
+        _fold_budget_note(
+            rescue_msgs,
+            "\n[HARNESS_TIME_BUDGET: Hãy tổng hợp ngay câu trả lời hoàn chỉnh từ các bằng chứng "
+            "[C#]/[CALC-#] đã thu thập ở trên, không gọi thêm công cụ và nêu rõ điểm còn thiếu.]",
+        )
+        rescue_req = ModelRequest(
+            messages=tuple(rescue_msgs),
+            tools=(),
+            run_id=f"{run_id}-rescue",
+            turn=llm_calls + 1,
+            metadata={"enable_thinking": False},
+        )
+        try:
+            async with asyncio.timeout(max(0.05, _remaining_seconds())):
+                rescued_raw, _, _, rescue_usage = await _collect_model_turn(model, rescue_req, cancel_token)
+            total_usage = total_usage.plus(rescue_usage)
+            llm_calls += 1
+            draft_answer = _strip_orphan_leading_heading(strip_reasoning_tags(rescued_raw))
+        except TimeoutError:
+            logger.warning("Unified brain rescue synthesis timed out cleanly")
+            circuit_breaker_events.append("RESCUE_SYNTHESIS_TIMEOUT")
+        except Exception as rescue_exc:  # noqa: BLE001
+            logger.warning(
+                "Unified brain rescue synthesis degraded (%s): %s",
+                type(rescue_exc).__name__,
+                rescue_exc,
+            )
+            circuit_breaker_events.append("RESCUE_SYNTHESIS_ERROR")
+
     # ── Step 6 Layer 2: Conditional Semantic Two-Way Audit ──
     # Skip redundant Layer-2 LLM audit when:
     # (a) Interleaved Thinking already self-checked across rounds, OR
@@ -2061,7 +2214,7 @@ async def run_unified_adaptive_turn(
     is_low_risk_simple_route = (
         route_task_action in {"fact_lookup", "screening_ranking"} or is_buy_sell_boundary
     )
-    needs_separate_semantic_audit = (
+    wants_separate_semantic_audit = (
         enable_semantic_audit
         and bool(final_answer)
         and should_run_semantic_audit(query, final_answer, lws)
@@ -2070,8 +2223,15 @@ async def run_unified_adaptive_turn(
             or (not thinking_used_in_turn and not is_low_risk_simple_route)
         )
     )
+    rem_for_audit = _remaining_seconds()
+    needs_separate_semantic_audit = wants_separate_semantic_audit and rem_for_audit >= 15.0
+    if wants_separate_semantic_audit and not needs_separate_semantic_audit:
+        logger.warning(
+            "Skipping optional Step-6 semantic audit (remaining budget %.1fs < 15.0s); keeping draft for Stage 7",
+            rem_for_audit,
+        )
+        circuit_breaker_events.append("STEP6_AUDIT_SKIPPED_BUDGET")
     if needs_separate_semantic_audit:
-        semantic_audit_applied = True
         if on_stage is not None:
             await on_stage("verification", "running", "Đang rà soát lại độ chặt chẽ của lập luận và số liệu")
         audit_req = ModelRequest(
@@ -2091,13 +2251,32 @@ async def run_unified_adaptive_turn(
             turn=llm_calls + 1,
             metadata={"enable_thinking": False},
         )
-        raw_audit, _, _, audit_usage = await _collect_model_turn(model, audit_req, cancel_token)
-        total_usage = total_usage.plus(audit_usage)
-        llm_calls += 1
+        raw_audit = ""
+        try:
+            audit_timeout = min(15.0, max(1.0, _remaining_seconds() - 3.0))
+            async with asyncio.timeout(audit_timeout):
+                raw_audit, _, _, audit_usage = await _collect_model_turn(model, audit_req, cancel_token)
+            total_usage = total_usage.plus(audit_usage)
+            llm_calls += 1
+            semantic_audit_applied = True
+        except TimeoutError:
+            logger.warning("Unified brain Step-6 semantic audit timed out; keeping verified draft")
+            circuit_breaker_events.append("STEP6_AUDIT_TIMEOUT")
         audit_obj = _parse_json_obj(raw_audit) or {}
         audit_issues = coerce_str_list(audit_obj.get("issues"))[:4]
         guidance_txt = str(audit_obj.get("fix_guidance") or "").strip()
-        if str(audit_obj.get("verdict") or "").upper() == "NEEDS_REPAIR" and (audit_issues or guidance_txt):
+        needs_step6_repair = (
+            str(audit_obj.get("verdict") or "").upper() == "NEEDS_REPAIR"
+            and bool(audit_issues or guidance_txt)
+        )
+        rem_for_repair = _remaining_seconds()
+        if needs_step6_repair and rem_for_repair < 10.0:
+            logger.warning(
+                "Skipping optional Step-6 repair (remaining budget %.1fs < 10.0s); keeping pre-repair draft",
+                rem_for_repair,
+            )
+            circuit_breaker_events.append("STEP6_REPAIR_SKIPPED_BUDGET")
+        elif needs_step6_repair:
             issues_txt = "; ".join(audit_issues)
             repair_req = ModelRequest(
                 messages=(
@@ -2118,16 +2297,22 @@ async def run_unified_adaptive_turn(
                 turn=llm_calls + 1,
                 metadata={"enable_thinking": False},
             )
-            repaired_raw, _, _, rep_usage = await _collect_model_turn(model, repair_req, cancel_token)
-            total_usage = total_usage.plus(rep_usage)
-            llm_calls += 1
-            repaired_clean = _strip_orphan_leading_heading(strip_reasoning_tags(repaired_raw))
-            if repaired_clean:
-                rep_body, rep_follow_ups = extract_follow_up_suggestions(repaired_clean)
-                if rep_body:
-                    final_answer = rep_body
-                if rep_follow_ups:
-                    follow_up_suggestions = rep_follow_ups
+            try:
+                repair_timeout = min(18.0, max(1.0, _remaining_seconds() - 1.0))
+                async with asyncio.timeout(repair_timeout):
+                    repaired_raw, _, _, rep_usage = await _collect_model_turn(model, repair_req, cancel_token)
+                total_usage = total_usage.plus(rep_usage)
+                llm_calls += 1
+                repaired_clean = _strip_orphan_leading_heading(strip_reasoning_tags(repaired_raw))
+                if repaired_clean:
+                    rep_body, rep_follow_ups = extract_follow_up_suggestions(repaired_clean)
+                    if rep_body:
+                        final_answer = rep_body
+                    if rep_follow_ups:
+                        follow_up_suggestions = rep_follow_ups
+            except TimeoutError:
+                logger.warning("Unified brain Step-6 repair timed out; keeping pre-repair draft")
+                circuit_breaker_events.append("STEP6_REPAIR_TIMEOUT")
 
     # ── Step 7: Verified Delivery (ONLY AFTER Step 6 completes) & Memory Commit ──
     streamed = False

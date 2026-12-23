@@ -210,6 +210,11 @@ _INDEX_UPGRADES = (
         "CREATE INDEX IF NOT EXISTS idx_user_memory_audit_scope_created "
         "ON user_memory_audit_log (tenant_id, user_id, created_at)"
     ),
+    (
+        "CREATE INDEX IF NOT EXISTS idx_knowledge_unit_edges_source_target "
+        "ON knowledge_unit_edges (source_unit_id, target_unit_id)"
+    ),
+    "CREATE INDEX IF NOT EXISTS idx_knowledge_unit_edges_target ON knowledge_unit_edges (target_unit_id)",
 )
 
 
