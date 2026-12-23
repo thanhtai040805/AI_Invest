@@ -86,6 +86,8 @@ class CanonicalBlockRecord:
     valid_from: datetime | None = None
     valid_to: datetime | None = None
     is_active: bool = True
+    block_type: str = ""
+    section_path: str = ""
 
 
 _INLINE_CITATION_BADGE_RE = re.compile(r"\[(C\d+)\]")
@@ -122,28 +124,25 @@ async def load_canonical_blocks_for_versions(
 
     from sag_api.db.models import CanonicalBlock, Document, DocumentVersion
 
-    filters: list[Any] = [
-        CanonicalBlock.document_version_id.in_(ver_ids),
+    ver_filters: list[Any] = [
+        DocumentVersion.id.in_(ver_ids),
         Document.is_active.is_(True),
         DocumentVersion.status != "REVOKED",
     ]
     if as_of_date is not None:
         as_of_dt = datetime(as_of_date.year, as_of_date.month, as_of_date.day, 23, 59, 59, tzinfo=UTC)
-        filters.extend(
+        ver_filters.extend(
             [
                 DocumentVersion.valid_from <= as_of_dt,
                 DocumentVersion.valid_to > as_of_dt,
             ]
         )
 
-    stmt = (
+    # Fetch DocumentVersion metadata ONCE per version (never JOIN metadata_json across
+    # thousands of CanonicalBlock rows, which duplicates 40-80KB JSON per block row).
+    ver_stmt = (
         select(
-            CanonicalBlock.id,
-            CanonicalBlock.ordinal,
-            CanonicalBlock.document_version_id,
-            CanonicalBlock.page_from,
-            CanonicalBlock.page_to,
-            CanonicalBlock.normalized_text,
+            DocumentVersion.id,
             DocumentVersion.document_id,
             DocumentVersion.source_published_at,
             DocumentVersion.valid_from,
@@ -151,45 +150,67 @@ async def load_canonical_blocks_for_versions(
             Document.is_active,
             DocumentVersion.metadata_json,
         )
-        .join(DocumentVersion, DocumentVersion.id == CanonicalBlock.document_version_id)
         .join(Document, Document.id == DocumentVersion.document_id)
-        .where(*filters)
+        .where(*ver_filters)
+    )
+    ver_rows = (await session.execute(ver_stmt)).all()
+    if not ver_rows:
+        return {}
+
+    ver_meta_map: dict[
+        str,
+        tuple[str | None, date | None, datetime | None, datetime | None, bool, str | None],
+    ] = {}
+    for ver_id, doc_id, src_pub, valid_from, valid_to, is_active, meta in ver_rows:
+        slot = meta.get("sub_doc_slot") if isinstance(meta, Mapping) else None
+        pub_dt = _parse_date(src_pub) or _parse_date(valid_from)
+        ver_meta_map[str(ver_id)] = (
+            str(doc_id) if doc_id else None,
+            pub_dt,
+            _coerce_utc_datetime(valid_from),
+            _coerce_utc_datetime(valid_to),
+            bool(is_active),
+            str(slot) if slot else None,
+        )
+
+    blk_stmt = (
+        select(
+            CanonicalBlock.id,
+            CanonicalBlock.ordinal,
+            CanonicalBlock.document_version_id,
+            CanonicalBlock.page_from,
+            CanonicalBlock.page_to,
+            CanonicalBlock.block_type,
+            CanonicalBlock.section_path,
+            CanonicalBlock.normalized_text,
+        )
+        .where(CanonicalBlock.document_version_id.in_(sorted(ver_meta_map)))
         .order_by(CanonicalBlock.document_version_id.asc(), CanonicalBlock.ordinal.asc())
     )
-    rows = (await session.execute(stmt)).all()
+    blk_rows = (await session.execute(blk_stmt)).all()
     by_ver: dict[str, list[CanonicalBlockRecord]] = {}
-    for (
-        blk_id,
-        ordinal,
-        ver_id,
-        p_from,
-        p_to,
-        norm_txt,
-        doc_id,
-        src_pub,
-        valid_from,
-        valid_to,
-        is_active,
-        meta,
-    ) in rows:
-        slot = None
-        if isinstance(meta, Mapping):
-            slot = meta.get("sub_doc_slot")
-        pub_dt = _parse_date(src_pub) or _parse_date(valid_from)
-        by_ver.setdefault(str(ver_id), []).append(
+    for blk_id, ordinal, ver_id, p_from, p_to, blk_type, sec_path, norm_txt in blk_rows:
+        vid_str = str(ver_id)
+        v_meta = ver_meta_map.get(vid_str)
+        if v_meta is None:
+            continue
+        doc_id_s, pub_dt, vf_dt, vt_dt, is_act, slot_s = v_meta
+        by_ver.setdefault(vid_str, []).append(
             CanonicalBlockRecord(
-                document_version_id=str(ver_id),
+                document_version_id=vid_str,
                 page_from=int(p_from),
                 page_to=int(p_to),
                 normalized_text=str(norm_txt or ""),
-                sub_doc_slot=str(slot) if slot else None,
-                doc_id=str(doc_id) if doc_id else None,
+                sub_doc_slot=slot_s,
+                doc_id=doc_id_s,
                 published_date=pub_dt,
                 block_id=str(blk_id) if blk_id else None,
                 ordinal=int(ordinal or 0),
-                valid_from=_coerce_utc_datetime(valid_from),
-                valid_to=_coerce_utc_datetime(valid_to),
-                is_active=bool(is_active),
+                valid_from=vf_dt,
+                valid_to=vt_dt,
+                is_active=is_act,
+                block_type=str(blk_type or ""),
+                section_path=str(sec_path or ""),
             )
         )
     return by_ver

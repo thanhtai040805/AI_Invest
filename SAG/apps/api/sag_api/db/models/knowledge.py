@@ -93,6 +93,10 @@ class KnowledgeGraphBuild(Base):
 
 class KnowledgeUnitEdge(Base):
     __tablename__ = "knowledge_unit_edges"
+    __table_args__ = (
+        Index("idx_knowledge_unit_edges_source_target", "source_unit_id", "target_unit_id"),
+        Index("idx_knowledge_unit_edges_target", "target_unit_id"),
+    )
 
     build_id: Mapped[str] = mapped_column(ForeignKey("knowledge_graph_builds.id", ondelete="CASCADE"), primary_key=True)
     source_unit_id: Mapped[str] = mapped_column(String(36), primary_key=True)

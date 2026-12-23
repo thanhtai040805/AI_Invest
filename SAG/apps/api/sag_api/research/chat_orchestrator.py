@@ -20,7 +20,7 @@ import math
 import re
 import time
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any, Literal, Protocol
@@ -60,6 +60,9 @@ from sag_api.schemas.research_chat import (
 log = get_logger("research_chat")
 
 MAX_TICKERS_PER_REQUEST = 6
+INTERACTIVE_QUERY_EMBED_TIMEOUT_SECONDS = 10.0
+UNIFIED_AGENT_BUDGET_CEILING_SECONDS = 122.0
+UNIFIED_STAGE7_BUDGET_CEILING_SECONDS = 142.0
 
 
 def resolve_brief_expanded_tickers(
@@ -1047,6 +1050,13 @@ class SAGRetrieverAdapter:
         clean_sids = [sid for sid in source_ids if sid]
         if not clean_sids:
             return None
+        embed_timeout = max(
+            0.01,
+            min(
+                float(settings.embedding_timeout),
+                float(INTERACTIVE_QUERY_EMBED_TIMEOUT_SECONDS),
+            ),
+        )
         try:
             src = (
                 await self._session.scalars(
@@ -1056,10 +1066,22 @@ class SAGRetrieverAdapter:
             if src is None:
                 return None
             embedding = await self._engine_manager.get_sag_embedding(src.sag_source_config_id, src)
-            vec = [float(v) for v in await embedding.generate(embed_query)]
+            vec = [
+                float(v)
+                for v in await asyncio.wait_for(
+                    embedding.generate(embed_query),
+                    timeout=embed_timeout,
+                )
+            ]
             if vec and all(math.isfinite(v) for v in vec):
                 put_cached_text_embedding(embed_query, vec)
                 return vec
+        except TimeoutError:
+            log.warning(
+                "Interactive query embedding timed out after %.2fs; falling back to sparse search",
+                embed_timeout,
+            )
+            return None
         except Exception:  # noqa: BLE001
             return None
         return None
@@ -1315,8 +1337,16 @@ class SAGRetrieverAdapter:
                         cleaned = re.sub(r"\(\s*tiếp(?:\s+theo)?\s*\)", "", str(raw_h or ""), flags=re.IGNORECASE)
                         return re.sub(r"\s+", " ", cleaned).strip().lower()
 
+                    from types import SimpleNamespace as _SNS
+
+                    from sag_api.research.epistemic_foundation import (
+                        build_document_discourse_contexts,
+                        is_residual_english_mirror,
+                    )
+
                     qdrant_sections: list[RetrievedResearchSection] = []
                     covered_ver_block_ids: set[tuple[str, str]] = set()
+                    blk_meta_by_vid: dict[str, dict[str, tuple[str, str, str | None]]] = {}
                     for pid_key, fused_sc in selected_pids:
                         pl = hit_payloads[pid_key]
                         vid_val = str(pl.get("document_version_id") or "")
@@ -1372,48 +1402,47 @@ class SAGRetrieverAdapter:
                                     if ver_blks[k].block_id
                                 ):
                                     continue
-                                raw_blk_sec_rows = (
-                                    await self._session.execute(
-                                        select(
-                                            CanonicalBlock.id,
-                                            CanonicalBlock.ordinal,
-                                            CanonicalBlock.block_type,
-                                            CanonicalBlock.section_path,
-                                            CanonicalBlock.normalized_text,
-                                        )
-                                        .where(CanonicalBlock.document_version_id == vid_val)
-                                        .order_by(CanonicalBlock.ordinal.asc())
-                                    )
-                                ).all()
-                                from types import SimpleNamespace as _SNS
-
-                                from sag_api.research.epistemic_foundation import (
-                                    build_document_discourse_contexts,
-                                    is_residual_english_mirror,
-                                )
-
-                                disc_map_v = build_document_discourse_contexts(
-                                    [
+                                blk_meta_by_id = blk_meta_by_vid.get(vid_val)
+                                if blk_meta_by_id is None:
+                                    # Build discourse context ONCE per document_version_id from already-loaded blocks
+                                    # (zero N+1 SQL) and offload large documents off the event loop.
+                                    disc_inputs = [
                                         _SNS(
-                                            id=str(bid),
-                                            ordinal=int(bord or 0),
-                                            block_type=str(btype or ""),
-                                            section_path=str(spath or ""),
-                                            normalized_text=str(btxt or ""),
+                                            id=str(blk.block_id or ""),
+                                            ordinal=int(blk.ordinal or 0),
+                                            block_type=str(blk.block_type or ""),
+                                            section_path=str(blk.section_path or ""),
+                                            normalized_text=str(blk.normalized_text or ""),
                                         )
-                                        for bid, bord, btype, spath, btxt in raw_blk_sec_rows
-                                    ],
-                                    version_id=vid_val,
-                                    sub_doc_slot=sec_slot,
-                                )
-                                blk_meta_by_id = {
-                                    str(bid): (
-                                        str(btype or ""),
-                                        _norm_sec_heading(str(spath or "")),
-                                        disc_map_v.get(str(bid)).discourse_id if str(bid) in disc_map_v else None,
-                                    )
-                                    for bid, _bord, btype, spath, _btxt in raw_blk_sec_rows
-                                }
+                                        for blk in ver_blks
+                                    ]
+                                    if len(disc_inputs) >= 120:
+                                        disc_map_v = await asyncio.to_thread(
+                                            build_document_discourse_contexts,
+                                            disc_inputs,
+                                            version_id=vid_val,
+                                            sub_doc_slot=sec_slot,
+                                        )
+                                    else:
+                                        disc_map_v = build_document_discourse_contexts(
+                                            disc_inputs,
+                                            version_id=vid_val,
+                                            sub_doc_slot=sec_slot,
+                                        )
+                                    blk_meta_by_id = {
+                                        str(blk.block_id): (
+                                            str(blk.block_type or ""),
+                                            _norm_sec_heading(str(blk.section_path or "")),
+                                            (
+                                                disc_map_v[str(blk.block_id)].discourse_id
+                                                if str(blk.block_id) in disc_map_v
+                                                else None
+                                            ),
+                                        )
+                                        for blk in ver_blks
+                                        if blk.block_id
+                                    }
+                                    blk_meta_by_vid[vid_val] = blk_meta_by_id
                                 seed_meta0 = blk_meta_by_id.get(str(ver_blks[lo_i].block_id or ""), ("", "", None))
                                 seed_norm_sec = _norm_sec_heading(sec_heading) or seed_meta0[1]
                                 seed_disc_id = seed_meta0[2]
@@ -1520,9 +1549,8 @@ class SAGRetrieverAdapter:
                     # mechanisms to repeat surface accounting entity names!
                     hippo_hops_count = 0
                     if qdrant_sections:
-                        from sag_api.db.models import KnowledgeUnit, KnowledgeUnitEdge
+                        from sag_api.db.models import KnowledgeGraphBuild, KnowledgeUnit, KnowledgeUnitEdge
                         from sag_api.research.epistemic_foundation import (
-                            is_residual_english_mirror,
                             propagate_epistemic_value_ppr,
                             unit_epistemic_meta,
                         )
@@ -1579,22 +1607,37 @@ class SAGRetrieverAdapter:
                         adj: dict[str, list[tuple[str, float]]] = {}
 
                         if seed_ku_ids:
+                            # Scope KnowledgeUnitEdge lookups to active ticker KnowledgeGraphBuild IDs
+                            # so PostgreSQL uses the leading PK column `build_id` + secondary edge indexes
+                            # instead of sequentially scanning edges across all 120+ tickers.
+                            kb_filters: list[Any] = [KnowledgeGraphBuild.project_id.in_(norm_tickers)]
+                            if tenant_id:
+                                kb_filters.append(KnowledgeGraphBuild.tenant_id == tenant_id)
+                            ticker_build_ids = list(
+                                (await self._session.scalars(select(KnowledgeGraphBuild.id).where(*kb_filters))).all()
+                            )
+
                             # Expand 2-hop neighborhood in SQL (fast indexed lookups) then run 3-hop Value-Gradient PPR!
                             edge_rows_h1 = (
-                                await self._session.execute(
-                                    select(
-                                        KnowledgeUnitEdge.source_unit_id,
-                                        KnowledgeUnitEdge.target_unit_id,
-                                        KnowledgeUnitEdge.weight,
+                                (
+                                    await self._session.execute(
+                                        select(
+                                            KnowledgeUnitEdge.source_unit_id,
+                                            KnowledgeUnitEdge.target_unit_id,
+                                            KnowledgeUnitEdge.weight,
+                                        )
+                                        .where(
+                                            KnowledgeUnitEdge.build_id.in_(ticker_build_ids),
+                                            KnowledgeUnitEdge.source_unit_id.in_(seed_ku_ids)
+                                            | KnowledgeUnitEdge.target_unit_id.in_(seed_ku_ids),
+                                        )
+                                        .order_by(KnowledgeUnitEdge.weight.desc())
+                                        .limit(96)
                                     )
-                                    .where(
-                                        KnowledgeUnitEdge.source_unit_id.in_(seed_ku_ids)
-                                        | KnowledgeUnitEdge.target_unit_id.in_(seed_ku_ids)
-                                    )
-                                    .order_by(KnowledgeUnitEdge.weight.desc())
-                                    .limit(96)
-                                )
-                            ).all()
+                                ).all()
+                                if ticker_build_ids
+                                else []
+                            )
                             hop1_ids: set[str] = set()
                             for s_uid, t_uid, w_val in edge_rows_h1:
                                 su, tu, fw = str(s_uid), str(t_uid), float(w_val or 0.0)
@@ -1605,7 +1648,7 @@ class SAGRetrieverAdapter:
                                     hop1_ids.add(other_id)
 
                             hop2_ids: set[str] = set()
-                            if hop1_ids:
+                            if hop1_ids and ticker_build_ids:
                                 h1_probe = sorted(hop1_ids)[:36]
                                 edge_rows_h2 = (
                                     await self._session.execute(
@@ -1615,8 +1658,9 @@ class SAGRetrieverAdapter:
                                             KnowledgeUnitEdge.weight,
                                         )
                                         .where(
+                                            KnowledgeUnitEdge.build_id.in_(ticker_build_ids),
                                             KnowledgeUnitEdge.source_unit_id.in_(h1_probe)
-                                            | KnowledgeUnitEdge.target_unit_id.in_(h1_probe)
+                                            | KnowledgeUnitEdge.target_unit_id.in_(h1_probe),
                                         )
                                         .order_by(KnowledgeUnitEdge.weight.desc())
                                         .limit(140)
@@ -1748,16 +1792,26 @@ class SAGRetrieverAdapter:
                         )
                         disc_bids_by_key: dict[tuple[str, str], list[str]] = {}
                         if disc_ver_ids:
-                            disc_kus = (
-                                await self._session.scalars(
-                                    select(KnowledgeUnit)
-                                    .where(
-                                        KnowledgeUnit.document_version_id.in_(disc_ver_ids),
-                                        KnowledgeUnit.is_current.is_(True),
-                                    )
-                                    .order_by(KnowledgeUnit.ordinal.asc())
+                            seed_ver_set = set(seed_ver_ids)
+                            disc_ver_set = set(disc_ver_ids)
+                            disc_kus: list[Any] = [
+                                ku for ku in ku_seed_rows if str(ku.document_version_id) in disc_ver_set
+                            ]
+                            missing_disc_ver_ids = [v for v in disc_ver_ids if v not in seed_ver_set]
+                            if missing_disc_ver_ids:
+                                disc_kus.extend(
+                                    (
+                                        await self._session.scalars(
+                                            select(KnowledgeUnit)
+                                            .where(
+                                                KnowledgeUnit.document_version_id.in_(missing_disc_ver_ids),
+                                                KnowledgeUnit.is_current.is_(True),
+                                            )
+                                            .order_by(KnowledgeUnit.ordinal.asc())
+                                        )
+                                    ).all()
                                 )
-                            ).all()
+                            disc_kus.sort(key=lambda u: (str(u.document_version_id), int(u.ordinal or 0)))
                             for d_ku in disc_kus:
                                 d_t, _, _, d_id, _ = unit_epistemic_meta(d_ku)
                                 if not d_id or d_t == 0:
@@ -4727,9 +4781,17 @@ class ResearchChatOrchestrator:
         async def _on_tool_result(result_evt: dict[str, Any]) -> None:
             await event_queue.put(("tool_result", result_evt))
 
+        from sag_agent.types import CancellationToken
+
+        agent_cancel_token = CancellationToken()
+
         async def _run_agent() -> Any:
             try:
                 if effective_brain_mode == "unified_adaptive":
+                    rem_agent_budget = max(
+                        20.0,
+                        UNIFIED_AGENT_BUDGET_CEILING_SECONDS - (time.perf_counter() - started),
+                    )
                     return await run_unified_adaptive_turn(
                         query=request.query,
                         model=self._llm,
@@ -4741,6 +4803,8 @@ class ResearchChatOrchestrator:
                         on_thought=_on_thought,
                         on_tool_call=_on_tool_call,
                         on_tool_result=_on_tool_result,
+                        cancellation=agent_cancel_token,
+                        overall_timeout_seconds=rem_agent_budget,
                     )
                 if effective_brain_mode == "brief_centric":
                     return await run_brief_centric_turn(
@@ -4772,12 +4836,22 @@ class ResearchChatOrchestrator:
                 await event_queue.put(None)
 
         agent_task = asyncio.create_task(_run_agent())
-        while True:
-            item = await event_queue.get()
-            if item is None:
-                break
-            yield item
-        raw_agent_out = await agent_task
+        try:
+            while True:
+                item = await event_queue.get()
+                if item is None:
+                    break
+                yield item
+            raw_agent_out = await agent_task
+        finally:
+            if not agent_task.done():
+                agent_cancel_token.cancel()
+                agent_task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await agent_task
+            elif not agent_task.cancelled():
+                with suppress(BaseException):
+                    agent_task.exception()
         if isinstance(raw_agent_out, UnifiedTurnResult):
             outcome = raw_agent_out.outcome
             active_brief = None
@@ -5029,8 +5103,17 @@ class ResearchChatOrchestrator:
             ver_res.rejected_citations
             or (num_ver is not None and (num_ver.unsupported_claims or num_ver.uncited_claims))
         )
+        rem_stage7_budget = UNIFIED_STAGE7_BUDGET_CEILING_SECONDS - (time.perf_counter() - started)
+        can_run_stage7_repair = effective_brain_mode != "unified_adaptive" or rem_stage7_budget >= 5.0
+        if has_stage7_flags and effective_brain_mode == "unified_adaptive" and not can_run_stage7_repair:
+            log.warning(
+                "Skipping optional Stage-7 LLM repair pass (remaining budget %.1fs < 5.0s); "
+                "deterministic Stage-7 verification & warning banner preserved.",
+                rem_stage7_budget,
+            )
         if (
             has_stage7_flags
+            and can_run_stage7_repair
             and (
                 effective_brain_mode == "unified_adaptive"
                 or (
@@ -5040,6 +5123,9 @@ class ResearchChatOrchestrator:
                 )
             )
         ):
+            stage7_repair_timeout = (
+                min(20.0, max(3.0, rem_stage7_budget)) if effective_brain_mode == "unified_adaptive" else 20.0
+            )
             repaired_txt, rep_usage, was_repaired = await repair_stage7_flagged_lines(
                 answer_text=final_answer,
                 unsupported_claims=num_ver.unsupported_claims if num_ver is not None else (),
@@ -5049,6 +5135,7 @@ class ResearchChatOrchestrator:
                 calculator_traces=calculator_traces,
                 sections_by_cid=sections_by_cid,
                 model=self._llm,
+                timeout_seconds=stage7_repair_timeout,
                 trace=self._brain_trace_sink,
             )
             outcome.input_tokens += rep_usage.input_tokens
