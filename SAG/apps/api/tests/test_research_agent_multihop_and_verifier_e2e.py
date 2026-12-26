@@ -20,7 +20,7 @@ from sag_agent.types import (
 )
 from sag_api.core.config import settings
 from sag_api.core.principal_assertion import VerifiedPrincipal
-from sag_api.research.agent_runner import SentenceStreamGate
+from sag_api.research.brain_common import SentenceStreamGate
 from sag_api.research.chat_orchestrator import (
     ResearchChatOrchestrator,
     RetrievalResult,
@@ -351,12 +351,18 @@ class _ParallelAgentModelProvider:
                     ),
                     ToolCall(
                         id="tc-3",
-                        name="run_financial_calculator",
+                        name="run_grounded_calc",
                         arguments={
-                            "formula": "yoy(rev_2025, rev_2024)",
-                            "description": "Tăng trưởng doanh thu FPT 2025",
+                            "ticker": "FPT",
                             "inputs": {"rev_2025": 62849.0, "rev_2024": 52618.0},
-                            "format_style": "percent",
+                            "steps": [
+                                {
+                                    "var": "rev_yoy",
+                                    "formula": "yoy(rev_2025, rev_2024)",
+                                    "description": "Tăng trưởng doanh thu FPT 2025",
+                                    "format_style": "percent",
+                                }
+                            ],
                         },
                     ),
                 ),
@@ -462,7 +468,7 @@ async def test_unified_agent_parallel_tools_isolated_sessions_and_short_circuit_
             ]
 
     retriever = _StubRetriever()
-    # Explicitly exercise the `agent_loop` runtime mode (`ToolExecutionMode.PARALLEL` contract)
+    # Exercise single unified adaptive brain (`asyncio.gather` parallel tool execution contract)
     orch = ResearchChatOrchestrator(
         session=None,
         session_factory=_isolated_session_factory,
@@ -470,7 +476,6 @@ async def test_unified_agent_parallel_tools_isolated_sessions_and_short_circuit_
         table_store=_StubTableStore(),
         llm=_ParallelAgentModelProvider(),
         enable_agent_loop=True,
-        brain_mode="agent_loop",
     )
     principal = VerifiedPrincipal(
         subject="u1",
@@ -499,31 +504,33 @@ async def test_unified_agent_parallel_tools_isolated_sessions_and_short_circuit_
     assert len(session_ids_created) >= 2
     assert max_concurrent_sessions >= 2
 
-    # 2. Tool preamble NEVER leaked to SSE delta events, and [C99] rewritten to [C99 UNVERIFIED_CLAIM]
+    # 2. Tool preamble NEVER leaked to SSE delta events; Stage-7 deterministic pruning strips [C99] clause
+    #    while preserving honest warning banner and rejected_citations telemetry!
     deltas_text = "".join(p.get("text", "") for ev, p in events if ev == "delta")
     assert "tôi sẽ gọi công cụ" not in deltas_text
-    assert "[C99 UNVERIFIED_CLAIM]" in deltas_text
+    assert "C99" not in deltas_text
 
     # 2b. Live thinking, tool_call, and tool_result SSE events fired and persisted into activity_log
     thought_events = [p for ev, p in events if ev == "thought"]
     tool_call_events = [p for ev, p in events if ev == "tool_call"]
     tool_result_events = [p for ev, p in events if ev == "tool_result"]
-    assert len(thought_events) >= 2
+    assert len(thought_events) >= 1
     assert len(tool_call_events) == 3
     assert len(tool_result_events) == 3
     search_res = next(p for p in tool_result_events if p.get("tool") == "search_corporate_filings")
     assert search_res["status"] == "done"
     assert len(search_res.get("selected_documents") or []) >= 1
     assert search_res["selected_documents"][0]["citation_id"] == "C1"
-    assert len(meta.get("activity_log") or []) >= 5
+    assert len(meta.get("activity_log") or []) >= 4
 
-    # 3. Stage 7 verified [C1], caught hallucinated [C99], and prepended inline warning banner
+    # 3. Stage 7 verified [C1], caught hallucinated [C99], and prepended inline warning banner (0 LLM repair calls)
     assert answer.startswith("> ⚠️ **Cảnh báo kiểm chứng tự động (Stage 7):**")
     assert len(meta["citations"]) == 1
     assert meta["citations"][0]["verified"] is True
+    assert any(r["citation_id"] == "C99" for r in meta["rejected_citations"])
     assert len(meta["calculator_traces"]) == 1
     assert meta["calculator_traces"][0]["formatted"] == "19.44%"
-    assert meta["telemetry"]["retrieval_mode"] == "UNIFIED_AGENT_TOOLS"
+    assert meta["telemetry"]["retrieval_mode"] == "UNIFIED_ADAPTIVE_BRAIN"
     assert meta["telemetry"]["tool_calls_count"] == 3
     assert len(meta["tool_traces"]) == 3
 

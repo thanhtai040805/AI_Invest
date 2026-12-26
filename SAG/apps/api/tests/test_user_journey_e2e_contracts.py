@@ -141,6 +141,7 @@ def test_contract_config_and_env_parity_across_repo() -> None:
     assert default_cfg.user_memory_mode == "on"
     assert default_cfg.sag_qdrant_shared_collection == "aiinvest_search_units"
     assert not hasattr(default_cfg, "knowledge_tree_rebuild_enabled")
+    assert not hasattr(default_cfg, "research_brain_mode")
     assert "aiinvest_sag" in default_cfg.database_url
 
     banned_switches = {

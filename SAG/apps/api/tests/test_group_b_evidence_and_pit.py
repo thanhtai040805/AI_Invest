@@ -1,11 +1,10 @@
-"""Group B Tests (`B1..B3`): PIT Document Manifest, Parallel Tool Execution, Status Tracking, and Uncertainty-Dig Gate."""
+"""Group B Tests (`B1..B3`): PIT Document Manifest, Parallel Tool Execution, LiveWorkingState & Zero Dig Gate."""
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import date
-from typing import Any
 
 import pytest
 
@@ -135,16 +134,16 @@ async def test_b2_parallel_tool_batch_and_live_working_state_injection() -> None
         query="Tăng trưởng +25% năm 2026 có phải nội tại mở rộng mạnh không?",
         model=model,
         ctx=ctx,
-        route_decision={"task_action": "deep_analysis"},
+        route_decision={"task_action": "deep_analysis", "reasoning_budget_tier": "standard_2_3_steps"},
         explicit_tickers=["RTL_B"],
-        enable_semantic_audit=False,
     )
     assert res.outcome.tool_calls_count == 2
     assert len(ctx.evidence.calculator_traces) == 2
     assert ctx.evidence.calculator_traces[0]["formatted"] == "-8.00"
     assert ctx.evidence.calculator_traces[1]["formatted"] == "-6.67%"
-    # Verify LiveWorkingState was injected into Round 2 context
     assert len(model.requests) == 2
+    # Invariant system prompt across rounds (KV cache friendly)
+    assert model.requests[0].messages[0].content == model.requests[1].messages[0].content
     last_tool_msg = str(model.requests[1].messages[-1].content)
     assert "<WORKING_STATE>" in last_tool_msg
     assert "R1:load_analysis_method" in last_tool_msg
@@ -152,14 +151,10 @@ async def test_b2_parallel_tool_batch_and_live_working_state_injection() -> None
 
 
 @pytest.mark.asyncio
-async def test_b2_uncertainty_dig_gate_fires_once_when_draft_hedges_without_searching() -> None:
+async def test_b2_no_regex_dig_gate_or_harness_check_injected() -> None:
     model = _ScriptedModel(
         turns=[
-            ("Không thể kết luận chắc chắn nhóm cửa hàng cũ tăng hay giảm vì cần con số chính xác.", ()),
-            (
-                "Đã kiểm tra thêm và xác định nhóm cửa hàng cũ giảm 4 tỷ đồng.",
-                (),
-            ),
+            ("Chưa có số liệu công bố chi tiết cho nhóm cửa hàng cũ nên giữ kết luận có điều kiện.", ()),
         ]
     )
     ctx = _make_ctx(with_archive=True)
@@ -167,11 +162,9 @@ async def test_b2_uncertainty_dig_gate_fires_once_when_draft_hedges_without_sear
         query="Nhóm cửa hàng cũ tăng, đi ngang hay giảm?",
         model=model,
         ctx=ctx,
-        route_decision={"task_action": "fact_lookup"},
+        route_decision={"task_action": "fact_lookup", "reasoning_budget_tier": "light_1_2_steps"},
         explicit_tickers=["RTL_B"],
-        enable_semantic_audit=False,
     )
-    assert res.dig_gate_triggered is True
-    assert any("UNCERTAINTY_DIG_GATE_FIRED" in ev for ev in res.circuit_breaker_events)
-    assert len(model.requests) == 2
-    assert "[HARNESS_CHECK]" in str(model.requests[1].messages[-1].content)
+    assert res.dig_gate_triggered is False
+    assert len(model.requests) == 1
+    assert not any("DIG_GATE" in ev or "HARNESS_CHECK" in ev for ev in res.circuit_breaker_events)

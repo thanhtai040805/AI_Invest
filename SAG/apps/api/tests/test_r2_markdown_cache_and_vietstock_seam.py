@@ -803,7 +803,7 @@ def test_research_logical_source_id_avoids_doc_type_and_agm_collisions():
 
 def test_sentence_stream_gate_strips_deepseek_think_tags():
     """Regression guard: explicit `<think>...</think>` and orphan leading `...</think>` never leak to SSE."""
-    from sag_api.research.agent_runner import SentenceStreamGate, strip_reasoning_tags
+    from sag_api.research.brain_common import SentenceStreamGate, strip_reasoning_tags
 
     assert strip_reasoning_tags("<think>suy nghĩ nội bộ</think>Kết quả FPT [C1].") == "Kết quả FPT [C1]."
     assert strip_reasoning_tags("Hãy kiểm tra lại.</think>**Doanh thu FPT** đạt 70.112 tỷ [C1].") == (

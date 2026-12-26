@@ -19,8 +19,6 @@ from sag_api.research.analytics.business_drivers import (
     extract_balance_sheet_note_breakdowns,
     extract_segment_drivers,
 )
-from sag_api.research.brief import BriefEntities, ClaimSpec, ResearchBrief
-from sag_api.research.brief_executor import LocatedTargets, execute_brief_claims
 from sag_api.research.chat_orchestrator import RetrievalResult, RetrievedResearchSection
 from sag_api.research.facts import build_fact_set, resolve_template
 from sag_api.research.quote_verifier import verify_numeric_claims_against_evidence
@@ -426,76 +424,6 @@ class _StubRetriever:
         )
 
 
-class _StubMiniReaderModel(ModelProvider):
-    async def stream_turn(self, request: ModelRequest, cancellation: CancellationToken):
-        txt = (
-            '{"status": "CONFIRMED", "findings": ['
-            '"Khối Công nghệ đạt doanh thu 12.377 tỷ đồng (+14,4%) [C1].", '
-            '"Doanh thu Chuyển đổi số đạt 16.751 tỷ đồng (+16,8%), chiếm 47,3% CNTT nước ngoài [C2].", '
-            '"FPT vận hành 2 Nhà máy AI tại Nhật Bản và Việt Nam [C3]."'
-            '], "anomaly_followup_query": null}'
-        )
-        yield ModelChunk(text_delta=txt, usage=Usage(requests=1, input_tokens=200, output_tokens=60))
-
-
-@pytest.mark.asyncio
-async def test_l2_brief_executor_auto_enriches_business_drivers_and_multislot_sweep() -> None:
-    @asynccontextmanager
-    async def _noop_sf():
-        yield None  # type: ignore[misc]
-
-    retr = _StubRetriever()
-    ctx = ResearchToolContext(
-        as_of_date=date(2026, 11, 27),
-        principal=VerifiedPrincipal(
-            subject="u-1",
-            organization_id="aiinvest-default",
-            allowed_project_ids=frozenset({"*"}),
-            issuer="continuum-be-bff",
-            key_id="service-token",
-            token_id="tok-1",
-            issued_at=1700000000,
-            expires_at=1700000060,
-            tenant_id="aiinvest-default",
-            allowed_partition_ids=frozenset({"*"}),
-            conversation_scope="all",
-        ),
-        chat_mode="GENERAL",
-        session_factory=_noop_sf,
-        session_ledger=build_financial_zeromem_ledger([], request_as_of_date=date(2026, 11, 27)),
-        evidence=ResearchEvidenceLedger(),
-        available_tickers=frozenset({"FPT"}),
-        retriever_override=retr,
-        table_store_override=_StubTableStore(),
-    )
-    brief = ResearchBrief(
-        user_concern="Phân tích chi tiết FPT quý gần nhất",
-        answer_shape="health_check",
-        entities=BriefEntities(tickers=["FPT"]),
-        claims=[
-            ClaimSpec(
-                id="K1",
-                statement="Đánh giá tăng trưởng doanh thu và động lực kinh doanh của FPT",
-                evidence=["fact:revenue_net", "doc:QUARTER_NOTES|kết quả kinh doanh"],
-                period="Q3/2026",
-            )
-        ],
-    )
-    res = await execute_brief_claims(
-        brief=brief,
-        located=LocatedTargets(analysis_tickers=["FPT"]),
-        ctx=ctx,
-        model=_StubMiniReaderModel(),
-    )
-    rendered = "\n\n".join(c.render_for_synthesis() for c in res.claim_cards)
-    # 1) Segment & Note 6 deterministic drivers automatically enriched!
-    assert "CNTT nước ngoài" in rendered
-    assert "97,34%" in rendered or "97.34%" in rendered
-    # 2) Multi-slot sweep pulled BCTN_CORE (16.751 tỷ Chuyển đổi số) & AGM_TARGETS (2 Nhà máy AI)!
-    assert "16.751" in rendered
-    assert "Nhà máy AI" in rendered
-
-
 def test_l2_synthesis_history_strips_prior_badges_and_tables_preventing_c11_echo() -> None:
     raw_history = [
         {"role": "user", "content": "Phân tích chi tiết mã FPT trong quý gần nhất"},
@@ -558,54 +486,6 @@ def test_l1_stage7_verifies_segment_and_trajectory_bps_zero_false_alarms_and_cat
     )
     assert len(bad_audit.unsupported_claims) == 1
     assert "999" in bad_audit.unsupported_claims[0]["claim_text"]
-
-
-def test_l2_followup_suitability_brief_unsupported_cagr_or_beta_recovers_partial() -> None:
-    from sag_api.research.brief import validate_research_brief
-
-    raw = {
-        "user_concern": "Đánh giá FPT theo khẩu vị biến động thấp, lợi nhuận 10-15%/năm, tích sản >5 năm",
-        "answer_shape": "verdict_with_reasons",
-        "entities": {"tickers": ["FPT"], "anchor_ticker": None, "candidate_search": None},
-        "premises_to_check": [
-            {
-                "id": "P2",
-                "statement": "FPT duy trì tăng trưởng lợi nhuận ổn định ở mức 10-15%/năm",
-                "evidence": ["kpi:npat_cagr_5y"],
-                "period": "FY2025",
-            }
-        ],
-        "claims": [
-            {
-                "id": "K1",
-                "statement": "Chất lượng dòng tiền và đòn bẩy an toàn cho tích sản dài hạn",
-                "evidence": ["kpi:roe", "kpi:debt_to_equity", "kpi:net_income_growth", "mem"],
-                "period": "Q3/2026",
-            },
-            {
-                "id": "K2",
-                "statement": "Độ biến động giá cổ phiếu thấp theo khẩu vị nhà đầu tư",
-                "evidence": ["fact:beta"],
-                "period": "Q3/2026",
-            },
-        ],
-    }
-    out = validate_research_brief(
-        raw,
-        as_of_date=date(2026, 11, 28),
-        catalog_profiles=[{"ticker": "FPT", "company_name": "FPT Corp", "industry": "Công nghệ"}],
-    )
-    assert out.ok is True, f"Expected graceful PARTIAL survival on concrete ticker, got errors={out.errors}"
-    assert out.brief is not None
-    assert out.brief.needs_clarification is False
-    assert out.brief.entities.tickers == ["FPT"]
-    # `kpi:net_income_growth` canonicalized cleanly to `kpi:npat_growth_yoy`
-    assert "kpi:npat_growth_yoy" in out.brief.claims[0].evidence
-    # `P2` and `K2` keep dropped_by_claim_id so VerdictCards stay honestly PARTIAL while testing nearest BCTC/risk!
-    assert out.dropped_by_claim_id.get("P2")
-    assert out.dropped_by_claim_id.get("K2")
-    assert "kpi:npat_growth_yoy" in out.brief.premises_to_check[0].evidence
-    assert out.brief.claims[1].evidence == ["risk"]
 
 
 def test_l1_stage7_allows_stitched_adjacent_page_sibling_same_doc_and_blocks_cross_doc_or_fake() -> None:
