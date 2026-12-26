@@ -1373,7 +1373,8 @@ class AsyncPGCoreMetricsReader:
                                vintage, country, indicator, target_year, value, unit, source, published_at
                         FROM macro_forecasts
                         WHERE country = ANY($1::text[])
-                          AND (published_at IS NULL OR published_at <= $2)
+                          AND published_at IS NOT NULL
+                          AND published_at <= $2
                           AND target_year >= $3
                           AND target_year <= $4
                         ORDER BY country ASC, indicator ASC, target_year ASC, vintage DESC

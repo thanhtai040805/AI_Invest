@@ -619,4 +619,15 @@ test('classifyAuditBadge and badgeToInspectorFocus handle [SCEN-n] and unverifie
     { kind: badScen.kind, refId: badScen.refId, verified: badScen.verified },
     { kind: 'unverified', refId: 'SCEN-99', verified: false },
   );
+
+  const newsOk = classifyAuditBadge('NEWS-1');
+  assert.deepEqual(
+    { kind: newsOk.kind, refId: newsOk.refId, index: newsOk.index, verified: newsOk.verified },
+    { kind: 'news', refId: 'NEWS-1', index: 1, verified: true },
+  );
+  const newsBad = classifyAuditBadge('NEWS-99 UNVERIFIED_CLAIM');
+  assert.deepEqual(
+    { kind: newsBad.kind, refId: newsBad.refId, verified: newsBad.verified },
+    { kind: 'unverified', refId: 'NEWS-99', verified: false },
+  );
 });

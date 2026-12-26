@@ -15,8 +15,6 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
 from sag_agent.tools import AgentTool, ToolContext, ToolRegistry, function_tool
-
-_logger = logging.getLogger(__name__)
 from sag_agent.types import ToolExecutionMode, ToolResult, ToolRisk
 from sag_api.research.calculator import CalculatorError, FinancialCalculator, FormatStyle
 from sag_api.research.financial_metrics_store import (
@@ -31,6 +29,8 @@ from sag_api.research.tools.context import (
     safe_int,
 )
 from sag_api.services.reranker_client import rerank_and_grade_sections
+
+_logger = logging.getLogger(__name__)
 
 
 def _require_ctx(tool_ctx: ToolContext) -> ResearchToolContext:

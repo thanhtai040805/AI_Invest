@@ -1523,25 +1523,29 @@ def _split_single_level_clauses(
         resolved.append((part, cids, mids, psyms, has_fin, calc_ids, scen_ids))
 
     # Step A: Forward-propagate ONLY 0-claim attribution lead-ins (e.g. "Theo [MEM:M1]," or "Theo [SCEN-1]:")
-    # onto the immediately following badge-less clause.
+    # onto the immediately following badge-less clause (never overwrite a [NEWS-n] clause).
     for i in range(len(resolved) - 1):
         txt, cids, mids, psyms, has_fin, calc_ids, scen_ids = resolved[i]
-        has_any_here = bool(cids or mids or psyms or has_fin or calc_ids or scen_ids)
-        if has_any_here and not _extract_claims_from_text(txt):
+        has_news_here = bool(_INLINE_NEWS_BADGE_RE.search(txt))
+        has_any_here = bool(cids or mids or psyms or has_fin or calc_ids or scen_ids or has_news_here)
+        if has_any_here and not has_news_here and not _extract_claims_from_text(txt):
             n_txt, n_cids, n_mids, n_psyms, n_fin, n_calcs, n_scens = resolved[i + 1]
-            if not (n_cids or n_mids or n_psyms or n_fin or n_calcs or n_scens):
+            n_has_news = bool(_INLINE_NEWS_BADGE_RE.search(n_txt))
+            if not (n_cids or n_mids or n_psyms or n_fin or n_calcs or n_scens or n_has_news):
                 if (mids or psyms) and not has_fin and not cids:
                     resolved[i + 1] = (n_txt, [], list(mids), list(psyms), False, [], [])
                 elif calc_ids or scen_ids or cids or has_fin:
                     resolved[i + 1] = (n_txt, list(cids), [], [], has_fin, list(calc_ids), list(scen_ids))
 
     # Step B: Safe backward propagation for trailing badges ONLY:
-    # - Financial / calc / scenario badges may propagate backward across badge-less sibling sub-clauses.
+    # - Financial / calc / scenario badges may propagate backward across badge-less sibling sub-clauses
+    #   (never onto a [NEWS-n] clause so external news stays strictly isolated from BCTC/CALC pools).
     # - [MEM:*]/[PORT:*] may NEVER propagate backward across a clause boundary when the sentence
     #   also contains any financial badge (blocks laundering like "FPT P/E 15x - tiêu chí 15x [MEM:M1] - [SCR:FPT]").
     for i in range(len(resolved) - 2, -1, -1):
         txt, cids, mids, psyms, has_fin, calc_ids, scen_ids = resolved[i]
-        if not (cids or mids or psyms or has_fin or calc_ids or scen_ids):
+        has_news_here = bool(_INLINE_NEWS_BADGE_RE.search(txt))
+        if not (cids or mids or psyms or has_fin or calc_ids or scen_ids or has_news_here):
             _, n_cids, n_mids, n_psyms, n_fin, n_calcs, n_scens = resolved[i + 1]
             if n_fin or n_cids or n_calcs or n_scens:
                 resolved[i] = (txt, list(n_cids), [], [], n_fin, list(n_calcs), list(n_scens))
@@ -1912,6 +1916,7 @@ def verify_numeric_claims_against_evidence(
         needs_clause_split = bool(
             has_mem_or_port
             or seg_scen_ids
+            or seg_news_ids
             or len(set(seg_calc_ids)) > 1
             or (seg_calc_ids and bool(_INLINE_CITATION_BADGE_RE.search(seg) or _NON_CALC_SCEN_STRUCT_BADGE_RE.search(seg)))
         )
@@ -1947,7 +1952,13 @@ def verify_numeric_claims_against_evidence(
                 continue
             any_claim_in_seg.extend(claims)
             if has_mem_or_port and not (
-                clause_cids or clause_mids or clause_psyms or clause_has_fin or clause_calc_ids or clause_scen_ids
+                clause_cids
+                or clause_mids
+                or clause_psyms
+                or clause_has_fin
+                or clause_calc_ids
+                or clause_scen_ids
+                or _INLINE_NEWS_BADGE_RE.search(clause_text)
             ):
                 uncited_clause_claims.append(claims[0][0])
 

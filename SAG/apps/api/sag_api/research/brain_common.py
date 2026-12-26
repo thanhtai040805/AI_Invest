@@ -363,7 +363,7 @@ class AgentTurnOutcome:
 _STAGE7_BADGE_STRIP_RE = re.compile(
     r"\[(?:C\d+(?:\s+UNVERIFIED_CLAIM)?|TBL:[^\]]+|CALC-\d+(?:\s+UNVERIFIED_CLAIM)?|"
     r"SCEN-\d+(?:\s+UNVERIFIED_CLAIM)?|KG:[^\]]+|SCR:[^\]]+|"
-    r"MEM:[^\]]+|PORT:[^\]]+|NEWS-\d+)\]"
+    r"MEM:[^\]]+|PORT:[^\]]+|NEWS-\d+(?:\s+UNVERIFIED_CLAIM)?)\]"
 )
 _CLAUSE_SPLIT_RE = re.compile(r"(?<=[.;!?])\s+|;\s*")
 _SUBCLAUSE_SPLIT_RE = re.compile(r",\s+(?=(?:nhưng|tuy nhiên|trong khi|còn|và|với|ước đạt|đạt)\b)", re.IGNORECASE)

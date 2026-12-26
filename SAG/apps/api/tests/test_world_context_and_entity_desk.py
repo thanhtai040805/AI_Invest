@@ -488,6 +488,22 @@ async def test_l3_external_news_pit_zero_leak_ssrf_and_calc_isolation(monkeypatc
     )
     assert n_ok.unsupported_claims == []
 
+    # Mixed [C1] + [NEWS-2] sentence must isolate each clause strictly without false positives OR leaking!
+    c1_sec = {"C1": {"content": "Doanh thu thuần hợp nhất đạt 120.000 tỷ đồng.", "ticker": "HPG"}}
+    mixed_ok = verify_numeric_claims_against_evidence(
+        "Doanh thu đạt 120.000 tỷ đồng [C1], trong khi thuế chống bán phá giá tạm tính 18,5% theo báo chí [NEWS-2].",
+        sections_by_cid=c1_sec,
+        news_items=rctx.evidence.news_items,
+    )
+    assert mixed_ok.unsupported_claims == []
+
+    mixed_bad = verify_numeric_claims_against_evidence(
+        "Doanh thu đạt 120.000 tỷ đồng [C1], trong khi thuế chống bán phá giá tạm tính 47,2% theo báo chí [NEWS-2].",
+        sections_by_cid=c1_sec,
+        news_items=rctx.evidence.news_items,
+    )
+    assert any("47,2" in c["claim_text"] for c in mixed_bad.unsupported_claims)
+
     calc_only = await run_calc_tool.execute(
         {
             "ticker": "HPG",

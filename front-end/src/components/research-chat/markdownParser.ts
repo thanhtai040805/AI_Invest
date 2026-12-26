@@ -3,6 +3,7 @@ export type AuditBadgeKind =
   | "table"
   | "calculator"
   | "scenario"
+  | "news"
   | "kg"
   | "memory"
   | "portfolio"
@@ -59,8 +60,8 @@ export function classifyAuditBadge(innerRaw: string): AuditBadgeToken | null {
     }
   }
 
-  // [C1 UNVERIFIED_CLAIM], [C99 UNVERIFIED_CLAIM], [SCEN-99 UNVERIFIED_CLAIM], [CALC-99 UNVERIFIED_CLAIM]
-  const unverifiedCidMatch = inner.match(/^(C\d+|SCEN-\d+|CALC-\d+)\s+UNVERIFIED_CLAIM$/i)
+  // [C1 UNVERIFIED_CLAIM], [C99 UNVERIFIED_CLAIM], [SCEN-99 UNVERIFIED_CLAIM], [CALC-99 UNVERIFIED_CLAIM], [NEWS-99 UNVERIFIED_CLAIM]
+  const unverifiedCidMatch = inner.match(/^(C\d+|SCEN-\d+|CALC-\d+|NEWS-\d+)\s+UNVERIFIED_CLAIM$/i)
   if (unverifiedCidMatch) {
     return {
       type: "badge",
@@ -216,6 +217,21 @@ export function classifyAuditBadge(innerRaw: string): AuditBadgeToken | null {
       label: id,
       kind: "scenario",
       index: Number.parseInt(scenMatch[1], 10),
+      refId: id,
+      verified: true,
+    }
+  }
+
+  // [NEWS-1], [NEWS-2]
+  const newsMatch = inner.match(/^NEWS\s*(?:#|-|_)?0*(\d+)$/i)
+  if (newsMatch) {
+    const id = `NEWS-${Number.parseInt(newsMatch[1], 10)}`
+    return {
+      type: "badge",
+      raw: `[${innerRaw}]`,
+      label: id,
+      kind: "news",
+      index: Number.parseInt(newsMatch[1], 10),
       refId: id,
       verified: true,
     }
