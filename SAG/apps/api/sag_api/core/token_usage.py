@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
+import logging
 import os
 import random
 import threading
@@ -739,6 +740,51 @@ def wrap_embedding_client_with_cache_and_metering(emb: Any, *, default_model: st
     emb.batch_generate = _cached_batch_generate
     emb._sag_shared_cache_wrapped = True
     emb._sag_token_metered_cache_wrapped = True
+
+
+_usage_logger = logging.getLogger("sag_api.token_usage")
+
+
+def record_round_cache_metrics(
+    *,
+    run_id: str,
+    round_no: int,
+    model: str | None,
+    input_tokens: int,
+    cached_tokens: int,
+    output_tokens: int = 0,
+    reasoning_tokens: int = 0,
+    tools_offered: int = 0,
+) -> dict[str, Any]:
+    """Record and log per-round KV prefix cache hit telemetry for cost-floor observability (`K6`)."""
+    in_tok = max(0, int(input_tokens or 0))
+    cached_tok = min(in_tok, max(0, int(cached_tokens or 0)))
+    out_tok = max(0, int(output_tokens or 0))
+    reason_tok = max(0, int(reasoning_tokens or 0))
+    hit_ratio = round(cached_tok / in_tok, 4) if in_tok > 0 else 0.0
+    metric = {
+        "round": int(round_no),
+        "input_tokens": in_tok,
+        "cached_tokens": cached_tok,
+        "uncached_tokens": max(0, in_tok - cached_tok),
+        "cache_hit_ratio": hit_ratio,
+        "output_tokens": out_tok,
+        "reasoning_tokens": reason_tok,
+        "tools_offered": int(tools_offered),
+    }
+    _usage_logger.info(
+        "sag.round_cache run_id=%s round=%d model=%s input=%d cached=%d hit=%.1f%% output=%d reasoning=%d tools=%d",
+        run_id,
+        round_no,
+        _canonical_model_label(model),
+        in_tok,
+        cached_tok,
+        hit_ratio * 100.0,
+        out_tok,
+        reason_tok,
+        tools_offered,
+    )
+    return metric
 
 
 def record_llm_usage(

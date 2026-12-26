@@ -5208,6 +5208,7 @@ class ResearchChatOrchestrator:
                 cached_tokens=outcome.cached_tokens,
                 output_tokens=outcome.output_tokens,
                 reasoning_tokens=outcome.reasoning_tokens,
+                round_cache_metrics=list(outcome.round_cache_metrics),
                 cost_usd=cost_usd,
                 thinking_duration_ms=thinking_duration_ms,
                 latency_ms=latency_ms,

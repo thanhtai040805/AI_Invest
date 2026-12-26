@@ -50,7 +50,8 @@ from sag_api.research.working_state import (
 logger = logging.getLogger(__name__)
 
 MAX_TOOL_ROUNDS = 3
-MAX_TOOL_ROUNDS_THINKING = 4
+MAX_TOOL_ROUNDS_THINKING = 3
+MAX_LLM_CALLS_PER_TURN = 4  # Hard cost ceiling (K7 <= 4): <=3 tool rounds + 1 final synthesis
 MAX_SEARCH_CALLS_PER_TURN = 2
 MAX_SEARCH_CALLS_THINKING = 4
 MAX_LOADED_METHODS_PER_TURN = 2
@@ -1874,12 +1875,17 @@ async def run_unified_adaptive_turn(
     framing_emitted = False
     draft_answer = ""
     fallback_scope_tickers = list(scope_tickers)
+    round_cache_metrics: list[dict[str, Any]] = []
+    final_round_timed_out = False
+
+    # Hard cost ceiling (K7 <= 4): at most (MAX_LLM_CALLS_PER_TURN - 1) tool rounds + 1 synthesis call.
+    eff_tool_rounds_cap = min(max_rounds_cap, max(0, MAX_LLM_CALLS_PER_TURN - 1))
 
     # ── Steps 3–5: Bounded Single-Head Adaptive Loop ──
     time_budget_wrap_up = False
-    for rnd in range(1, max_rounds_cap + 2):
+    for rnd in range(1, eff_tool_rounds_cap + 2):
         cancel_token.raise_if_cancelled()
-        allow_tools = rnd <= max_rounds_cap and not time_budget_wrap_up
+        allow_tools = rnd <= eff_tool_rounds_cap and not time_budget_wrap_up and (llm_calls + 1) < MAX_LLM_CALLS_PER_TURN
         rem_now = _remaining_seconds()
         if allow_tools and rem_now <= synthesis_reserve:
             allow_tools = False
@@ -2017,9 +2023,26 @@ async def run_unified_adaptive_turn(
                     await on_thought(done_think_evt)
             circuit_breaker_events.append(f"R{rnd}:MODEL_TURN_TIMEOUT")
             time_budget_wrap_up = True
+            final_round_timed_out = True
             break
         total_usage = total_usage.plus(turn_usage)
         llm_calls += 1
+
+        from sag_api.core.config import settings as _sag_settings
+        from sag_api.core.token_usage import record_round_cache_metrics
+
+        round_cache_metrics.append(
+            record_round_cache_metrics(
+                run_id=run_id,
+                round_no=rnd,
+                model=getattr(_sag_settings, "llm_model", None),
+                input_tokens=turn_usage.input_tokens,
+                cached_tokens=turn_usage.cached_tokens,
+                output_tokens=turn_usage.output_tokens,
+                reasoning_tokens=turn_usage.reasoning_tokens,
+                tools_offered=len(active_schemas),
+            )
+        )
 
         # Finalize streamed Interleaved Thinking block for this round
         if thinking_active:
@@ -2339,9 +2362,9 @@ async def run_unified_adaptive_turn(
                 name=prev_msg.name,
             )
 
-    # Rescue synthesis ONLY when loop ended with empty draft (e.g., final round timed out)
+    # Rescue synthesis ONLY when the final round timed out (never adds an extra call on normal turns)
     rescue_min_remaining = min(0.15, synthesis_reserve * 0.35)
-    if not draft_answer and _remaining_seconds() > rescue_min_remaining:
+    if not draft_answer and final_round_timed_out and _remaining_seconds() > rescue_min_remaining:
         cancel_token.raise_if_cancelled()
         rescue_msgs = list(messages)
         _fold_budget_note(
@@ -2422,6 +2445,7 @@ async def run_unified_adaptive_turn(
         prefetched_tools=prefetched_list,
         exposed_tools=exposed_tool_names,
         follow_up_suggestions=follow_up_suggestions,
+        round_cache_metrics=round_cache_metrics,
     )
     return UnifiedTurnResult(
         outcome=outcome,

@@ -357,6 +357,7 @@ class AgentTurnOutcome:
     prefetched_tools: list[str] = field(default_factory=list)
     exposed_tools: list[str] = field(default_factory=list)
     follow_up_suggestions: list[str] = field(default_factory=list)
+    round_cache_metrics: list[dict[str, Any]] = field(default_factory=list)
 
 
 _STAGE7_BADGE_STRIP_RE = re.compile(

@@ -245,6 +245,7 @@ class ResearchTelemetry(BaseModel):
     cached_tokens: int = 0
     output_tokens: int = 0
     reasoning_tokens: int = 0
+    round_cache_metrics: list[dict[str, Any]] = Field(default_factory=list)
     cost_usd: float = 0.0
     thinking_duration_ms: int | None = None
     latency_ms: int = 0
