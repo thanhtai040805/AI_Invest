@@ -55,6 +55,8 @@ from sag_api.schemas.research_chat import (
     ResearchChatMetadata,
     ResearchChatStreamRequest,
     ResearchTelemetry,
+    ScenarioAssumptionItem,
+    ScenarioTraceItem,
 )
 
 log = get_logger("research_chat")
@@ -3548,8 +3550,20 @@ def _prepend_verification_warning_banner(
     mismatch_n = sum(1 for b in blindspots if b.code == "CITATION_CONTENT_MISMATCH")
     hallucinated_n = sum(1 for b in blindspots if b.code == "HALLUCINATED_CITATION_ID")
     hallucinated_mem_n = sum(1 for b in blindspots if b.code == "HALLUCINATED_MEMORY_ID")
+    hallucinated_scen_n = sum(
+        1 for b in blindspots if b.code in ("HALLUCINATED_SCENARIO_ID", "HALLUCINATED_CALC_ID", "HALLUCINATED_NEWS_ID")
+    )
+    scen_framing_n = sum(1 for b in blindspots if b.code == "SCENARIO_WITHOUT_CONDITIONAL_FRAMING")
     brief_fallback_n = sum(1 for b in blindspots if b.code == "BRIEF_FALLBACK_DEGRADED")
-    if not (unsupported_n or mismatch_n or hallucinated_n or hallucinated_mem_n or brief_fallback_n):
+    if not (
+        unsupported_n
+        or mismatch_n
+        or hallucinated_n
+        or hallucinated_mem_n
+        or hallucinated_scen_n
+        or scen_framing_n
+        or brief_fallback_n
+    ):
         return answer
     parts: list[str] = []
     if brief_fallback_n:
@@ -3562,6 +3576,10 @@ def _prepend_verification_warning_banner(
         parts.append(f"{hallucinated_n} mã trích dẫn [C#] không tồn tại")
     if hallucinated_mem_n:
         parts.append(f"{hallucinated_mem_n} mã ký ức/danh mục [MEM]/[PORT]/[SESS] không tồn tại")
+    if hallucinated_scen_n:
+        parts.append(f"{hallucinated_scen_n} mã phép tính/kịch bản [CALC]/[SCEN] không tồn tại")
+    if scen_framing_n:
+        parts.append(f"{scen_framing_n} số liệu kịch bản [SCEN] thiếu diễn đạt giả định/điều kiện")
     banner = (
         f"> ⚠️ **Cảnh báo kiểm chứng tự động (Stage 7):** Phát hiện {'; '.join(parts)}. "
         "Vui lòng mở **Evidence Inspector** để đối chiếu trực tiếp trước khi sử dụng.\n\n"
@@ -3764,7 +3782,6 @@ class ResearchChatOrchestrator:
         core_reader: Any | None = None,
         reranker: Any | None = None,
         enable_agent_loop: bool = True,
-        brain_mode: Literal["brief_centric", "agent_loop"] | None = None,
         brain_trace_sink: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> None:
         self._session = session
@@ -3773,8 +3790,7 @@ class ResearchChatOrchestrator:
         self._core_reader = core_reader
         self._reranker = reranker
         self._enable_agent_loop = bool(enable_agent_loop)
-        self._brain_mode = brain_mode
-        # Optional per-turn Brief-Centric Brain trace sink (None in production = zero overhead)
+        # Optional per-turn trace sink (None in production = zero overhead)
         self._brain_trace_sink = brain_trace_sink
         self._kg_store_override = kg_store
         self._retriever_override = retriever
@@ -4657,18 +4673,10 @@ class ResearchChatOrchestrator:
         smart_read: Any | None = None,
         include_recent_pairs: bool = True,
     ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
-        """Run the unified `sag_agent` 6-tool parallel research loop + honest Stage 7 verification."""
-        from sag_api.research.agent_runner import run_research_agent_turn
-        from sag_api.research.brief import emit_trace
-        from sag_api.research.brief_synthesizer import (
-            BriefTurnResult,
-            repair_stage7_flagged_lines,
-            run_brief_centric_turn,
-        )
+        """Run the single Unified Adaptive Brain + honest Stage 7 verification & 0-LLM clause pruning."""
+        from sag_api.research.brain_common import prune_stage7_flagged_lines
         from sag_api.research.tools.context import ResearchEvidenceLedger, ResearchToolContext
-        from sag_api.research.unified_brain import UnifiedTurnResult, run_unified_adaptive_turn
-
-        effective_brain_mode = self._brain_mode or settings.research_brain_mode
+        from sag_api.research.unified_brain import run_unified_adaptive_turn
 
         session_factory = self._build_tool_session_factory()
         evidence = ResearchEvidenceLedger()
@@ -4723,24 +4731,6 @@ class ResearchChatOrchestrator:
         )
 
         activity_log: list[dict[str, Any]] = []
-        if effective_brain_mode != "unified_adaptive":
-            activity_log.append(
-                {
-                    "id": "routing-1",
-                    "type": "routing",
-                    "turn": 0,
-                    "title": "Tiếp nhận yêu cầu phân tích",
-                    "text": (
-                        f"Mã trọng tâm: {', '.join(explicit_tickers) if explicit_tickers else 'Tự động nhận diện'} · "
-                        f"Dữ liệu tính đến {as_of_date.isoformat()}"
-                    ),
-                    "route_intent": route_decision.get("task_action"),
-                    "budget_tier": route_decision.get("reasoning_budget_tier"),
-                    "tickers": list(explicit_tickers),
-                    "status": "done",
-                    "timestamp_ms": int((time.perf_counter() - started) * 1000),
-                }
-            )
         yield (
             "stage",
             {
@@ -4756,8 +4746,6 @@ class ResearchChatOrchestrator:
                 },
             },
         )
-        if activity_log:
-            yield ("thought", activity_log[0])
 
         event_queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
         agent_started_offset_ms = int((time.perf_counter() - started) * 1000)
@@ -4787,50 +4775,23 @@ class ResearchChatOrchestrator:
 
         async def _run_agent() -> Any:
             try:
-                if effective_brain_mode == "unified_adaptive":
-                    rem_agent_budget = max(
-                        20.0,
-                        UNIFIED_AGENT_BUDGET_CEILING_SECONDS - (time.perf_counter() - started),
-                    )
-                    return await run_unified_adaptive_turn(
-                        query=request.query,
-                        model=self._llm,
-                        ctx=ctx,
-                        route_decision=route_decision,
-                        explicit_tickers=explicit_tickers,
-                        on_stage=_on_stage,
-                        on_delta=None,  # Post-Step-6/Stage-7 verified delivery only (Decision #2)
-                        on_thought=_on_thought,
-                        on_tool_call=_on_tool_call,
-                        on_tool_result=_on_tool_result,
-                        cancellation=agent_cancel_token,
-                        overall_timeout_seconds=rem_agent_budget,
-                    )
-                if effective_brain_mode == "brief_centric":
-                    return await run_brief_centric_turn(
-                        query=request.query,
-                        model=self._llm,
-                        ctx=ctx,
-                        route_decision=route_decision,
-                        explicit_tickers=explicit_tickers,
-                        on_stage=_on_stage,
-                        on_delta=_on_delta,
-                        on_thought=_on_thought,
-                        on_tool_call=_on_tool_call,
-                        on_tool_result=_on_tool_result,
-                        trace=self._brain_trace_sink,
-                    )
-                return await run_research_agent_turn(
+                rem_agent_budget = max(
+                    20.0,
+                    UNIFIED_AGENT_BUDGET_CEILING_SECONDS - (time.perf_counter() - started),
+                )
+                return await run_unified_adaptive_turn(
                     query=request.query,
                     model=self._llm,
                     ctx=ctx,
                     route_decision=route_decision,
                     explicit_tickers=explicit_tickers,
                     on_stage=_on_stage,
-                    on_delta=_on_delta,
+                    on_delta=None,  # Post-Stage-7 verified delivery only
                     on_thought=_on_thought,
                     on_tool_call=_on_tool_call,
                     on_tool_result=_on_tool_result,
+                    cancellation=agent_cancel_token,
+                    overall_timeout_seconds=rem_agent_budget,
                 )
             finally:
                 await event_queue.put(None)
@@ -4852,30 +4813,10 @@ class ResearchChatOrchestrator:
             elif not agent_task.cancelled():
                 with suppress(BaseException):
                     agent_task.exception()
-        if isinstance(raw_agent_out, UnifiedTurnResult):
-            outcome = raw_agent_out.outcome
-            active_brief = None
-            verdict_cards = []
-            outcome_rolling_summary = raw_agent_out.rolling_summary
-            outcome_located_tickers = list(raw_agent_out.located_tickers)
-            outcome_story_map = None
-            outcome_story_workspace = raw_agent_out.story_workspace
-        elif isinstance(raw_agent_out, BriefTurnResult):
-            outcome = raw_agent_out.outcome
-            active_brief = raw_agent_out.brief
-            verdict_cards = raw_agent_out.verdict_cards
-            outcome_rolling_summary = raw_agent_out.rolling_summary
-            outcome_located_tickers = list(raw_agent_out.located_tickers)
-            outcome_story_map = raw_agent_out.story_map
-            outcome_story_workspace = raw_agent_out.story_workspace
-        else:
-            outcome = raw_agent_out
-            active_brief = None
-            verdict_cards = []
-            outcome_rolling_summary = None
-            outcome_located_tickers = []
-            outcome_story_map = None
-            outcome_story_workspace = None
+        outcome = raw_agent_out.outcome
+        outcome_rolling_summary = raw_agent_out.rolling_summary
+        outcome_located_tickers = list(raw_agent_out.located_tickers)
+        outcome_story_workspace = raw_agent_out.story_workspace
         activity_log.extend(outcome.activity_log)
 
         for raw_bs in outcome.extra_blindspots:
@@ -4970,6 +4911,28 @@ class ResearchChatOrchestrator:
             )
             for idx, c in enumerate(evidence.calculator_traces, 1)
         ]
+        scenario_traces = [
+            ScenarioTraceItem(
+                scen_id=str(s.get("scen_id") or f"SCEN-{idx}"),
+                ticker=str(s.get("ticker") or "") or None,
+                formula=str(s.get("formula") or ""),
+                description=str(s.get("description") or ""),
+                inputs=dict(s.get("inputs") or {}),
+                assumptions=[
+                    ScenarioAssumptionItem(
+                        name=str(a.get("name") or ""),
+                        value=float(a.get("value") or 0.0),
+                        rationale=str(a.get("rationale") or ""),
+                    )
+                    for a in (s.get("assumptions") or ())
+                    if isinstance(a, Mapping)
+                ],
+                result=s.get("result"),
+                formatted=str(s.get("formatted") or ""),
+                format_style=str(s.get("format_style") or "") or None,
+            )
+            for idx, s in enumerate(evidence.scenario_traces, 1)
+        ]
         screening_results = list(evidence.screening_rows)
         tool_traces = list(evidence.tool_traces)
         discrepancy_alerts = _run_discrepancy_check(
@@ -4977,10 +4940,9 @@ class ResearchChatOrchestrator:
             hydrated_tables=hydrated_tables,
         )
 
-        brief_tks = list(active_brief.entities.tickers) if active_brief is not None else []
         expanded_tickers = resolve_brief_expanded_tickers(
             explicit_tickers=explicit_tickers,
-            brief_tickers=brief_tks,
+            brief_tickers=(),
             located_tickers=outcome_located_tickers,
             touched_tickers=evidence.touched_tickers,
             max_tickers=MAX_TICKERS_PER_REQUEST,
@@ -5016,8 +4978,6 @@ class ResearchChatOrchestrator:
                     "INSUFFICIENT_EVIDENCE: Không tìm thấy tài liệu, bảng số, kết quả sàng lọc hay đồ thị tri thức "
                     f"hợp lệ tại thời điểm PIT {as_of_date.isoformat()} cho {scope_display}."
                 )
-        if effective_brain_mode != "unified_adaptive" and not outcome.streamed_deltas and draft_answer:
-            yield ("delta", {"text": draft_answer})
         yield ("stage", {"stage": "synthesis", "status": "done", "detail": {"agent_turns": outcome.agent_turns}})
 
         # ── Stage 7: Honest Claim-Aligned Citation & Partitioned Numeric Verification ──
@@ -5062,6 +5022,9 @@ class ResearchChatOrchestrator:
                 valid_memory_ids=set(evidence.recalled_memories.keys()),
                 valid_portfolio_symbols=set(evidence.portfolio_snapshots.keys()),
                 valid_session_ids=set(evidence.linked_sessions.keys()),
+                valid_calc_ids={c.calc_id for c in calculator_traces},
+                valid_scenario_ids={s.scen_id for s in scenario_traces},
+                valid_news_ids={str(n.get("news_id") or "") for n in evidence.news_items if n.get("news_id")},
             )
             sanitized = v_res.sanitized_answer or text_to_verify
             n_res = None
@@ -5071,6 +5034,8 @@ class ResearchChatOrchestrator:
                     sections_by_cid=sections_by_cid,
                     hydrated_tables=hydrated_tables,
                     calculator_traces=calculator_traces,
+                    scenario_traces=scenario_traces,
+                    news_items=evidence.news_items,
                     graph_hops=graph_hops,
                     screening_results=screening_results,
                     recalled_memories=evidence.recalled_memories,
@@ -5078,87 +5043,28 @@ class ResearchChatOrchestrator:
                 )
             return v_res, n_res, sanitized
 
-        def _trace_stage7(pass_no: int, text_in: str, v_res: Any, n_res: Any) -> None:
-            if self._brain_trace_sink is None or effective_brain_mode != "brief_centric":
-                return
-            emit_trace(
-                self._brain_trace_sink,
-                "stage7.audit",
-                audit_pass=pass_no,
-                answer_text=text_in,
-                verified_citations=len(v_res.verified_citations),
-                rejected_citations=[
-                    {"citation_id": c.get("citation_id"), "rejection_reason": c.get("rejection_reason")}
-                    for c in v_res.rejected_citations
-                ],
-                unsupported_claims=list(n_res.unsupported_claims) if n_res is not None else [],
-                uncited_claims=list(n_res.uncited_claims) if n_res is not None else [],
-            )
-
         ver_res, num_ver, final_answer = _run_stage7_audit(draft_answer)
-        _trace_stage7(1, draft_answer, ver_res, num_ver)
 
-        # ── Component (7): Surgical Repair Pass ONLY when Stage 7 flags errors ──
+        # Deterministic 0-LLM Stage-7 clause pruning (preserves warning banner & honest rejection telemetry!)
         has_stage7_flags = bool(
             ver_res.rejected_citations
+            or any(
+                b.get("code")
+                in ("HALLUCINATED_SCENARIO_ID", "HALLUCINATED_CALC_ID", "HALLUCINATED_NEWS_ID", "HALLUCINATED_MEMORY_ID")
+                for b in ver_res.blindspots
+            )
             or (num_ver is not None and (num_ver.unsupported_claims or num_ver.uncited_claims))
         )
-        rem_stage7_budget = UNIFIED_STAGE7_BUDGET_CEILING_SECONDS - (time.perf_counter() - started)
-        can_run_stage7_repair = effective_brain_mode != "unified_adaptive" or rem_stage7_budget >= 5.0
-        if has_stage7_flags and effective_brain_mode == "unified_adaptive" and not can_run_stage7_repair:
-            log.warning(
-                "Skipping optional Stage-7 LLM repair pass (remaining budget %.1fs < 5.0s); "
-                "deterministic Stage-7 verification & warning banner preserved.",
-                rem_stage7_budget,
-            )
-        if (
-            has_stage7_flags
-            and can_run_stage7_repair
-            and (
-                effective_brain_mode == "unified_adaptive"
-                or (
-                    effective_brain_mode == "brief_centric"
-                    and active_brief is not None
-                    and not active_brief.needs_clarification
-                )
-            )
-        ):
-            stage7_repair_timeout = (
-                min(20.0, max(3.0, rem_stage7_budget)) if effective_brain_mode == "unified_adaptive" else 20.0
-            )
-            repaired_txt, rep_usage, was_repaired = await repair_stage7_flagged_lines(
+        if has_stage7_flags:
+            pruned_txt, was_pruned = prune_stage7_flagged_lines(
                 answer_text=final_answer,
                 unsupported_claims=num_ver.unsupported_claims if num_ver is not None else (),
                 uncited_claims=num_ver.uncited_claims if num_ver is not None else (),
                 rejected_citations=ver_res.rejected_citations,
-                verdict_cards=verdict_cards,
-                calculator_traces=calculator_traces,
-                sections_by_cid=sections_by_cid,
-                model=self._llm,
-                timeout_seconds=stage7_repair_timeout,
                 trace=self._brain_trace_sink,
             )
-            outcome.input_tokens += rep_usage.input_tokens
-            outcome.output_tokens += rep_usage.output_tokens
-            outcome.cached_tokens += rep_usage.cached_tokens
-            outcome.reasoning_tokens += rep_usage.reasoning_tokens
-            outcome.agent_turns += rep_usage.requests
-            if was_repaired:
-                if effective_brain_mode != "unified_adaptive":
-                    repair_evt = {
-                        "id": "verification-stage7-repair",
-                        "type": "thought",
-                        "turn": outcome.agent_turns,
-                        "kind": "verification_repair",
-                        "title": "Rà soát & chuẩn hóa độ chính xác số liệu",
-                        "text": "Đã đối chiếu và hiệu chỉnh câu chữ khớp hoàn toàn với số liệu báo cáo gốc.",
-                        "status": "done",
-                        "timestamp_ms": int((time.perf_counter() - started) * 1000),
-                    }
-                    activity_log.append(repair_evt)
-                    yield ("thought", repair_evt)
-                ver_res, num_ver, final_answer = _run_stage7_audit(repaired_txt)
-                _trace_stage7(2, repaired_txt, ver_res, num_ver)
+            if was_pruned:
+                final_answer = pruned_txt
 
         for bs in ver_res.blindspots:
             blindspots.append(DeclaredBlindspotItem(**bs))
@@ -5185,48 +5091,17 @@ class ResearchChatOrchestrator:
         unsupported_num_count = 0
         if num_ver is not None:
             unsupported_num_count = len(num_ver.unsupported_claims)
+            existing_bs_keys = {(b.code, b.scope) for b in blindspots}
             for bs in num_ver.blindspots:
+                key = (str(bs.get("code") or ""), str(bs.get("scope") or ""))
+                if key[0] in ("HALLUCINATED_SCENARIO_ID", "HALLUCINATED_CALC_ID") and key in existing_bs_keys:
+                    continue
+                existing_bs_keys.add(key)
                 blindspots.append(DeclaredBlindspotItem(**bs))
 
         final_answer = _prepend_verification_warning_banner(final_answer, blindspots)
         hallucinated_cid_count = sum(1 for b in ver_res.blindspots if b.get("code") == "HALLUCINATED_CITATION_ID")
         hallucinated_mem_count = sum(1 for b in ver_res.blindspots if b.get("code") == "HALLUCINATED_MEMORY_ID")
-        audited_evidence_total = (
-            len(ver_res.verified_citations)
-            + len(ver_res.rejected_citations)
-            + len(calculator_traces)
-            + len(hydrated_tables)
-            + len(screening_results)
-        )
-        is_clarification_turn = active_brief is not None and active_brief.needs_clarification
-        if effective_brain_mode != "unified_adaptive" and audited_evidence_total > 0 and not is_clarification_turn:
-            ver_parts: list[str] = []
-            if calculator_traces:
-                ver_parts.append(f"{len(calculator_traces)} phép tính định lượng")
-            if ver_res.verified_citations:
-                ver_parts.append(f"{len(ver_res.verified_citations)} trích dẫn báo cáo gốc")
-            if hydrated_tables:
-                ver_parts.append(f"{len(hydrated_tables)} bảng BCTC")
-            if screening_results:
-                ver_parts.append(f"{len(screening_results)} mã sàng lọc")
-            if ver_res.rejected_citations:
-                ver_parts.append(f"loại bỏ {len(ver_res.rejected_citations)} trích dẫn lệch chuẩn")
-            if unsupported_num_count > 0:
-                ver_parts.append(f"{unsupported_num_count} số liệu cần lưu ý")
-            verification_activity = {
-                "id": "verification-stage7",
-                "type": "verification",
-                "turn": outcome.agent_turns + 1,
-                "title": "Đối chiếu chéo số liệu & nguồn trích dẫn",
-                "text": "Đã kiểm chứng: " + " · ".join(ver_parts),
-                "verified_citations": len(ver_res.verified_citations),
-                "rejected_citations": len(ver_res.rejected_citations),
-                "unsupported_numeric_claims": unsupported_num_count,
-                "status": "done",
-                "timestamp_ms": int((time.perf_counter() - started) * 1000),
-            }
-            activity_log.append(verification_activity)
-            yield ("thought", verification_activity)
         yield (
             "stage",
             {
@@ -5281,11 +5156,12 @@ class ResearchChatOrchestrator:
             screening_results=screening_results,
             tool_traces=tool_traces,
             activity_log=activity_log,
-            research_brief=active_brief.to_dict() if active_brief is not None else None,
-            story_map=outcome_story_map,
+            research_brief=None,
+            story_map=None,
             story_workspace=outcome_story_workspace,
-            verdict_cards=[c.to_dict() for c in verdict_cards],
+            verdict_cards=[],
             calculator_traces=calculator_traces,
+            scenario_traces=scenario_traces,
             graph_hops=graph_hops,
             discrepancy_alerts=discrepancy_alerts,
             declared_blindspots=blindspots,
@@ -5306,15 +5182,7 @@ class ResearchChatOrchestrator:
                 exposed_tools=list(outcome.exposed_tools),
                 eval_eligible=True,
                 quarantined_future_turns=session_ledger.quarantined_future_turns,
-                retrieval_mode=(
-                    "UNIFIED_ADAPTIVE_BRAIN"
-                    if effective_brain_mode == "unified_adaptive"
-                    else (
-                        "BRIEF_CENTRIC_BRAIN"
-                        if effective_brain_mode == "brief_centric"
-                        else "UNIFIED_AGENT_TOOLS"
-                    )
-                ),
+                retrieval_mode="UNIFIED_ADAPTIVE_BRAIN",
                 reranker_provider=evidence.reranker_provider,
                 reranker_model=evidence.reranker_model,
                 crag_grade=evidence.latest_crag_grade,
@@ -5340,12 +5208,13 @@ class ResearchChatOrchestrator:
                 cached_tokens=outcome.cached_tokens,
                 output_tokens=outcome.output_tokens,
                 reasoning_tokens=outcome.reasoning_tokens,
+                round_cache_metrics=list(outcome.round_cache_metrics),
                 cost_usd=cost_usd,
                 thinking_duration_ms=thinking_duration_ms,
                 latency_ms=latency_ms,
             ),
         )
-        if effective_brain_mode == "unified_adaptive" and not outcome.streamed_deltas and final_answer:
+        if not outcome.streamed_deltas and final_answer:
             chunks = _split_verified_answer_chunks(final_answer)
             for idx, chunk in enumerate(chunks):
                 yield ("delta", {"text": chunk})
@@ -6394,6 +6263,7 @@ class ResearchChatOrchestrator:
             rejected_citations=rejected_citations,
             hydrated_tables=hydrated_tables,
             calculator_traces=calculator_traces,
+            scenario_traces=[],
             graph_hops=graph_hops,
             discrepancy_alerts=discrepancy_alerts,
             declared_blindspots=blindspots,

@@ -1260,6 +1260,236 @@ class AsyncPGCoreMetricsReader:
             )
         return out
 
+    async def fetch_pit_world_hub_snapshot(
+        self,
+        as_of_date: date,
+        *,
+        commodity_symbols: Sequence[str] = (),
+        macro_indicators: Sequence[str] = (),
+        hs_codes: Sequence[str] = (),
+        forecast_countries: Sequence[str] = (),
+        max_policy_events: int = 8,
+    ) -> dict[str, Any]:
+        """Read strictly PIT-gated (`<= as_of_date`) rows from the P4 Core PG World-Data Hub tables."""
+        from sag_api.research.world.hub_reader import _compute_series_changes
+
+        pool = await self._get_pool()
+        as_of_dt_end = datetime(as_of_date.year, as_of_date.month, as_of_date.day, 23, 59, 59, tzinfo=UTC)
+        min_date = as_of_date - timedelta(days=430)
+
+        out: dict[str, Any] = {
+            "commodities": {},
+            "macro_indicators": {},
+            "macro_forecasts": [],
+            "trade_flows": [],
+            "policy_events": [],
+        }
+
+        async with pool.acquire() as conn:
+            # 1) Commodity prices (<= as_of_date)
+            comm_syms = [str(s).strip() for s in commodity_symbols if str(s).strip()]
+            if comm_syms:
+                try:
+                    c_rows = await conn.fetch(
+                        """
+                        SELECT symbol, price_date, value, unit, source
+                        FROM commodity_prices
+                        WHERE symbol = ANY($1::text[])
+                          AND price_date <= $2
+                          AND price_date >= $3
+                          AND value IS NOT NULL
+                        ORDER BY symbol ASC, price_date ASC
+                        """,
+                        comm_syms,
+                        as_of_date,
+                        min_date,
+                    )
+                    by_sym: dict[str, list[tuple[date, float]]] = defaultdict(list)
+                    meta_sym: dict[str, tuple[str, str]] = {}
+                    for r in c_rows:
+                        sym = str(r["symbol"])
+                        pd_val = _coerce_date(r["price_date"])
+                        fv = _finite_float(r["value"])
+                        if pd_val is None or pd_val > as_of_date or fv is None:
+                            continue
+                        by_sym[sym].append((pd_val, fv))
+                        meta_sym[sym] = (str(r.get("unit") or ""), str(r.get("source") or ""))
+                    for sym, pts in by_sym.items():
+                        summary = _compute_series_changes(pts, as_of_date)
+                        if summary:
+                            u, s = meta_sym.get(sym, ("", ""))
+                            summary["unit"] = u
+                            summary["source"] = s
+                            out["commodities"][sym] = summary
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("world_hub commodity_prices read degraded (%s): %s", type(exc).__name__, exc)
+
+            # 2) Macro indicators (<= as_of_date, no fallback/stress_test)
+            mac_keys = [str(k).strip() for k in macro_indicators if str(k).strip()]
+            if mac_keys:
+                try:
+                    m_rows = await conn.fetch(
+                        """
+                        SELECT indicator_name, indicator_date, value, unit, source
+                        FROM macro_indicators
+                        WHERE indicator_name = ANY($1::text[])
+                          AND indicator_date <= $2
+                          AND indicator_date >= $3
+                          AND value IS NOT NULL
+                          AND COALESCE(LOWER(TRIM(source)), '') NOT IN ('stress_test', 'fallback', 'mock', 'synthetic')
+                        ORDER BY indicator_name ASC, indicator_date ASC
+                        """,
+                        mac_keys,
+                        as_of_date,
+                        min_date,
+                    )
+                    by_mk: dict[str, list[tuple[date, float]]] = defaultdict(list)
+                    meta_mk: dict[str, tuple[str, str]] = {}
+                    for r in m_rows:
+                        mk = str(r["indicator_name"])
+                        md = _coerce_date(r["indicator_date"])
+                        fv = _finite_float(r["value"])
+                        if md is None or md > as_of_date or fv is None:
+                            continue
+                        by_mk[mk].append((md, fv))
+                        meta_mk[mk] = (str(r.get("unit") or ""), str(r.get("source") or ""))
+                    for mk, pts in by_mk.items():
+                        summary = _compute_series_changes(pts, as_of_date)
+                        if summary:
+                            u, s = meta_mk.get(mk, ("", ""))
+                            summary["unit"] = u
+                            summary["source"] = s
+                            out["macro_indicators"][mk] = summary
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("world_hub macro_indicators read degraded (%s): %s", type(exc).__name__, exc)
+
+            # 3) IMF WEO Macro forecasts (published_at <= as_of_date)
+            ctries = [str(c).strip().upper() for c in forecast_countries if str(c).strip()]
+            if ctries:
+                try:
+                    f_rows = await conn.fetch(
+                        """
+                        SELECT DISTINCT ON (country, indicator, target_year)
+                               vintage, country, indicator, target_year, value, unit, source, published_at
+                        FROM macro_forecasts
+                        WHERE country = ANY($1::text[])
+                          AND published_at IS NOT NULL
+                          AND published_at <= $2
+                          AND target_year >= $3
+                          AND target_year <= $4
+                        ORDER BY country ASC, indicator ASC, target_year ASC, vintage DESC
+                        LIMIT 24
+                        """,
+                        ctries,
+                        as_of_dt_end,
+                        as_of_date.year - 1,
+                        as_of_date.year + 2,
+                    )
+                    out["macro_forecasts"] = [
+                        {
+                            "vintage": str(r["vintage"]),
+                            "country": str(r["country"]),
+                            "indicator": str(r["indicator"]),
+                            "target_year": int(r["target_year"]),
+                            "value": float(r["value"]),
+                            "unit": str(r.get("unit") or ""),
+                            "source": str(r.get("source") or ""),
+                        }
+                        for r in f_rows
+                        if r.get("value") is not None
+                    ]
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("world_hub macro_forecasts read degraded (%s): %s", type(exc).__name__, exc)
+
+            # 4) Vietnam HS2 Trade flows (period <= as_of_date)
+            hs_list = [str(h).strip() for h in hs_codes if str(h).strip()]
+            if hs_list:
+                try:
+                    max_ym = as_of_date.strftime("%Y%m")
+                    max_y = str(as_of_date.year)
+                    t_rows = await conn.fetch(
+                        """
+                        SELECT period, reporter, partner, hs_code, flow, value_usd, source
+                        FROM trade_flows
+                        WHERE reporter = 'VNM'
+                          AND hs_code = ANY($1::text[])
+                          AND (
+                              (LENGTH(period) = 4 AND period <= $2)
+                              OR (LENGTH(period) = 6 AND period <= $3)
+                          )
+                        ORDER BY period DESC, value_usd DESC
+                        LIMIT 20
+                        """,
+                        hs_list,
+                        max_y,
+                        max_ym,
+                    )
+                    out["trade_flows"] = [
+                        {
+                            "period": str(r["period"]),
+                            "reporter": str(r["reporter"]),
+                            "partner": str(r["partner"]),
+                            "hs_code": str(r["hs_code"]),
+                            "flow": str(r["flow"]),
+                            "value_usd": float(r["value_usd"]),
+                            "source": str(r.get("source") or ""),
+                        }
+                        for r in t_rows
+                        if r.get("value_usd") is not None
+                    ]
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("world_hub trade_flows read degraded (%s): %s", type(exc).__name__, exc)
+
+            # 5) Policy events (published_at <= as_of_date)
+            try:
+                if hs_list:
+                    p_rows = await conn.fetch(
+                        """
+                        SELECT id, published_at, source, title, url, countries, hs_codes, event_type
+                        FROM policy_events
+                        WHERE published_at <= $1
+                          AND (hs_codes && $2::text[] OR array_length(hs_codes, 1) IS NULL)
+                        ORDER BY published_at DESC
+                        LIMIT $3
+                        """,
+                        as_of_dt_end,
+                        hs_list,
+                        max(1, int(max_policy_events)),
+                    )
+                else:
+                    p_rows = await conn.fetch(
+                        """
+                        SELECT id, published_at, source, title, url, countries, hs_codes, event_type
+                        FROM policy_events
+                        WHERE published_at <= $1
+                        ORDER BY published_at DESC
+                        LIMIT $2
+                        """,
+                        as_of_dt_end,
+                        max(1, int(max_policy_events)),
+                    )
+                out["policy_events"] = [
+                    {
+                        "id": str(r["id"]),
+                        "published_at": (
+                            r["published_at"].isoformat()
+                            if hasattr(r["published_at"], "isoformat")
+                            else str(r["published_at"])
+                        ),
+                        "source": str(r["source"]),
+                        "title": str(r["title"]),
+                        "url": str(r["url"]),
+                        "countries": list(r.get("countries") or ()),
+                        "hs_codes": list(r.get("hs_codes") or ()),
+                        "event_type": str(r["event_type"]),
+                    }
+                    for r in p_rows
+                ]
+            except Exception as exc:  # noqa: BLE001
+                log.warning("world_hub policy_events read degraded (%s): %s", type(exc).__name__, exc)
+
+        return out
+
 
 _EXCLUDED_MACRO_SOURCES: frozenset[str] = frozenset({"stress_test", "fallback", "mock", "synthetic"})
 

@@ -171,6 +171,25 @@ export interface ResearchChatCalculatorTrace {
   [key: string]: unknown;
 }
 
+export interface ResearchChatScenarioAssumption {
+  name: string;
+  value: number;
+  rationale: string;
+}
+
+export interface ResearchChatScenarioTrace {
+  scen_id?: string;
+  ticker?: string | null;
+  formula?: string;
+  description?: string;
+  inputs?: unknown;
+  assumptions?: ResearchChatScenarioAssumption[];
+  result?: unknown;
+  formatted?: string;
+  format_style?: string | null;
+  [key: string]: unknown;
+}
+
 export interface ResearchChatGraphHop {
   layer?: string;
   effective_from?: string;
@@ -201,6 +220,7 @@ export interface ResearchChatMetadata {
   tool_traces?: Array<Record<string, unknown>>;
   activity_log?: Array<Record<string, unknown>>;
   calculator_traces?: ResearchChatCalculatorTrace[];
+  scenario_traces?: ResearchChatScenarioTrace[];
   graph_hops?: ResearchChatGraphHop[];
   discrepancy_alerts?: unknown[];
   declared_blindspots?: Array<ResearchChatBlindspot | string>;
@@ -218,6 +238,10 @@ const MAX_CASCADE_OUTBOX_ATTEMPTS = 20;
 const HALLUCINATION_BLINDSPOT_CODES = new Set([
   'HALLUCINATED_CITATION_ID',
   'HALLUCINATED_MEMORY_ID',
+  'HALLUCINATED_SCENARIO_ID',
+  'HALLUCINATED_CALC_ID',
+  'HALLUCINATED_NEWS_ID',
+  'SCENARIO_WITHOUT_CONDITIONAL_FRAMING',
   'UNSUPPORTED_NUMERIC_CLAIM',
   'CITATION_CONTENT_MISMATCH',
 ]);
@@ -1505,6 +1529,16 @@ export class SagResearchChatService {
               ? trace.inputs.length > 0
               : typeof trace.inputs === 'object' && Object.keys(trace.inputs as Record<string, unknown>).length > 0);
           if (typeof trace?.result === 'number' && Number.isFinite(trace.result) && hasInputs) {
+            verifiedTablesAndCalcs += 1;
+          }
+        }
+      }
+
+      if (Array.isArray(meta.scenario_traces)) {
+        for (const trace of meta.scenario_traces) {
+          totalTablesAndCalcs += 1;
+          const hasAssumptions = Array.isArray(trace?.assumptions) && trace.assumptions.length > 0;
+          if (typeof trace?.result === 'number' && Number.isFinite(trace.result) && hasAssumptions) {
             verifiedTablesAndCalcs += 1;
           }
         }

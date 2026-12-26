@@ -994,6 +994,26 @@ def _parse_ownership_pct(raw_cell: Any) -> float | None:
     return None
 
 
+_CORP_HEADER_NOISE_RE = re.compile(
+    r"^(?:tên\s+(?:công\s+ty|đơn\s+vị|tổ\s+chức|doanh\s+nghiệp)|"
+    r"danh\s+sách\s+(?:công\s+ty|đơn\s+vị)|"
+    r"công\s+ty\s+con\s*(?:/|-|,|\s+)\s*(?:trụ\s+sở|địa\s+chỉ|hoạt\s+động|tỷ\s+lệ)|"
+    r"địa\s+chỉ\s+trụ\s+sở|nơi\s+thành\s+lập|lĩnh\s+vực\s+kinh\s+doanh|"
+    r"hoạt\s+động\s+kinh\s+doanh\s+chính|tỷ\s+lệ\s+(?:sở\s+hữu|lợi\s+ích|biểu\s+quyết))",
+    re.IGNORECASE | re.UNICODE,
+)
+_CORP_PARENT_SECTION_RE = re.compile(
+    r"(?:^|\b)(?:công\s+ty\s+mẹ|tập\s+đoàn\s+mẹ|parent\s+company|ultimate\s+parent|"
+    r"cổ\s+đông\s+(?:lớn|kiểm\s+soát|sở\s+hữu\s+trực\s+tiếp)|chủ\s+sở\s+hữu\s+trực\s+tiếp)\b",
+    re.IGNORECASE | re.UNICODE,
+)
+_CORP_CHILD_SECTION_RE = re.compile(
+    r"(?:^|\b)(?:công\s+ty\s+con|công\s+ty\s+liên\s+kết|công\s+ty\s+liên\s+doanh|"
+    r"subsidiaries|associates|đơn\s+vị\s+trực\s+thuộc)\b",
+    re.IGNORECASE | re.UNICODE,
+)
+
+
 def extract_corporate_structure_from_tables(
     tables: Iterable[Mapping[str, Any]],
     *,
@@ -1004,8 +1024,7 @@ def extract_corporate_structure_from_tables(
 
     - `0` LLM tokens; `100%` Point-in-Time safe (`table.valid_from.date() <= as_of_date`).
     - Links listed subsidiaries/associates directly to `TICKER:<SYM>` and creates `CORP_ENTITY:<HASH>`
-      nodes (`SUBSIDIARY` / `ASSOCIATE`) for crown-jewel unlisted subsidiaries (e.g. `FTEL`, `FPT Software`,
-      `Long Châu`, `Bách Hóa Xanh`, `TCBS`, `ACBS`).
+      nodes (`SUBSIDIARY` / `ASSOCIATE`) for unlisted operating subsidiaries and associates.
     """
     compiled_issuers = (
         compile_issuer_registry_from_rows(stocks_df.to_dict(orient="records"))
@@ -1083,6 +1102,11 @@ def extract_corporate_structure_from_tables(
             else "OWNS_SUBSIDIARY"
         )
 
+        in_parent_section = bool(
+            _CORP_PARENT_SECTION_RE.search(f"{title} {sec_path}")
+            and not _CORP_CHILD_SECTION_RE.search(f"{title} {sec_path}")
+        )
+
         for raw_row in rows:
             row_cells = _normalize_table_row_cells(raw_row)
             raw_seq = (
@@ -1094,11 +1118,30 @@ def extract_corporate_structure_from_tables(
             )
             if not row_cells or name_col >= len(row_cells):
                 continue
+            raw_row_joined = " ".join(c for c in row_cells if c)
             raw_name = normalize_ws(repair_pdf_font_quirks(row_cells[name_col]))
             raw_name = re.sub(r"^\s*\(\d{1,3}\)\s*", "", raw_name).strip()
+            low_name = raw_name.lower()
+
+            # Track section-divider rows inside multi-section Note 1 tables ("Công ty mẹ" vs "Công ty con")
+            if _CORP_PARENT_SECTION_RE.search(raw_row_joined) and len(raw_name) <= 45 and not any(
+                c in low_name for c in ("ctcp", "tnhh", "cổ phần")
+            ):
+                in_parent_section = True
+                continue
+            if _CORP_CHILD_SECTION_RE.search(raw_row_joined) and len(raw_name) <= 55 and not any(
+                c in low_name for c in ("ctcp", "tnhh", "cổ phần")
+            ):
+                in_parent_section = False
+                continue
+
             if len(raw_name) < 6 or len(raw_name) > 180 or raw_name.endswith(":"):
                 continue
-            low_name = raw_name.lower()
+            # Filter repeated table-header rows (e.g. "Tên công ty con - Trụ sở chính" -> `ten_cong_ty_con_cong_tru_so`)
+            if _CORP_HEADER_NOISE_RE.search(raw_name):
+                continue
+            if sum(1 for kw in ("trụ sở", "địa chỉ", "tỷ lệ", "sở hữu", "biểu quyết", "hoạt động chính") if kw in low_name) >= 2:
+                continue
             if re.match(
                 r"^(?:công\s+ty\s+con|công\s+ty\s+liên\s+kết|công\s+ty\s+liên\s+doanh|đơn\s+vị\s+trực\s+thuộc)"
                 r"(?:\s+(?:trực\s+tiếp|gián\s+tiếp|khác|trong\s+nước|nước\s+ngoài))?\s*:?$",
@@ -1115,6 +1158,8 @@ def extract_corporate_structure_from_tables(
                 for c in ("công ty", "ctcp", "tnhh", "ngân hàng", "tập đoàn", "nhà máy", "viện", "trường", "quỹ")
             ):
                 continue
+
+            row_declares_parent = in_parent_section or bool(_CORP_PARENT_SECTION_RE.search(raw_row_joined))
 
             pct_val: float | None = None
             for pc in pct_cols:
@@ -1163,30 +1208,40 @@ def extract_corporate_structure_from_tables(
                 if len(ext_tks) == 1:
                     matched_listed = ext_tks[0]
 
-            src_node = f"TICKER:{parent_tk}"
-            if matched_listed:
-                dst_node = f"TICKER:{matched_listed}"
+            # Prevent inverted ownership edges (e.g. GEE listing its parent GEX in Note 1 -> GEX owns GEE, NOT GEE owns GEX!)
+            if row_declares_parent:
+                if matched_listed:
+                    src_node = f"TICKER:{matched_listed}"
+                    dst_node = f"TICKER:{parent_tk}"
+                    rel_type = "OWNS_SUBSIDIARY"
+                else:
+                    # Skip unlisted parent row rather than emitting inverted `child --OWNS_SUBSIDIARY--> parent`
+                    continue
             else:
-                norm_slug = re.sub(r"[^a-z0-9]+", "_", _norm_ascii_corp(raw_name)).strip("_")[:48]
-                short_h = hashlib.sha256(_norm_ascii_corp(raw_name).encode("utf-8")).hexdigest()[:8]
-                dst_node = f"CORP:{parent_tk}:{norm_slug[:28]}_{short_h}"
-                node_type = "SUBSIDIARY" if rel_type == "OWNS_SUBSIDIARY" else "ASSOCIATE"
-                prev_n = nodes_by_id.get(dst_node)
-                if prev_n is None or vf_date >= date.fromisoformat(prev_n["effective_from"]):
-                    nodes_by_id[dst_node] = {
-                        "node_id": dst_node,
-                        "node_type": node_type,
-                        "label": raw_name,
-                        "ticker": None,
-                        "metadata_json": {
-                            "parent_ticker": parent_tk,
-                            "acronym": acronym or None,
-                            "principal_activity": activity or None,
-                            "ownership_pct": pct_val,
-                        },
-                        "effective_from": vf_date.isoformat(),
-                        "valid_to": _MAX_VALID_TO.isoformat(),
-                    }
+                src_node = f"TICKER:{parent_tk}"
+                if matched_listed:
+                    dst_node = f"TICKER:{matched_listed}"
+                else:
+                    norm_slug = re.sub(r"[^a-z0-9]+", "_", _norm_ascii_corp(raw_name)).strip("_")[:48]
+                    short_h = hashlib.sha256(_norm_ascii_corp(raw_name).encode("utf-8")).hexdigest()[:8]
+                    dst_node = f"CORP:{parent_tk}:{norm_slug[:28]}_{short_h}"
+                    node_type = "SUBSIDIARY" if rel_type == "OWNS_SUBSIDIARY" else "ASSOCIATE"
+                    prev_n = nodes_by_id.get(dst_node)
+                    if prev_n is None or vf_date >= date.fromisoformat(prev_n["effective_from"]):
+                        nodes_by_id[dst_node] = {
+                            "node_id": dst_node,
+                            "node_type": node_type,
+                            "label": raw_name,
+                            "ticker": None,
+                            "metadata_json": {
+                                "parent_ticker": parent_tk,
+                                "acronym": acronym or None,
+                                "principal_activity": activity or None,
+                                "ownership_pct": pct_val,
+                            },
+                            "effective_from": vf_date.isoformat(),
+                            "valid_to": _MAX_VALID_TO.isoformat(),
+                        }
 
             edge_key = (src_node, dst_node, rel_type)
             prev_e = edges_by_key.get(edge_key)
@@ -1206,6 +1261,7 @@ def extract_corporate_structure_from_tables(
                         "acronym": acronym or None,
                         "ownership_pct": pct_val,
                         "principal_activity": activity or None,
+                        "declared_by_parent_table": not row_declares_parent,
                         "table_id": str(tbl.get("table_id") or ""),
                         "document_version_id": str(tbl.get("document_version_id") or ""),
                         "sub_doc_slot": str(tbl.get("sub_doc_slot") or ""),
@@ -1214,6 +1270,29 @@ def extract_corporate_structure_from_tables(
                     "effective_from": vf_date.isoformat(),
                     "valid_to": _MAX_VALID_TO.isoformat(),
                 }
+
+    # Global mutual-inversion guard: never keep both A --OWNS_SUBSIDIARY--> B and B --OWNS_SUBSIDIARY--> A
+    to_drop: set[tuple[str, str, str]] = set()
+    for key in list(edges_by_key.keys()):
+        src, dst, rel = key
+        if rel != "OWNS_SUBSIDIARY" or key in to_drop:
+            continue
+        rev_key = (dst, src, "OWNS_SUBSIDIARY")
+        if rev_key in edges_by_key and rev_key not in to_drop:
+            e_fwd = edges_by_key[key]
+            e_rev = edges_by_key[rev_key]
+            fwd_parent_decl = bool((e_fwd.get("evidence_json") or {}).get("declared_by_parent_table"))
+            rev_parent_decl = bool((e_rev.get("evidence_json") or {}).get("declared_by_parent_table"))
+            if fwd_parent_decl and not rev_parent_decl:
+                to_drop.add(rev_key)
+            elif rev_parent_decl and not fwd_parent_decl:
+                to_drop.add(key)
+            else:
+                fwd_pct = float((e_fwd.get("evidence_json") or {}).get("ownership_pct") or 0.0)
+                rev_pct = float((e_rev.get("evidence_json") or {}).get("ownership_pct") or 0.0)
+                to_drop.add(rev_key if fwd_pct >= rev_pct else key)
+    for k in to_drop:
+        edges_by_key.pop(k, None)
 
     return list(nodes_by_id.values()), list(edges_by_key.values())
 

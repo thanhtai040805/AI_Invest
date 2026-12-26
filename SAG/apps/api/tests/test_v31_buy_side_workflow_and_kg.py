@@ -16,8 +16,6 @@ from sag_agent.types import CancellationToken, ModelChunk, ModelProvider, ModelR
 from sag_api.core.principal_assertion import VerifiedPrincipal
 from sag_api.db.base import Base
 from sag_api.db.models.stock_research import KgEdge, KgNode
-from sag_api.research.brief import BriefEntities, ClaimSpec, ResearchBrief, validate_research_brief
-from sag_api.research.brief_executor import LocatedTargets, _parse_doc_spec, execute_brief_claims
 from sag_api.research.chat_orchestrator import RetrievalResult, RetrievedResearchSection
 from sag_api.research.kg_store import InMemoryKGStore
 from sag_api.research.market_pulse import (
@@ -307,23 +305,6 @@ async def test_t1_relationship_summary_deduplicates_subsidiaries_preserves_acb_i
     await eng.dispose()
 
 
-def test_t2_parse_doc_spec_strips_leaked_facet_codes_cleanly() -> None:
-    slots, years, quarters, q_clean = _parse_doc_spec(
-        "doc:BCTN_CORE|F1_GROWTH_BACKLOG_MARKET tăng vốn chủ sở hữu nhờ lợi nhuận",
-        "FY2025",
-    )
-    assert slots == ["BCTN_CORE"]
-    assert years == [2025]
-    assert quarters == []
-    assert "F1_GROWTH_BACKLOG_MARKET" not in q_clean
-    assert "tăng vốn chủ sở hữu" in q_clean
-
-    # Pure facet-only query falls back to meaningful Vietnamese phrase instead of empty string!
-    _, _, _, q_fallback = _parse_doc_spec("doc:BCTN_CORE|F5_ASSET_CREDIT_RISK", "Q3/2026")
-    assert "F5_ASSET_CREDIT_RISK" not in q_fallback
-    assert len(q_fallback) >= 6
-
-
 @pytest.mark.asyncio
 async def test_t3_query_knowledge_graph_tool_balances_3_layers_humanizes_labels_and_hides_zero_beta() -> None:
     kg = InMemoryKGStore()
@@ -469,190 +450,6 @@ async def test_t3_query_knowledge_graph_tool_balances_3_layers_humanizes_labels_
 from contextlib import asynccontextmanager as asynccontextmanager_null  # noqa: E402
 
 
-@pytest.mark.asyncio
-async def test_t4_single_wave_parallel_for_descriptive_premise_auto_kg_and_directional_refutation() -> None:
-    """Verify:
-    Case A: Descriptive non-directional `P1` + `K1, K2` (`depends_on=["P1"]`, `0` `"kg"` in `evidence`)
-      -> All 3 (`P1`, `K1`, `K2`) execute in ONE parallel Wave 1 (`< 0.31s` vs `>= 0.34s` serial) AND
-         auto-sweep populates `ctx.evidence.graph_hops`!
-    Case B: Directional false premise (`"NIM ACB sập mạnh trong Q3/2026"`)
-      -> `P1` STILL evaluates to `REFUTED` and `K1` (`depends_on=["P1"]`) STILL skips doc search!
-    """
-    kg = InMemoryKGStore()
-    await kg.upsert_nodes(
-        [
-            {
-                "node_id": "TICKER:ACB",
-                "node_type": "COMPANY",
-                "label": "NH TMCP Á Châu",
-                "ticker": "ACB",
-                "effective_from": "2026-01-01",
-            },
-            {
-                "node_id": "CORP:ACB:acbi",
-                "node_type": "SUBSIDIARY",
-                "label": "Công ty TNHH Bảo hiểm phi nhân thọ ACB",
-                "ticker": None,
-                "effective_from": "2026-01-01",
-            },
-        ]
-    )
-    await kg.upsert_edges(
-        [
-            {
-                "src_node_id": "TICKER:ACB",
-                "dst_node_id": "CORP:ACB:acbi",
-                "relation_type": "OWNS_SUBSIDIARY",
-                "layer": "VALUE_CHAIN",
-                "weight": 1.0,
-                "verification_tier": "DOC_ONLY",
-                "evidence_json": {"ownership_pct": 100.0},
-                "effective_from": "2026-01-01",
-            }
-        ]
-    )
-
-    @asynccontextmanager_null
-    async def _null_sf():
-        yield None
-
-    # --- Case A: Descriptive P1 + K1, K2 depending on P1 ---
-    brief_open = ResearchBrief(
-        user_concern="Câu chuyện tăng trưởng và hệ sinh thái ACB",
-        answer_shape="verdict_with_reasons",
-        entities=BriefEntities(tickers=["ACB"]),
-        premises_to_check=[
-            ClaimSpec(
-                id="P1",
-                statement="ACB đang mở rộng hệ sinh thái dịch vụ tài chính phi tín dụng.",
-                evidence=["doc:AGM_TARGETS|hệ sinh thái dịch vụ"],
-                period="Q3/2026",
-            )
-        ],
-        claims=[
-            ClaimSpec(
-                id="K1",
-                statement="Động lực khách hàng FDI và doanh nghiệp lớn",
-                evidence=["doc:AGM_TARGETS|khách hàng FDI"],
-                period="Q3/2026",
-                depends_on=["P1"],
-            ),
-            ClaimSpec(
-                id="K2",
-                statement="Cấu trúc công ty con bảo hiểm phi nhân thọ và chứng khoán",
-                evidence=["doc:AGM_TARGETS|bảo hiểm phi nhân thọ"],
-                period="Q3/2026",
-                depends_on=["P1"],
-            ),
-        ],
-    )
-    ctx_a = ResearchToolContext(
-        principal=_principal(),
-        as_of_date=date(2026, 11, 28),
-        chat_mode="GENERAL",
-        enable_kg=True,
-        available_tickers=frozenset({"ACB"}),
-        session_ledger=FinancialZeroMemLedger(request_as_of_date=date(2026, 11, 28)),
-        evidence=ResearchEvidenceLedger(),
-        session_factory=_null_sf,
-        retriever_override=_StubRetriever(),
-        kg_store_override=kg,
-    )
-    model_a = _DelayedDocModel(delay_s=0.17)
-    t0 = time.perf_counter()
-    res_a = await execute_brief_claims(
-        brief=brief_open,
-        located=LocatedTargets(analysis_tickers=["ACB"]),
-        ctx=ctx_a,
-        model=model_a,
-    )
-    elapsed_a = time.perf_counter() - t0
-    assert model_a.call_count == 3
-    # If serial (Wave 1 P1=0.17s -> Wave 2 K1||K2=0.17s), elapsed >= 0.34s. Single-wave parallel < 0.30s!
-    assert elapsed_a < 0.31, f"Expected single-wave parallel execution (<0.31s), took {elapsed_a:.3f}s"
-    assert len(res_a.claim_cards) == 2
-    assert len(ctx_a.evidence.graph_hops) >= 1
-    assert any("Bảo hiểm phi nhân thọ ACB" in ln for c in res_a.claim_cards for ln in c.summary_lines)
-
-    # --- Case B: Directional false premise ("NIM ACB sập mạnh") MUST STILL refute & block K1 doc search ---
-    class _BankNimCoreReader:
-        async def fetch_issuer_profiles(self, tickers: Any = None) -> list[dict[str, Any]]:
-            del tickers
-            return [{"ticker": "ACB", "company_name": "NH Á Châu", "sector": "Tài chính", "industry": "Ngân hàng"}]
-
-        async def fetch_pit_financial_statements(self, *a: Any, **kw: Any) -> list[dict[str, Any]]:
-            del a, kw
-            return [
-                {
-                    "symbol": "ACB",
-                    "period_end": date(2026, 6, 30),
-                    "statement_type": "RATIOS",
-                    "frequency": "quarterly",
-                    "source": "alphastock",
-                    "published_date": date(2026, 7, 25),
-                    "data": {"rt_bank_nim": 0.0360},
-                },
-                {
-                    "symbol": "ACB",
-                    "period_end": date(2026, 9, 30),
-                    "statement_type": "RATIOS",
-                    "frequency": "quarterly",
-                    "source": "alphastock",
-                    "published_date": date(2026, 10, 25),
-                    "data": {"rt_bank_nim": 0.0358},
-                },
-            ]
-
-    val_b = validate_research_brief(
-        {
-            "user_concern": "Kiểm tra NIM ACB sập",
-            "answer_shape": "premise_audit_and_explanation",
-            "entities": {"tickers": ["ACB"]},
-            "premises_to_check": [
-                {
-                    "id": "P1",
-                    "statement": "NIM của ACB sập mạnh trong Q3/2026",
-                    "evidence": ["fact:vr_nim"],
-                    "period": "Q3/2026",
-                }
-            ],
-            "claims": [
-                {
-                    "id": "K1",
-                    "statement": "Nguyên nhân NIM sập",
-                    "evidence": ["doc:QUARTER_NOTES|biên lãi thuần"],
-                    "period": "Q3/2026",
-                    "depends_on": ["P1"],
-                }
-            ],
-        },
-        as_of_date=date(2026, 11, 28),
-        allowed_project_ids=frozenset({"*"}),
-    )
-    assert val_b.ok and val_b.brief is not None
-    ctx_b = ResearchToolContext(
-        principal=_principal(),
-        as_of_date=date(2026, 11, 28),
-        chat_mode="GENERAL",
-        enable_kg=False,
-        available_tickers=frozenset({"ACB"}),
-        session_ledger=FinancialZeroMemLedger(request_as_of_date=date(2026, 11, 28)),
-        evidence=ResearchEvidenceLedger(),
-        session_factory=_null_sf,
-        core_reader=_BankNimCoreReader(),
-        retriever_override=_StubRetriever(),
-    )
-    model_b = _DelayedDocModel(delay_s=0.05)
-    res_b = await execute_brief_claims(
-        brief=val_b.brief,
-        located=LocatedTargets(analysis_tickers=["ACB"]),
-        ctx=ctx_b,
-        model=model_b,
-    )
-    assert res_b.premise_cards[0].status == "REFUTED"
-    assert model_b.call_count == 0
-
-
 def test_t5_stage7_verifies_kg_ownership_pct_strictly_by_owner_and_percent_unit() -> None:
     hops = [
         GraphHopItem(
@@ -705,50 +502,64 @@ def test_t5_stage7_verifies_kg_ownership_pct_strictly_by_owner_and_percent_unit(
     assert len(bad_unit.unsupported_claims) == 1
 
 
-def test_t6_stage7_allows_related_party_disclosure_and_fpt_long_chau_brand_without_cross_laundering() -> None:
-    """Verify exact fixes for B1_FPT (`Doanh thu từ FRT ... [C1]` in FPT's BCTC) and B3_FRT (`FPT Long Châu`)."""
+def test_t6_stage7_allows_related_party_disclosure_and_kg_subsidiary_brand_without_cross_laundering() -> None:
+    """Verify generic KG-driven subsidiary brand resolution (`AAA RetailChain` -> `BBB`) with 0 hardcoded brands."""
     sections = {
         "C1": {
-            "ticker": "FPT",
-            "doc_id": "d-fpt",
+            "ticker": "AAA",
+            "doc_id": "d-aaa",
             "page_from": 38,
             "heading": "Giao dịch bên liên quan",
-            "content": "Bán hàng hóa và dịch vụ cho Công ty CP Bán lẻ Kỹ thuật số FPT (FRT): 535.438.239.866 đồng.",
+            "content": "Bán hàng hóa và dịch vụ cho Công ty CP Bán lẻ Kỹ thuật số BBB (BBB): 535.438.239.866 đồng.",
         },
         "C2": {
-            "ticker": "FRT",
-            "doc_id": "d-frt",
+            "ticker": "BBB",
+            "doc_id": "d-bbb",
             "page_from": 5,
             "heading": "Kết quả kinh doanh 2025",
-            "content": "Lợi nhuận trước thuế hợp nhất đạt 1.219 tỷ đồng, tăng 131,35% dẫn dắt bởi FPT Long Châu.",
+            "content": "Lợi nhuận trước thuế hợp nhất đạt 1.219 tỷ đồng, tăng 131,35% nhờ hệ thống bán lẻ.",
         },
     }
-    # 1) Related-party disclosure in FPT's BCTC mentioning FRT (`535.438.239.866 đồng [C1]`) MUST pass!
+    kg_hops = [
+        GraphHopItem(
+            layer="VALUE_CHAIN",
+            src_label="TICKER:BBB (CTCP Bán lẻ BBB)",
+            relation_type="OWNS_SUBSIDIARY",
+            dst_label="Công ty Cổ phần AAA RetailChain (80.0%)",
+            verification_tier="DOC_ONLY",
+            effective_from="2026-01-01",
+            ownership_pct=80.0,
+        )
+    ]
+    # 1) Related-party disclosure in AAA's BCTC mentioning BBB (`535.438.239.866 đồng [C1]`) MUST pass!
     r1 = verify_numeric_claims_against_evidence(
-        "Doanh thu từ FRT năm 2025 đạt 535.438.239.866 đồng [C1].",
+        "Doanh thu từ BBB năm 2025 đạt 535.438.239.866 đồng [C1].",
         sections_by_cid=sections,
+        graph_hops=kg_hops,
     )
     assert r1.unsupported_claims == []
 
-    # 2) `FPT Long Châu` brand phrase on FRT sentence (`1.219 tỷ đồng [C2]`) MUST bind to FRT (NOT FPT)!
+    # 2) KG-owned subsidiary brand (`AAA RetailChain`, owned by BBB) MUST bind to BBB (NOT parent AAA)!
     r2 = verify_numeric_claims_against_evidence(
-        "Lợi nhuận trước thuế năm 2025 đạt 1.219 tỷ đồng, tăng 131,35% nhờ chuỗi FPT Long Châu [C2].",
+        "Lợi nhuận trước thuế năm 2025 đạt 1.219 tỷ đồng, tăng 131,35% nhờ chuỗi AAA RetailChain [C2].",
         sections_by_cid=sections,
+        graph_hops=kg_hops,
     )
     assert r2.unsupported_claims == []
 
-    # 3) Unrelated cross-ticker laundering (`ACB đạt 1.219 tỷ đồng [C2]` when C2 never mentions ACB) MUST fail!
+    # 3) Unrelated cross-ticker laundering (`CCC đạt 1.219 tỷ đồng [C2]` when C2 never mentions CCC) MUST fail!
     r3 = verify_numeric_claims_against_evidence(
-        "ACB đạt lợi nhuận 1.219 tỷ đồng [C2].",
+        "CCC đạt lợi nhuận 1.219 tỷ đồng [C2].",
         sections_by_cid={
             **sections,
             "C3": {
-                "ticker": "ACB",
-                "doc_id": "d-acb",
+                "ticker": "CCC",
+                "doc_id": "d-ccc",
                 "page_from": 1,
                 "heading": "H",
                 "content": "LNTT đạt 20.000 tỷ.",
             },
         },
+        graph_hops=kg_hops,
     )
     assert len(r3.unsupported_claims) == 1

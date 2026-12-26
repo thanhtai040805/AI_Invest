@@ -31,7 +31,7 @@ from sag_api.core.principal_assertion import VerifiedPrincipal
 from sag_api.db import models as _all_models  # noqa: F401
 from sag_api.db.base import Base
 from sag_api.generation.llm import LLMClient
-from sag_api.research.agent_runner import SentenceStreamGate
+from sag_api.research.brain_common import SentenceStreamGate
 from sag_api.research.chat_orchestrator import (
     ResearchChatOrchestrator,
     RetrievalResult,
@@ -766,11 +766,11 @@ async def test_r0_eighth_axis_and_orchestrator_shadow_vs_incognito_and_cached_co
                     tool_calls=(
                         ToolCall(
                             id="tc-1",
-                            name="search_corporate_filings",
+                            name="read_filings",
                             arguments={
                                 "tickers": ["FPT"],
-                                "bm25_vas_queries": ["doanh thu FPT"],
-                                "dense_semantic_queries": ["doanh thu thuần FPT"],
+                                "vas_terms": ["doanh thu FPT"],
+                                "question": "doanh thu thuần FPT",
                             },
                         ),
                     ),
@@ -822,7 +822,6 @@ async def test_r0_eighth_axis_and_orchestrator_shadow_vs_incognito_and_cached_co
         session_factory=sf,
         llm=_StubModelProvider(),
         retriever=_StubRetriever(),
-        brain_mode="agent_loop",
     )
     _ans, meta_shadow, _evs = await collect_stream_result(
         orch.stream_chat(

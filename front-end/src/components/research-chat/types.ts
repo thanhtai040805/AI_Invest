@@ -13,6 +13,8 @@ export interface InspectorFocus {
   tableId?: string
   calcIndex?: number
   calcId?: string
+  scenIndex?: number
+  scenId?: string
   kgTier?: string
   kgIndex?: number
   memoryBadgeId?: string
@@ -166,6 +168,14 @@ export function badgeToInspectorFocus(badge: AuditBadgeToken, nonce: number): In
       tab: "tables",
       calcIndex: badge.index,
       calcId: badge.refId,
+      nonce,
+    }
+  }
+  if (badge.kind === "scenario") {
+    return {
+      tab: "tables",
+      scenIndex: badge.index,
+      scenId: badge.refId,
       nonce,
     }
   }

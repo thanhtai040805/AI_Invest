@@ -1,12 +1,12 @@
-"""End-to-End Seam Verification for `Unified Adaptive Brain v1.0` (`ARCH_U+`) via `ResearchChatOrchestrator.stream_chat`.
+"""End-to-End Seam Verification for the Single Unified Adaptive Brain via `ResearchChatOrchestrator.stream_chat`.
 
 Verifies real orchestrator integration:
-1. Default `research_brain_mode == "unified_adaptive"` emits `retrieval_mode="UNIFIED_ADAPTIVE_BRAIN"`.
-2. Post-Step-6 / Post-Stage-7 Verified Delivery (Decision #2): `delta` event arrives STRICTLY AFTER
-   Stage 7 `verification` completes (zero unverified draft streamed beforehand, zero raw `<think>`).
-3. `selected_excerpt` (`E4.3`) reaches the model prompt cleanly via `ResearchChatStreamRequest`.
-4. `EnterpriseUnderstandingWorkspace` (`eu_v1`) commits post-Stage-7 and survives Turn 1 -> Turn 2
-   via `story_workspace`, isolating refuted claims so they cannot resurrect.
+1. Single unified brain (no `research_brain_mode`, no legacy brain modules) emits `UNIFIED_ADAPTIVE_BRAIN`.
+2. Invariant system prompt (`messages[0].content` identical across rounds & turns, <= 60% legacy length).
+3. Zero intent/thinking regex symbols remain in `unified_brain.py`.
+4. Pure router-tier thinking policy (including buy/sell phrasing like "bây giờ vào lệnh Hoài phát thì ok kh").
+5. Post-Stage-7 Verified Delivery with 0-LLM deterministic clause pruning preserving warning banners.
+6. `EnterpriseUnderstandingWorkspace` (`eu_v1`) commits post-Stage-7 and survives Turn 1 -> Turn 2.
 """
 
 from __future__ import annotations
@@ -86,7 +86,7 @@ def _principal() -> VerifiedPrincipal:
 async def test_e2e_unified_adaptive_seam_post_stage7_delivery_and_eu_v1_persistence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert settings.research_brain_mode == "unified_adaptive"
+    assert not hasattr(settings, "research_brain_mode")
     # Keep unit E2E deterministic offline (live drex-max-v2 tested separately in live suite)
     monkeypatch.setattr(settings, "decision_provider", "disabled")
 
@@ -99,7 +99,7 @@ async def test_e2e_unified_adaptive_seam_post_stage7_delivery_and_eu_v1_persiste
                 (
                     ToolCall(
                         id="tc-calc-1",
-                        name="run_grounded_calc",
+                        name="run_calc",
                         arguments={
                             "ticker": "HPG",
                             "inputs": {
@@ -137,7 +137,6 @@ async def test_e2e_unified_adaptive_seam_post_stage7_delivery_and_eu_v1_persiste
         session=None,
         llm=model_t1,
         engine_manager=None,
-        brain_mode="unified_adaptive",
     )
     req_t1 = ResearchChatStreamRequest(
         query="Tỷ trọng xuất khẩu HPG thấp (26,35%) thì xuất khẩu đóng góp bao nhiêu vào tăng trưởng doanh thu Q3/2026?",
@@ -211,7 +210,6 @@ async def test_e2e_unified_adaptive_seam_post_stage7_delivery_and_eu_v1_persiste
         session=None,
         llm=model_t2,
         engine_manager=None,
-        brain_mode="unified_adaptive",
     )
     req_t2 = ResearchChatStreamRequest(
         query="Nhắc lại tỷ lệ đóng góp tăng trưởng xuất khẩu Q3/2026 của HPG?",
@@ -232,8 +230,12 @@ async def test_e2e_unified_adaptive_seam_post_stage7_delivery_and_eu_v1_persiste
     )
     t2_events = [ev async for ev in orch_t2.stream_chat(req_t2, principal=_principal())]
     assert any(ev == "done" for ev, _ in t2_events)
-    assert model_t2.requests[0].metadata.get("enable_thinking") is False
-    assert not any(ev == "thought" and p.get("kind") == "reasoning" for ev, p in t2_events)
+    # Router disabled -> fallback_used=True -> defaults to standard_2_3_steps (thinking ON, budget 600)
+    assert model_t2.requests[0].metadata.get("enable_thinking") is True
+    assert model_t2.requests[0].metadata.get("thinking_budget") == 600
+    # Invariant system prompt: Turn 1 Round 1 == Turn 1 Round 2 == Turn 2 Round 1!
+    assert model_t1.requests[0].messages[0].content == model_t1.requests[1].messages[0].content
+    assert model_t1.requests[0].messages[0].content == model_t2.requests[0].messages[0].content
     t2_prompt = str(model_t2.requests[0].messages[1].content)
     assert '<ENTERPRISE_UNDERSTANDING ticker="HPG"' in t2_prompt
     assert "45.75%" in t2_prompt
@@ -304,7 +306,7 @@ async def test_e2e_unified_adaptive_get_macro_context_tool_does_not_crash_stream
                 (
                     ToolCall(
                         id="tc-macro-1",
-                        name="get_macro_context",
+                        name="world_context",
                         arguments={"tickers": "KLB", "macro_factor": "vninbr_interbank_rate"},
                     ),
                 ),
@@ -323,7 +325,6 @@ async def test_e2e_unified_adaptive_get_macro_context_tool_does_not_crash_stream
         engine_manager=None,
         core_reader=_FakeMacroCoreReader(),  # type: ignore[arg-type]
         kg_store=_FakeMacroKGStore(),  # type: ignore[arg-type]
-        brain_mode="unified_adaptive",
     )
     req_found = ResearchChatStreamRequest(
         query="Phân tích ngân hàng Kiên Long trong bối cảnh lãi suất hiện tại",
@@ -334,13 +335,13 @@ async def test_e2e_unified_adaptive_get_macro_context_tool_does_not_crash_stream
     events_found = [ev async for ev in orch_found.stream_chat(req_found, principal=_principal())]
     assert not any(ev == "error" for ev, _ in events_found)
     done_found = next(p for ev, p in events_found if ev == "done")
-    tool_results = [p for ev, p in events_found if ev == "tool_result" and p.get("tool") == "get_macro_context"]
+    tool_results = [p for ev, p in events_found if ev == "tool_result" and p.get("tool") == "world_context"]
     assert len(tool_results) == 1
     assert tool_results[0]["status"] == "done"
     assert "bối cảnh vĩ mô" in tool_results[0]["summary"].lower()
     # Scalar "KLB" must NOT be character-split into ["K", "L", "B"]
     assert tool_results[0]["tickers"] == ["KLB"]
-    assert any(t.get("tool") == "get_macro_context" and t.get("tickers") == ["KLB"] for t in done_found["metadata"]["tool_traces"])
+    assert any(t.get("tool") == "world_context" and t.get("tickers") == ["KLB"] for t in done_found["metadata"]["tool_traces"])
     assert any(h.get("layer") == "MACRO" and "VCB" in str(h.get("dst_label")) for h in done_found["metadata"]["graph_hops"])
 
     # Case B: NOT_FOUND path (no core_reader / empty macro tape) must also complete cleanly without crashing
@@ -351,7 +352,7 @@ async def test_e2e_unified_adaptive_get_macro_context_tool_does_not_crash_stream
                 (
                     ToolCall(
                         id="tc-macro-2",
-                        name="get_macro_context",
+                        name="world_context",
                         arguments={"macro_factor": "vninbr_interbank_rate"},
                     ),
                 ),
@@ -365,12 +366,11 @@ async def test_e2e_unified_adaptive_get_macro_context_tool_does_not_crash_stream
         llm=model_empty,
         engine_manager=None,
         core_reader=None,
-        brain_mode="unified_adaptive",
     )
     events_empty = [ev async for ev in orch_empty.stream_chat(req_found, principal=_principal())]
     assert any(ev == "done" for ev, _ in events_empty)
     assert not any(ev == "error" for ev, _ in events_empty)
-    empty_tool_results = [p for ev, p in events_empty if ev == "tool_result" and p.get("tool") == "get_macro_context"]
+    empty_tool_results = [p for ev, p in events_empty if ev == "tool_result" and p.get("tool") == "world_context"]
     assert len(empty_tool_results) == 1
     assert empty_tool_results[0]["status"] == "done"
     assert empty_tool_results[0].get("returned_count") == 0
@@ -384,7 +384,7 @@ def test_all_unified_brain_tools_start_and_outcome_formatters_and_malformed_args
     from sag_api.research.unified_brain import _build_natural_tool_outcome, _build_natural_tool_start
 
     all_tools = build_unified_brain_tools()
-    assert len(all_tools) >= 13
+    assert len(all_tools) == 8, f"Expected K4 <= 8 consolidated tools, got {len(all_tools)}"
 
     for tool in all_tools:
         name = tool.spec.name
@@ -417,7 +417,7 @@ def test_all_unified_brain_tools_start_and_outcome_formatters_and_malformed_args
         assert isinstance(s_label, str) and s_label
         assert isinstance(s_preview, str)
         assert s_tks == ["KLB"], f"{name} split scalar ticker into {s_tks}"
-        if name in {"search_corporate_filings", "hydrate_financial_tables"}:
+        if name in {"read_filings", "search_corporate_filings", "hydrate_financial_tables"}:
             assert s_slots == ["BCTN_CORE"], f"{name} split scalar slot into {s_slots}"
         else:
             assert all(len(s) > 1 for s in s_slots), f"{name} split scalar slot into {s_slots}"
@@ -504,53 +504,114 @@ async def test_unified_brain_step6_audit_handles_scalar_issues_and_db_aliases_re
         ctx=ctx_collision,
     ) == []
 
-    # 2. Step-6 semantic audit with non-list `issues` JSON (int) + fix_guidance executes repair cleanly
+    # 2. Verify zero Step-6 LLM audit / repair calls occur (single pass, no extra LLM burn)
     long_draft = (
         "Doanh thu tăng trưởng mạnh nhờ biên gộp cải thiện đáng kể trong quý gần nhất trên toàn bộ mảng kinh doanh "
-        "cốt lõi, tạo nền tảng lợi nhuận vững chắc cho giai đoạn tiếp theo và củng cố vị thế dẫn đầu thị trường "
-        "với dòng tiền ổn định hơn nhiều so với cùng kỳ năm trước."
+        "cốt lõi, tạo nền tảng lợi nhuận vững chắc cho giai đoạn tiếp theo và củng cố vị thế thị trường."
     )
-    model_audit = _E2EScriptedModel(
-        turns=[
-            (long_draft, (), ""),
-            ('{"verdict": "NEEDS_REPAIR", "issues": 123, "fix_guidance": "Giữ giọng trung tính"}', (), ""),
-            ("Doanh thu và lợi nhuận có tín hiệu tích cực nhưng cần đối chiếu thêm thuyết minh.", (), ""),
-        ]
-    )
+    model_single = _E2EScriptedModel(turns=[(long_draft, (), "")])
     orch = ResearchChatOrchestrator(
         session=None,
-        llm=model_audit,
+        llm=model_single,
         engine_manager=None,
-        brain_mode="unified_adaptive",
     )
     req = ResearchChatStreamRequest(
         query="Có đúng không khi cho rằng doanh thu tăng mạnh nhờ biên gộp?",
-        session_id="sess-audit-scalar-1",
+        session_id="sess-no-step6-1",
         as_of_date=date(2026, 12, 8),
         memory_mode="incognito",
     )
     events = [ev async for ev in orch.stream_chat(req, principal=_principal())]
-    assert len(model_audit.requests) == 3, "Expected draft -> Step 6 audit -> Step 6 repair turns"
+    assert len(model_single.requests) == 1, "Step-6 LLM semantic audit must be removed (1 call total)"
     assert any(ev == "done" for ev, _ in events)
     assert not any(ev == "error" for ev, _ in events)
 
-    # 3. Step-6 semantic audit with malformed non-str `issues: 123` and NO fix_guidance must skip blank repair turn
-    model_audit_blank = _E2EScriptedModel(
+
+def test_p2_zero_legacy_brains_zero_intent_regexes_and_compact_invariant_prompt() -> None:
+    """Layer 2 contract: K2 = 0 (zero intent/gating regexes), K3 = 1 (single brain), invariant compact prompt."""
+    import importlib
+
+    from sag_api.research import unified_brain as ub
+
+    banned_regex_symbols = (
+        "_BUY_SELL_TIMING_RE",
+        "_DEEP_THINKING_TASK_ACTIONS",
+        "_DEEP_ANALYTICAL_CUE_RE",
+        "_MACRO_CUE_RE",
+        "_HEDGE_PATTERNS",
+        "_HIGH_RISK_SEMANTIC_RE",
+        "_COUNTER_ARG_RE",
+        "_LIGHT_FACT_TOOL_NAMES",
+        "_SIMPLE_SCREEN_TOOL_NAMES",
+        "should_run_semantic_audit",
+    )
+    for sym in banned_regex_symbols:
+        assert not hasattr(ub, sym), f"Banned regex/gating symbol still present: unified_brain.{sym}"
+
+    deleted_legacy_modules = (
+        "sag_api.research.brief",
+        "sag_api.research.brief_executor",
+        "sag_api.research.brief_synthesizer",
+        "sag_api.research.agent_runner",
+        "sag_api.research.playbooks",
+        "sag_api.research.story_architect",
+    )
+    for mod_name in deleted_legacy_modules:
+        with pytest.raises(ModuleNotFoundError):
+            importlib.import_module(mod_name)
+
+    prompt = ub.build_unified_system_prompt()
+    assert len(prompt) <= 3200, f"System prompt too long for cache-friendly target: {len(prompt)} chars"
+    assert "Không khuyến nghị mua/bán" in prompt
+
+
+@pytest.mark.asyncio
+async def test_p2_buy_sell_query_hoai_phat_keeps_thinking_on_and_respects_call_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Layer 3 contract: 'bây giờ vào lệnh Hoài phát thì ok kh' MUST get enable_thinking=True,
+    disclaimer guidance from router (no buy/sell regex gate), and llm_calls <= max_rounds + 1.
+    """
+    async def _fake_router(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        del args, kwargs
+        return {
+            "domain_class": "stock_research_data",
+            "task_action": "company_analysis",
+            "reasoning_budget_tier": "light_1_2_steps",
+            "ambiguity_and_guard": "investment_advice_disclaimer",
+            "attach_investment_disclaimer": True,
+            "is_short_circuit": False,
+            "eval_eligible": True,
+            "confidence": 0.91,
+        }
+
+    monkeypatch.setattr("sag_api.services.decision_router.aroute_research_query", _fake_router)
+    model = _E2EScriptedModel(
         turns=[
-            (long_draft, (), ""),
-            ('{"verdict": "NEEDS_REPAIR", "issues": 123}', (), ""),
-            ("SHOULD NOT BE CALLED", (), ""),
+            (
+                "AIInvest không đưa khuyến nghị mua/bán ngắn hạn hay giá mục tiêu. "
+                "Về nền tảng, doanh nghiệp đang ở giai đoạn mở rộng công suất và cần theo dõi biên gộp theo chu kỳ thép.",
+                (),
+                "Người dùng hỏi thời điểm vào lệnh Hòa Phát; cần từ chối khuyến nghị mua/bán và phân tích vị thế nền tảng.",
+            )
         ]
     )
-    orch_blank = ResearchChatOrchestrator(
-        session=None,
-        llm=model_audit_blank,
-        engine_manager=None,
-        brain_mode="unified_adaptive",
+    orch = ResearchChatOrchestrator(session=None, llm=model, engine_manager=None)
+    req = ResearchChatStreamRequest(
+        query="bây giờ vào lệnh Hoài phát thì ok kh",
+        session_id="sess-hoai-phat-p2",
+        ticker="HPG",
+        as_of_date=date(2026, 12, 24),
+        memory_mode="incognito",
     )
-    events_blank = [ev async for ev in orch_blank.stream_chat(req, principal=_principal())]
-    assert len(model_audit_blank.requests) == 2, "Must skip repair when both issues and fix_guidance are empty"
-    assert any(ev == "done" for ev, _ in events_blank)
+    events = [ev async for ev in orch.stream_chat(req, principal=_principal())]
+    done = next(p for ev, p in events if ev == "done")
+    assert len(model.requests) == 1
+    assert model.requests[0].metadata.get("enable_thinking") is True
+    assert model.requests[0].metadata.get("thinking_budget") == 300
+    assert "[LƯU Ý TUÂN THỦ]" in str(model.requests[0].messages[1].content)
+    assert "không đưa khuyến nghị mua/bán" in done["answer"].lower()
+    assert done["metadata"]["telemetry"]["agent_turns"] <= 3  # light_1_2_steps max_rounds=2 -> <= 3 calls
 
 
 @pytest.mark.asyncio

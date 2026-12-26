@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useRef } from "react"
-import { AlertOctagon, BarChart3, Calculator, CheckCircle2, ChevronDown, Table2 } from "lucide-react"
+import { AlertOctagon, BarChart3, Calculator, CheckCircle2, ChevronDown, GitBranch, Table2 } from "lucide-react"
 import { Pill } from "@/components/ui"
 import {
   cleanCalcDescription,
@@ -13,6 +13,7 @@ import {
   splitCalcSummaryItems,
   type CalculatorTrace,
   type HydratedTable,
+  type ScenarioTrace,
   type ScreeningResultRow,
 } from "@/lib/api/researchChat"
 import type { InspectorFocus } from "./types"
@@ -61,6 +62,13 @@ function calcMatchesFocus(calc: CalculatorTrace, idx: number, focus: InspectorFo
   return false
 }
 
+function scenMatchesFocus(scen: ScenarioTrace, idx: number, focus: InspectorFocus | null): boolean {
+  if (!focus || focus.tab !== "tables") return false
+  if (focus.scenId && scen.scen_id?.toUpperCase() === focus.scenId.toUpperCase()) return true
+  if (focus.scenIndex != null && idx + 1 === focus.scenIndex) return true
+  return false
+}
+
 function formatRatioPct(val: unknown): string {
   if (typeof val !== "number" || !Number.isFinite(val)) return "—"
   return `${(val * 100).toFixed(2)}%`
@@ -74,19 +82,28 @@ function formatRatioMult(val: unknown): string {
 export function InspectorTablesCalcTab({
   tables,
   calculators,
+  scenarios = [],
   screeningResults = [],
   focus,
 }: {
   tables: HydratedTable[]
   calculators: CalculatorTrace[]
+  scenarios?: ScenarioTrace[]
   screeningResults?: ScreeningResultRow[]
   focus: InspectorFocus | null
 }) {
   const tableRefs = useRef<Record<string, HTMLDivElement | null>>({})
   const calcRefs = useRef<Record<string, HTMLDivElement | null>>({})
+  const scenRefs = useRef<Record<string, HTMLDivElement | null>>({})
 
   useEffect(() => {
     if (!focus || focus.tab !== "tables") return
+    const sIdx = scenarios.findIndex((s, i) => scenMatchesFocus(s, i, focus))
+    if (sIdx >= 0) {
+      const k = scenarios[sIdx].scen_id || `scen-${sIdx}`
+      scenRefs.current[k]?.scrollIntoView({ behavior: "smooth", block: "nearest" })
+      return
+    }
     const tblIdx = tables.findIndex((t, i) => tableMatchesFocus(t, i, focus))
     if (tblIdx >= 0) {
       const k = tables[tblIdx].table_id || `tbl-${tblIdx}`
@@ -98,12 +115,12 @@ export function InspectorTablesCalcTab({
       const k = calculators[cIdx].calc_id || `calc-${cIdx}`
       calcRefs.current[k]?.scrollIntoView({ behavior: "smooth", block: "nearest" })
     }
-  }, [focus, tables, calculators])
+  }, [focus, tables, calculators, scenarios])
 
-  if (tables.length === 0 && calculators.length === 0 && screeningResults.length === 0) {
+  if (tables.length === 0 && calculators.length === 0 && scenarios.length === 0 && screeningResults.length === 0) {
     return (
       <div className="py-12 text-center text-[13px] text-muted">
-        Chưa có bảng 2D hydrated, bảng sàng lọc định lượng hoặc phép tính Python Calculator nào trong câu trả lời này.
+        Chưa có bảng 2D hydrated, bảng sàng lọc định lượng, kịch bản độ nhạy hoặc phép tính Python Calculator nào trong câu trả lời này.
       </div>
     )
   }
@@ -171,6 +188,128 @@ export function InspectorTablesCalcTab({
           </div>
         </div>
       )}
+      {/* Section 0.5: Scenario & Sensitivity Traces (Explicit Assumptions) */}
+      {scenarios.length > 0 && (
+        <div className="space-y-2.5">
+          <div className="flex items-center gap-1.5 text-[11.5px] font-semibold uppercase tracking-[0.08em] text-muted">
+            <GitBranch className="h-3.5 w-3.5 text-ceiling" aria-hidden="true" />
+            <span>Kịch bản &amp; Độ nhạy — Giả định tường minh ({scenarios.length})</span>
+          </div>
+
+          {scenarios.map((scen, idx) => {
+            const key = scen.scen_id || `scen-${idx}`
+            const highlighted = scenMatchesFocus(scen, idx, focus)
+            const inputs = normalizeCalculatorInputs(scen.inputs)
+            const assumptions = Array.isArray(scen.assumptions) ? scen.assumptions : []
+            const cleanTitle = cleanCalcDescription(scen.description, key)
+
+            return (
+              <div
+                key={key}
+                ref={(el) => {
+                  scenRefs.current[key] = el
+                }}
+                className={`rounded-[9px] border p-3.5 space-y-2.5 overflow-hidden transition-all ${
+                  highlighted
+                    ? "border-ceiling bg-ceiling/8 ring-2 ring-ceiling/25"
+                    : "border-ceiling/30 bg-surface"
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2 min-w-0">
+                  <div className="flex items-start gap-2 min-w-0">
+                    <span className="shrink-0 pt-0.5">
+                      <Pill tone="ceiling">
+                        <span className="font-mono">{scen.scen_id || `SCEN-${idx + 1}`}</span>
+                      </Pill>
+                    </span>
+                    <span className="text-[13px] font-semibold text-ink leading-snug break-words min-w-0">
+                      {cleanTitle}
+                    </span>
+                  </div>
+                  {scen.formatted && (
+                    <div className="shrink-0 font-mono text-[14px] font-bold text-ceiling tnum whitespace-nowrap">
+                      {scen.formatted}
+                    </div>
+                  )}
+                </div>
+
+                {scen.formula && (
+                  <div className="rounded-[6px] border border-line bg-paper px-2.5 py-1.5 font-mono text-[11.5px] text-ink overflow-x-auto whitespace-nowrap">
+                    {scen.formula}
+                  </div>
+                )}
+
+                {assumptions.length > 0 && (
+                  <div className="rounded-[7px] border border-ceiling/25 bg-ceiling/5 overflow-hidden">
+                    <div className="px-2.5 py-1.5 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-ceiling border-b border-ceiling/20">
+                      Bảng giả định đầu vào
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full border-collapse text-[11.5px]">
+                        <thead>
+                          <tr className="border-b border-ceiling/15 bg-paper/70">
+                            <th className="px-2.5 py-1.5 text-left font-semibold text-ink whitespace-nowrap">Biến</th>
+                            <th className="px-2.5 py-1.5 text-right font-semibold text-ink whitespace-nowrap">Giá trị</th>
+                            <th className="px-2.5 py-1.5 text-left font-semibold text-ink">Cơ sở / Lý do</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-ceiling/15">
+                          {assumptions.map((a, aIdx) => (
+                            <tr key={`${key}-a-${aIdx}`}>
+                              <td className="px-2.5 py-1.5 font-mono text-ink whitespace-nowrap">{a.name}</td>
+                              <td className="px-2.5 py-1.5 text-right font-mono font-semibold text-ceiling tnum whitespace-nowrap">
+                                {Number.isFinite(a.value) ? a.value.toLocaleString("vi-VN", { maximumFractionDigits: 4 }) : "—"}
+                              </td>
+                              <td className="px-2.5 py-1.5 text-secondary leading-snug">{a.rationale}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                {inputs.length > 0 && (
+                  <details className="group rounded-[7px] border border-line/80 bg-soft/35">
+                    <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] font-medium text-secondary hover:text-ink">
+                      <span>Tham số gốc của kịch bản ({inputs.length})</span>
+                      <ChevronDown
+                        className="h-3.5 w-3.5 shrink-0 transition-transform group-open:rotate-180"
+                        aria-hidden="true"
+                      />
+                    </summary>
+                    <div className="border-t border-line/70 p-2 flex flex-col gap-1">
+                      {inputs.map((inp) => {
+                        const fmt = formatCalcInputValue(inp.value, {
+                          unit: inp.unit,
+                          name: inp.name,
+                        })
+                        return (
+                          <div
+                            key={inp.name}
+                            className="flex items-baseline justify-between gap-3 rounded-[5px] bg-paper/80 px-2 py-1 text-[11.5px] min-w-0 overflow-hidden"
+                          >
+                            <span title={inp.name} className="text-secondary truncate min-w-0">
+                              {formatCalcInputLabel(inp.name)}
+                            </span>
+                            <span
+                              title={fmt.fullTitle}
+                              className="shrink-0 font-mono font-semibold text-ink tnum whitespace-nowrap"
+                            >
+                              {fmt.display}
+                            </span>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </details>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      )}
+
       {/* Section 1: Verified Quantitative & Financial Calculation Traces */}
       {calculators.length > 0 && (
         <div className="space-y-2.5">

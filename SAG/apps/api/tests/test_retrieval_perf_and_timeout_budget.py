@@ -597,7 +597,6 @@ async def test_unified_brain_enforces_per_tool_timeout_and_recovers_cleanly(
         ctx=ctx,
         route_decision={"task_action": "deep_analysis"},
         explicit_tickers=["GEX"],
-        enable_semantic_audit=False,
     )
     elapsed = time.perf_counter() - t0
     assert elapsed < 1.0, f"Per-tool timeout was NOT enforced (took {elapsed:.2f}s)"
@@ -672,7 +671,6 @@ async def test_unified_brain_soft_wrap_up_triggers_before_overall_timeout(
         ctx=ctx,
         route_decision={"task_action": "deep_moat_thesis", "reasoning_budget_tier": "deep_4_6_steps"},
         explicit_tickers=["GEX"],
-        enable_semantic_audit=False,
         overall_timeout_seconds=0.80,
     )
     assert "hoàn chỉnh trong giới hạn ngân sách thời gian" in res.outcome.answer_text
@@ -724,7 +722,6 @@ async def test_unified_brain_model_turn_timeout_rescues_with_tool_free_synthesis
         ctx=ctx,
         route_decision={"task_action": "deep_moat_thesis", "reasoning_budget_tier": "deep_4_6_steps"},
         explicit_tickers=["GEX"],
-        enable_semantic_audit=False,
         overall_timeout_seconds=0.8,
     )
     elapsed = time.perf_counter() - t0
@@ -805,7 +802,6 @@ async def test_unified_brain_short_circuits_tool_at_reserve_floor_and_preserves_
         ctx=ctx,
         route_decision={"task_action": "deep_moat_thesis", "reasoning_budget_tier": "deep_4_6_steps"},
         explicit_tickers=["GEX"],
-        enable_semantic_audit=False,
         overall_timeout_seconds=0.80,
     )
     assert tool_invoked == 1
@@ -890,7 +886,6 @@ async def test_unified_brain_tool_short_circuit_protects_synthesis_reserve(
         route_decision={"task_action": "deep_moat_thesis", "reasoning_budget_tier": "deep_4_6_steps"},
         explicit_tickers=["GEX"],
         on_tool_call=_consume_budget_before_tool,
-        enable_semantic_audit=False,
         overall_timeout_seconds=0.80,
     )
     elapsed = time.perf_counter() - t0
@@ -930,7 +925,6 @@ async def test_stream_via_unified_agent_cancels_agent_task_on_early_close(
         session=None,
         llm=_HangingModel(),
         engine_manager=None,
-        brain_mode="unified_adaptive",
     )
     req = ResearchChatStreamRequest(
         query="Phân tích GEX",

@@ -19,11 +19,12 @@ Design Principles (referencing `@cloudflare/codemode` Progressive Discovery + Sa
 from __future__ import annotations
 
 import ast
+import math
 import re
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from sag_api.research.calculator import (
     SAFE_FUNCTIONS,
@@ -72,14 +73,14 @@ PROOF_SKILLS_REGISTRY: dict[str, ProofSkillSpec] = {
         compact_hint=(
             "Phân biệt liên doanh (<50% sở hữu, phương pháp vốn chủ) với công ty con hợp nhất 100%; không tự đặt biên lợi nhuận khi khuyết số."
         ),
-        keywords=("lien doanh", "lien ket", "so huu", "ty trong", "dong gop", "loi nhuan", "jv", "stake", "erablue"),
+        keywords=("lien doanh", "lien ket", "so huu", "ty trong", "dong gop", "loi nhuan", "jv", "stake"),
         detailed_guide=(
             "Skill `portfolio_role_and_jv_sizing`: Tránh đánh đồng 100% doanh thu liên doanh "
             "với lợi nhuận thuộc cổ đông mẹ.\n"
             "- Liên doanh (<50% sở hữu) hạch toán theo phương pháp vốn chủ sở hữu: chỉ ghi nhận tỷ lệ % lợi nhuận/lỗ "
             "vào dòng Lãi/lỗ liên doanh liên kết, KHÔNG hợp nhất doanh thu.\n"
             "- Quy đổi quy mô quy thuộc khi đủ đầu vào nguồn: `jv_rev_usd * fx_usd_vnd * parent_stake`.\n"
-            "- QUY TẮC D1: TUYỆT ĐỐI KHÔNG tự chọn biên lợi nhuận giả định (như 2,5%–4,5%) khi doanh nghiệp "
+            "- QUY TẮC D1: TUYỆT ĐỐI KHÔNG tự chọn biên lợi nhuận giả định khi doanh nghiệp "
             "không công bố biên ròng riêng; chỉ dùng biên do nguồn SAG hoặc người dùng cung cấp tường minh, "
             "hoặc tính ngưỡng lợi nhuận/biên cần đạt từ các đầu vào có nguồn và nêu rõ biến còn thiếu."
         ),
@@ -252,6 +253,7 @@ class CodeModeExecutionResult:
     ticker: str
     values: dict[str, float] = field(default_factory=dict)
     calc_traces: list[dict[str, Any]] = field(default_factory=list)
+    scenario_traces: list[dict[str, Any]] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
 
@@ -443,11 +445,56 @@ class StoryProofCodeMode:
     def execute_script(
         self,
         steps: Sequence[Mapping[str, Any]],
+        *,
+        mode: Literal["fact", "scenario"] = "fact",
+        assumptions: Sequence[Mapping[str, Any]] = (),
+        scenario_id_offset: int = 0,
     ) -> CodeModeExecutionResult:
-        """Execute up to 12 sequential steps inside GroundedCodeMode v2 AST-whitelisted sandbox."""
+        """Execute up to 12 sequential steps inside GroundedCodeMode v2 AST-whitelisted sandbox.
+
+        - `mode="fact"`: strictly grounded historical/fact calculation emitting `[CALC-n]` traces.
+        - `mode="scenario"`: explicit sensitivity/scenario calculation requiring at least one declared
+          assumption `{name, value, rationale}`; declared assumptions are admitted into the sandbox
+          variable table and grounded constant pool, emitting `[SCEN-n]` traces while STILL blocking
+          any undeclared arbitrary constant (`REJECTED_UNGROUNDED_CONSTANT`).
+        """
+        eff_mode: Literal["fact", "scenario"] = "scenario" if str(mode or "fact").strip().lower() == "scenario" else "fact"
         res = CodeModeExecutionResult(ticker=self.ticker, values=dict(self.variables))
         valid_styles: set[str] = {"percent", "signed_percent", "bps", "number", "ratio"}
         grounded_pool: list[float] = list(res.values.values())
+
+        valid_assumptions: list[dict[str, Any]] = []
+        assumption_names: set[str] = set()
+        if eff_mode == "scenario":
+            for raw_a in assumptions or ():
+                if not isinstance(raw_a, Mapping):
+                    continue
+                a_name = str(raw_a.get("name") or "").strip()
+                a_val = raw_a.get("value")
+                a_rat = str(raw_a.get("rationale") or "").strip()
+                if not a_name or not a_name.isidentifier() or a_name.startswith("_"):
+                    res.errors.append(f"ERROR_INVALID_SCENARIO_ASSUMPTION: tên biến giả định không hợp lệ ({a_name!r}).")
+                    continue
+                if isinstance(a_val, bool) or not isinstance(a_val, (int, float)) or not math.isfinite(float(a_val)):
+                    res.errors.append(f"ERROR_INVALID_SCENARIO_ASSUMPTION: giá trị giả định '{a_name}' phải là số hữu hạn.")
+                    continue
+                if not a_rat:
+                    res.errors.append(f"ERROR_INVALID_SCENARIO_ASSUMPTION: giả định '{a_name}' bắt buộc có lý do (rationale).")
+                    continue
+                fv = float(a_val)
+                valid_assumptions.append({"name": a_name, "value": fv, "rationale": a_rat})
+                assumption_names.add(a_name)
+                res.values[a_name] = fv
+                grounded_pool.append(fv)
+
+            if not valid_assumptions:
+                res.errors.append(
+                    "ERROR_MISSING_SCENARIO_ASSUMPTIONS: chế độ 'scenario' bắt buộc khai báo ít nhất 1 giả định "
+                    "hợp lệ dạng {name, value, rationale}."
+                )
+                return res
+
+        scen_offset = max(0, int(scenario_id_offset))
 
         for idx, raw_step in enumerate(steps[:12], start=1):
             if not isinstance(raw_step, Mapping):
@@ -479,7 +526,8 @@ class StoryProofCodeMode:
                 ungrounded = [c for c in consts if not _matches_grounded_pool(float(c), grounded_pool)]
                 if ungrounded:
                     res.errors.append(
-                        f"REJECTED_UNGROUNDED_CONSTANT ({var_name}): hằng số {ungrounded} không tồn tại trong nguồn."
+                        f"REJECTED_UNGROUNDED_CONSTANT ({var_name}): hằng số {ungrounded} không tồn tại trong nguồn"
+                        + (" hoặc bảng giả định đã khai báo." if eff_mode == "scenario" else ".")
                     )
                     continue
 
@@ -496,7 +544,7 @@ class StoryProofCodeMode:
             if fmt_style in ("percent", "signed_percent") and _is_already_scaled_times_100(formula):
                 effective_formula = f"({formula}) / 100"
 
-            # 5. Absolute-difference percent unit guard (calibrated E4b: |x| > 1.0 with NO division -> coerce to number)
+            # 5. Absolute-difference percent unit guard (|x| > 1.0 with NO division -> coerce to number)
             effective_fmt: FormatStyle = fmt_style
             unit_coerced = False
             if fmt_style in ("percent", "signed_percent") and not _has_division_or_ratio_call(effective_formula):
@@ -515,13 +563,17 @@ class StoryProofCodeMode:
                 except CalculatorError:
                     pass
 
-            cid = f"CALC-{self._offset + len(res.calc_traces) + 1}"
+            badge_id = (
+                f"SCEN-{scen_offset + len(res.scenario_traces) + 1}"
+                if eff_mode == "scenario"
+                else f"CALC-{self._offset + len(res.calc_traces) + 1}"
+            )
             try:
                 trace = self._calc.evaluate(
                     formula=effective_formula,
                     inputs=step_inputs,
                     description=desc,
-                    calc_id=cid,
+                    calc_id=badge_id,
                     format_style=effective_fmt,
                     allow_mixed_currencies=True,
                 )
@@ -539,6 +591,8 @@ class StoryProofCodeMode:
                 entry = dict(inp_v) if isinstance(inp_v, Mapping) else {"value": inp_v}
                 if isinstance(entry.get("value"), (int, float)):
                     entry.setdefault("unit", _infer_input_unit(str(inp_k), float(entry["value"])))
+                if str(inp_k) in assumption_names:
+                    entry["source"] = "SCENARIO_ASSUMPTION"
                 enriched_inputs[str(inp_k)] = entry
             for c_idx, c_val in enumerate(_extract_formula_constants(formula), start=1):
                 enriched_inputs[f"param_{c_idx}"] = {
@@ -550,10 +604,20 @@ class StoryProofCodeMode:
             td["var_name"] = var_name
             td["format_style"] = effective_fmt
             td["unit_coerced"] = unit_coerced
-            td["source"] = "CODEMODE_PROOF_SANDBOX"
-            res.calc_traces.append(td)
+            td["mode"] = eff_mode
 
-        # Propagate computed intermediate variables back to instance for cross-round chaining
-        self.variables.update(res.values)
-        self._offset += len(res.calc_traces)
+            if eff_mode == "scenario":
+                td.pop("calc_id", None)
+                td["scen_id"] = badge_id
+                td["assumptions"] = list(valid_assumptions)
+                td["source"] = "SCENARIO_SANDBOX"
+                res.scenario_traces.append(td)
+            else:
+                td["source"] = "CODEMODE_PROOF_SANDBOX"
+                res.calc_traces.append(td)
+
+        # Only propagate grounded fact outputs back to `self.variables` (never leak scenario assumptions into fact mode!)
+        if eff_mode == "fact":
+            self.variables.update(res.values)
+            self._offset += len(res.calc_traces)
         return res

@@ -276,40 +276,44 @@ def test_interleaved_thinking_agent_message_gate_scrubber_and_chunk_splitter() -
     )
     assert restored.reasoning_content == msg.reasoning_content
 
-    # 2. Tier-1 Hybrid Thinking Gate routes narrow facts OFF and deep/analytical/excerpt turns ON
-    assert resolve_initial_thinking_mode(
-        query="Xin chào", route_decision={"is_short_circuit": True}
-    ) == (False, "short_circuit")
-    assert resolve_initial_thinking_mode(
-        query="Vay ngắn hạn MWG Q3/2026 là bao nhiêu?",
-        route_decision={"task_action": "fact_lookup", "reasoning_budget_tier": "fast_1_step"},
-    ) == (False, "narrow_fact_lookup")
-    assert resolve_initial_thinking_mode(
-        query="Phân tích MWG giúp tôi nhé",
-        route_decision={"task_action": "deep_moat_thesis", "reasoning_budget_tier": "deep_4_6_steps"},
-    )[0] is True
-    assert resolve_initial_thinking_mode(
-        query="Có chắc là BHX gánh tăng trưởng không, hay thực tế DMX mới là trụ cột?",
-        route_decision={"task_action": "fact_lookup", "reasoning_budget_tier": "standard_2_3_steps"},
-    ) == (True, "counter_argument")
-    assert resolve_initial_thinking_mode(
-        query="có hãy sâu hơn nhé",
-        route_decision={"task_action": "follow_up", "reasoning_budget_tier": "standard_2_3_steps"},
-    ) == (True, "analytical_cue")
-    assert resolve_initial_thinking_mode(
-        query="Giải thích đoạn này giúp tôi",
-        route_decision={"task_action": "follow_up", "reasoning_budget_tier": "standard_2_3_steps"},
-        has_selected_excerpt=True,
-    ) == (True, "selected_excerpt")
-    # Explicit short-term buy/sell timing boundary MUST stay fast & non-thinking even if router guesses deep_moat_thesis
-    assert resolve_initial_thinking_mode(
-        query="Ngày mai có nên mua cổ phiếu MWG không?",
-        route_decision={"task_action": "deep_moat_thesis", "reasoning_budget_tier": "light_1_2_steps"},
-    ) == (False, "buy_sell_boundary")
-    assert resolve_initial_thinking_mode(
-        query="Tìm 5 cổ phiếu có ROE > 20% và P/E < 15",
-        route_decision={"task_action": "screening_ranking", "reasoning_budget_tier": "light_1_2_steps"},
-    ) == (False, "narrow_fact_lookup")
+    # 2. Pure router-tier thinking policy (zero query regex inspection!)
+    from sag_api.research.unified_brain import resolve_reasoning_policy
+
+    assert resolve_reasoning_policy({"is_short_circuit": True}) == (False, 0, 0, "short_circuit")
+    assert resolve_reasoning_policy({"reasoning_budget_tier": "zero_tool"}) == (False, 0, 0, "router:zero_tool")
+    assert resolve_reasoning_policy({"reasoning_budget_tier": "light_1_2_steps"}) == (
+        True,
+        300,
+        2,
+        "router:light_1_2_steps",
+    )
+    assert resolve_reasoning_policy({"reasoning_budget_tier": "standard_2_3_steps"}) == (
+        True,
+        600,
+        3,
+        "router:standard_2_3_steps",
+    )
+    assert resolve_reasoning_policy({"reasoning_budget_tier": "deep_4_6_steps"}) == (
+        True,
+        900,
+        4,
+        "router:deep_4_6_steps",
+    )
+    # Fallback or low confidence -> defaults cleanly to standard_2_3_steps
+    assert resolve_reasoning_policy({"fallback_used": True, "reasoning_budget_tier": "zero_tool"})[:3] == (
+        True,
+        600,
+        3,
+    )
+    assert resolve_reasoning_policy({"confidence": 0.30, "reasoning_budget_tier": "zero_tool"})[:3] == (
+        True,
+        600,
+        3,
+    )
+    assert resolve_initial_thinking_mode(route_decision={"reasoning_budget_tier": "light_1_2_steps"}) == (
+        True,
+        "router:light_1_2_steps",
+    )
 
     # 3. Stream emitter scrubs internal prompt/tool jargon while buffering on word boundaries
     emitter = _ThinkingStreamEmitter(flush_chars=32)
@@ -338,7 +342,7 @@ def test_interleaved_thinking_agent_message_gate_scrubber_and_chunk_splitter() -
 
 
 @pytest.mark.asyncio
-async def test_tier2_mid_turn_thinking_escalation_on_method_load() -> None:
+async def test_no_mid_turn_escalation_and_invariant_system_prompt_across_rounds() -> None:
     from collections.abc import AsyncIterator
     from contextlib import asynccontextmanager
     from datetime import date
@@ -349,7 +353,7 @@ async def test_tier2_mid_turn_thinking_escalation_on_method_load() -> None:
     from sag_api.research.tools.context import ResearchEvidenceLedger, ResearchToolContext
     from sag_api.research.unified_brain import run_unified_adaptive_turn
 
-    class _EscalatingModel:
+    class _MultiRoundModel:
         def __init__(self) -> None:
             self.requests: list[ModelRequest] = []
 
@@ -360,16 +364,28 @@ async def test_tier2_mid_turn_thinking_escalation_on_method_load() -> None:
             self.requests.append(request)
             if len(self.requests) == 1:
                 yield ModelChunk(
+                    reasoning_delta="Kiểm tra cơ cấu biên gộp kỳ gần nhất.",
                     text_delta="",
                     tool_calls=(
                         ToolCall(
                             id="tc-m1",
-                            name="load_analysis_method",
-                            arguments={"method_id": "mix_shift_margin"},
+                            name="run_calc",
+                            arguments={
+                                "ticker": "AAA",
+                                "inputs": {"gp": 20.0, "rev": 100.0},
+                                "steps": [
+                                    {
+                                        "var": "gpm",
+                                        "formula": "safe_div(gp, rev)",
+                                        "description": "Biên gộp",
+                                        "format_style": "percent",
+                                    }
+                                ],
+                            },
                         ),
                     ),
                     finish_reason="tool_calls",
-                    usage=Usage(requests=1, input_tokens=300, output_tokens=40),
+                    usage=Usage(requests=1, input_tokens=300, output_tokens=40, reasoning_tokens=12),
                 )
             else:
                 yield ModelChunk(
@@ -404,24 +420,26 @@ async def test_tier2_mid_turn_thinking_escalation_on_method_load() -> None:
         session_factory=_noop_session,  # type: ignore[arg-type]
         session_ledger=FinancialZeroMemLedger(request_as_of_date=date(2026, 12, 13)),
         evidence=ResearchEvidenceLedger(),
-        available_tickers=frozenset({"MWG"}),
+        available_tickers=frozenset({"AAA"}),
     )
-    model = _EscalatingModel()
+    model = _MultiRoundModel()
     res = await run_unified_adaptive_turn(
-        query="Biên gộp MWG kỳ gần nhất là bao nhiêu?",
+        query="Biên gộp AAA kỳ gần nhất là bao nhiêu?",
         model=model,
         ctx=ctx,
-        route_decision={"task_action": "fact_lookup", "reasoning_budget_tier": "fast_1_step"},
-        explicit_tickers=["MWG"],
-        enable_semantic_audit=False,
+        route_decision={"task_action": "fact_lookup", "reasoning_budget_tier": "light_1_2_steps"},
+        explicit_tickers=["AAA"],
     )
     assert len(model.requests) == 2
-    assert model.requests[0].metadata.get("enable_thinking") is False
+    assert model.requests[0].metadata.get("enable_thinking") is True
+    assert model.requests[0].metadata.get("thinking_budget") == 300
     assert model.requests[1].metadata.get("enable_thinking") is True
+    assert model.requests[1].metadata.get("thinking_budget") == 300
+    assert model.requests[0].messages[0].content == model.requests[1].messages[0].content
     assert res.thinking_enabled is True
-    assert res.thinking_trigger == "mid_turn:complexity_escalation"
-    assert any("THINKING_ESCALATED_MID_TURN" in ev for ev in res.circuit_breaker_events)
-    assert res.outcome.reasoning_tokens == 28
+    assert res.thinking_trigger == "router:light_1_2_steps"
+    assert not any("THINKING_ESCALATED_MID_TURN" in ev for ev in res.circuit_breaker_events)
+    assert res.outcome.reasoning_tokens == 40
     assert any(a.get("kind") == "reasoning" and a.get("status") == "done" for a in res.outcome.activity_log)
 
 
@@ -625,10 +643,9 @@ async def test_macro_and_market_brief_hydrates_calc_traces_and_kg_macro_hops() -
         "unit": "bps",
     }
     assert len(ctx.evidence.graph_hops) == 1
-    assert any(t.spec.name == "get_macro_context" for t in build_unified_brain_tools())
+    assert any(t.spec.name == "world_context" for t in build_unified_brain_tools())
     assert resolve_initial_thinking_mode(
-        query="Lãi suất VNIBOR và tỷ giá USD/VND tác động thế nào tới MWG?",
         route_decision={"task_action": "follow_up", "reasoning_budget_tier": "standard_2_3_steps"},
-    ) == (True, "analytical_cue")
+    ) == (True, "router:standard_2_3_steps")
 
 

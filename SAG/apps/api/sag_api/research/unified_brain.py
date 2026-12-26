@@ -1,33 +1,28 @@
-"""Unified Adaptive Brain v1.0 (`ARCH_U+`) — Single-Head Bounded Research Orchestrator.
+"""Unified Adaptive Brain — Single Bounded Research Orchestrator.
 
-Implements the empirically verified 7-Step Problem-Solving Architecture (`111` live DeepSeek-V4-Flash
-controlled trials: PILOT_24, E3, E2, E4, E4b) mapped cleanly onto the 5 Groups · 18 Skills · 65 Sub-skills:
+Single production brain (no parallel legacy brains, no intent/thinking regex gates, invariant
+cache-friendly system prompt):
 - Step 2 (0-Token Pre-Turn Hydrator): SQL/PIT facts + `EnterpriseUnderstandingWorkspace` +
-  `<SELECTED_EXCERPT>` (`E4.3`) + `PIT Document Manifest` + Conservative 0-Token High-Confidence Skill Pre-Router.
-- Vertical Axis (`LiveWorkingState`): 5-slot intra-turn metacognitive ledger updated in Python after
-  every tool batch (0 LLM tokens), tracking obligations, provenance tags, actions/limits, answer deltas,
-  and prior claims under review.
-- Steps 3–5 (Bounded Single-Head Adaptive Loop): `enable_thinking=False`, parallel tool execution via
-  `asyncio.gather`, progressive Group C method cards (`load_analysis_method`), `GroundedCodeMode v2`
-  (`run_grounded_calc`), and Code-Enforced Circuit Breakers (`MAX_TOOL_ROUNDS=3`, physical stripping of
-  search tools upon `NOT_FOUND` / search budget, duplicate method cap, and 1-shot `Uncertainty-Dig Gate`).
-- Step 6 (Two-Layer Verification): Layer 1 deterministic hygiene + Stage 7 (in `chat_orchestrator.py`),
-  and Layer 2 conditional two-way semantic audit (triggered ONLY for rankings, causal claims,
-  counter-arguments, or contradictions — max 1 local repair).
-- Step 7 (Verified Delivery & Memory Commit): Streams official answer ONLY after Step 6 completes;
-  commits verified `EnterpriseUnderstandingWorkspace` (`eu_v1`) into `story_workspace` (0 DB migration).
+  `<SELECTED_EXCERPT>` + `PIT Document Manifest` + Story Spine + Macro/Market Context.
+- Vertical Axis (`LiveWorkingState`): 5-slot intra-turn ledger updated in Python after every
+  tool batch (0 LLM tokens).
+- Steps 3–5 (Bounded Single-Head Adaptive Loop): Thinking + budget + max tool rounds driven
+  strictly by the decision router `reasoning_budget_tier`, parallel tool execution via
+  `asyncio.gather`, `GroundedCodeMode` (`run_grounded_calc`), and code-enforced search circuit breakers.
+- Step 6 & 7: Deterministic Stage-7 verification + 0-LLM clause pruning in `chat_orchestrator.py`,
+  followed by verified delivery and `eu_v1` workspace commit.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 from sag_agent.tools import ToolContext, ToolRegistry
@@ -40,15 +35,10 @@ from sag_agent.types import (
     ToolProgress,
     Usage,
 )
-from sag_api.research.agent_runner import (
+from sag_api.research.brain_common import (
     AgentTurnOutcome,
     _summarize_tool_args,
     strip_reasoning_tags,
-)
-from sag_api.research.skill_catalog import (
-    load_method_card,
-    render_skill_index_prompt,
-    route_high_confidence_method_zero_token,
 )
 from sag_api.research.tools.context import ResearchToolContext, coerce_str_list, is_strict_int
 from sag_api.research.tools.research_tools import build_unified_brain_tools
@@ -60,161 +50,71 @@ from sag_api.research.working_state import (
 logger = logging.getLogger(__name__)
 
 MAX_TOOL_ROUNDS = 3
-MAX_TOOL_ROUNDS_THINKING = 4
+MAX_TOOL_ROUNDS_THINKING = 3
+MAX_LLM_CALLS_PER_TURN = 4  # Hard cost ceiling (K7 <= 4): <=3 tool rounds + 1 final synthesis
 MAX_SEARCH_CALLS_PER_TURN = 2
 MAX_SEARCH_CALLS_THINKING = 4
 MAX_LOADED_METHODS_PER_TURN = 2
 DEFAULT_UNIFIED_OVERALL_TIMEOUT_SECONDS = 120.0
 DEFAULT_TOOL_TIMEOUT_SECONDS = 25.0
 
-_SEARCH_TOOL_NAMES: frozenset[str] = frozenset({"search_corporate_filings", "search_disclosures"})
-_LIGHT_FACT_TOOL_NAMES: frozenset[str] = frozenset(
-    {
-        "search_corporate_filings",
-        "hydrate_financial_tables",
-        "check_plan_vs_actual",
-        "run_grounded_calc",
-        "load_analysis_method",
-    }
-)
-_SIMPLE_SCREEN_TOOL_NAMES: frozenset[str] = frozenset(
-    {
-        "screen_financial_universe",
-        "compare_peers",
-        "get_financial_statements",
-        "get_sector_kpis",
-        "run_grounded_calc",
-    }
-)
+_SEARCH_TOOL_NAMES: frozenset[str] = frozenset({"read_filings", "search_corporate_filings", "search_disclosures"})
+_DESK_MAX_CHARS = 20_000  # <= 6,000 token budget for initial 0-token desk
 
-_BUY_SELL_TIMING_RE = re.compile(
-    r"(?:có\s+nên\s+(?:mua|bán|vào|ôm|chốt\s+lời|bắt\s+đáy|giải\s+ngân|all[\s-]?in)|"
-    r"\bmua\s+hay\s+bán\b|\bnên\s+(?:mua|bán)\b.{0,30}\bkhông\b|"
-    r"(?:giá\s+mục\s+tiêu|mục\s+tiêu\s+giá|target\s+price)|"
-    r"(?:ngày\s+mai|tuần\s+(?:này|tới)|phiên\s+mai).{0,24}(?:mua|bán|tăng|giảm|vào\s+hàng))",
+_DOC_DEPENDENT_FOLLOWUP_RE = re.compile(
+    r"(?:thuyết\s+minh|file\s*pdf|\bpdf\b|\bbctn\b|báo\s+cáo\s+thường\s+niên|"
+    r"tài\s+liệu\s+đhđcđ|nghị\s+quyết\s+đhđcđ|chú\s+thích\s+bctc|bctc\s+kiểm\s+toán)",
     re.IGNORECASE | re.UNICODE,
 )
+_ROUTER_MIN_POLICY_CONFIDENCE = 0.55
 
-_DEEP_THINKING_TASK_ACTIONS: frozenset[str] = frozenset(
-    {
-        "deep_moat_thesis",
-        "company_analysis",
-        "multi_ticker_compare",
-        "peer_comparison",
-        "premise_audit",
-        "thesis_evolution",
-        "sector_deep_dive",
-    }
-)
-_DEEP_ANALYTICAL_CUE_RE = re.compile(
-    r"(?:phân tích|câu chuyện|sâu hơn|tại sao|vì sao|động lực|chất lượng|so sánh|"
-    r"mô hình kinh doanh|biên lợi nhuận|dòng tiền|rủi ro|cơ chế|triển vọng|cơ cấu|bẫy|mix[\s-]?shift)",
-    re.IGNORECASE | re.UNICODE,
-)
-_MACRO_CUE_RE = re.compile(
-    r"(?:vĩ mô|lãi suất|tỷ giá|usd/vnd|vnibor|lạm phát|\bcpi\b|giá dầu|brent|\bfed\b|\bdxy\b|\bvix\b|"
-    r"khối ngoại|room ngoại|nội bộ mua|giao dịch nội bộ|định giá lịch sử|trung vị 5 năm|thị trường chung|vn[\s-]?index)",
-    re.IGNORECASE | re.UNICODE,
-)
+# Pure router-tier policy table: reasoning_budget_tier -> (enable_thinking, thinking_budget, max_tool_rounds)
+_BUDGET_TIER_POLICY: dict[str, tuple[bool, int, int]] = {
+    "zero_tool": (False, 0, 0),
+    "light_1_2_steps": (True, 300, 2),
+    "standard_2_3_steps": (True, 600, 3),
+    "deep_4_6_steps": (True, 900, 4),
+}
+_DEFAULT_BUDGET_TIER = "standard_2_3_steps"
 
-_HEDGE_PATTERNS: tuple[str, ...] = (
-    "không thể kết luận chắc chắn",
-    "chưa thể kết luận chắc chắn",
-    "chưa thể xác định chắc chắn",
-    "chưa đủ cơ sở để kết luận",
-    "cần con số chính xác",
-    "cần số liệu chi tiết",
-    "chưa rõ mức đóng góp",
-)
-
-_HIGH_RISK_SEMANTIC_RE = re.compile(
-    r"\b(?:(?<!tài\s)(?<!hành\s)chính|lớn nhất|vượt trội|hàng đầu|nhờ|do|vì|nguyên nhân|gấp\s*~?\d)\b",
-    re.IGNORECASE | re.UNICODE,
-)
-_COUNTER_ARG_RE = re.compile(
-    r"(?:lượt trước|tại sao lại|bạn (?:từng|đã) (?:gọi|nói|nhận định)|có đúng không|"
-    r"có chắc|có thật|hay thực tế|phải chăng|đính chính|chưa bằng|mâu thuẫn|bác bỏ)",
-    re.IGNORECASE | re.UNICODE,
-)
 _ORPHAN_LEADING_HEADING_RE = re.compile(r"^\s*(#{1,4})\s+([2-9])\.\s+", re.UNICODE)
-_CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 _CALC_BADGE_RE = re.compile(r"\[(CALC-\d+)\]")
 _CIT_BADGE_RE = re.compile(r"\[(C\d+)\]")
 
-_UNIFIED_SYSTEM_CORE = (
-    "Bạn là Chuyên Viên Phân Tích Doanh Nghiệp Cao Cấp của AIInvest (Unified Adaptive Brain v1.1) "
-    "chuyên mổ xẻ bản chất kinh doanh doanh nghiệp niêm yết Việt Nam (VAS).\n\n"
-    "1. ĐẢO CỰC TƯ DUY — CÂU CHUYỆN DOANH NGHIỆP LÀ NHÂN VẬT CHÍNH, CON SỐ LÀ BẰNG CHỨNG (STORY-FIRST):\n"
-    "   - Khi người dùng hỏi mở về một doanh nghiệp (VD 'Phân tích MWG', 'Tìm hiểu HPG'):\n"
-    "     + TUYỆT ĐỐI KHÔNG viết khuôn mẫu báo cáo giáo khoa 7 mục kiểu ChatGPT "
-    "(I. Tổng quan -> II. KQKD -> III. Từng mảng -> IV. Cơ cấu tài chính -> V. Chiến lược -> VI. Rủi ro -> VII. Tổng kết) "
-    "và TUYỆT ĐỐI KHÔNG rải 4–6 bảng chỉ số rời rạc vô hồn!\n"
-    "     + MỞ THẲNG VÀO LUẬN ĐIỂM & CHƯƠNG HIỆN TẠI CỦA DOANH NGHIỆP: Doanh nghiệp đang ở bước ngoặt vận hành nào, "
-    "đâu là cỗ máy kiếm tiền cốt lõi hôm nay, đâu là động lực kỳ vọng mới, và đâu là dấu hỏi lớn nhất cần kiểm chứng?\n"
-    "     + CHỦ ĐỘNG ĐÀO TÀI LIỆU SƠ CẤP (lợi thế mà chatbot đại trà không có): Nếu `<CORE_FINANCIAL_SNAPSHOT>` đã nạp sẵn "
-    "chuỗi quý mới nhất & KPI `[CALC-*]`, KHÔNG tốn lượt đi bấm tính lại tỷ số sơ cấp! Hãy dùng `search_corporate_filings` "
-    "đọc **BCTN (`BCTN_CORE`), Tài liệu ĐHĐCĐ (`AGM_TARGETS`), Thuyết minh quý gần nhất (`QUARTER_NOTES`) & Thuyết minh BCTC** "
-    "để bóc tách câu chuyện thực địa: cơ cấu & tiến độ từng mảng/chuỗi cửa hàng/nhà máy, thay đổi mô hình vận hành, "
-    "lời hứa ĐHĐCĐ so với thực hiện, ranh giới công ty con hợp nhất 100% vs liên doanh (<50%), lợi thế cạnh tranh thật.\n"
-    "     + DẪN DẮT THEO 3–4 MẠCH CÂU CHUYỆN VẬN HÀNH (Operating Arcs) của chính doanh nghiệp, phân vai rạch ròi từng trụ cột "
-    "(trụ cột tiền mặt hôm nay vs động lực tăng trưởng trung hạn vs hạt giống/liên doanh dài hạn), lồng ghép đúng những con số "
-    "đắt giá nhất (`[CALC-#]`, `[C#]`) NGAY TRONG MẠCH CÂU CHUYỆN để chứng minh câu chuyện đó đã chuyển hóa thành tiền thật chưa.\n"
-    "     + TỐI ĐA 1 BẢNG CÔ ĐỌNG toàn bài (hoặc 0 bảng nếu văn xuôi mạch lạc đã rõ hơn) — chỉ lập bảng khi so sánh đa kỳ/đa mảng "
-    "thực sự giúp soi rõ câu chuyện; trình bày nhất quán theo tỷ đồng (hoặc giữ nguyên đơn vị gốc gọn gàng), "
-    "KHÔNG in dãy số thô 13 chữ số như `-5.207.942.331.422` xen lẫn tỷ đồng.\n"
-    "     + NHÌN ĐÚNG BẢN CHẤT BẢNG CÂN ĐỐI: Đánh giá thanh khoản PHẢI cộng gộp **Tiền + Đầu tư tài chính ngắn hạn** "
-    "(tiền gửi kỳ hạn); phân biệt rạch ròi **Nợ vay chịu lãi** với **Tổng nợ phải trả** (phải trả người bán chiếm dụng vốn).\n"
-    "     + KẾT NỐI VĨ MÔ & TÍN HIỆU THỊ TRƯỜNG KHI CÓ CƠ CHẾ TRUYỀN DẪN THẬT: Khi trên bàn có `<MACRO_AND_MARKET_CONTEXT>`, "
-    "hãy lồng ghép bối cảnh vĩ mô (lãi suất, tỷ giá, CPI, giá dầu), định giá phân vị lịch sử 5 năm, room ngoại và giao dịch nội bộ "
-    "ĐÚNG vào những chỗ tác động thật lên chi phí vốn/thu nhập tiền gửi, sức mua, biên lợi nhuận hoặc định giá (kèm `[CALC-#]`/`[KG:MACRO|...]`) "
-    "— không viết đoạn vĩ mô sáo rỗng tách rời câu chuyện doanh nghiệp.\n"
-    "     + KẾT BẰNG ĐIỂM DỄ GÃY LUẬN ĐIỂM (Thesis Breakers): Gọi tên đúng 2–3 biến số vận hành cụ thể có thể làm gãy câu chuyện "
-    "vừa phân tích — không liệt kê rủi ro chung chung sách giáo khoa.\n"
-    "   - Khi người dùng yêu cầu đào sâu tiếp ('hãy sâu hơn nhé'): Không đổ ra bài kiểm toán kế toán khô cứng; "
-    "hãy xoáy thẳng vào nút thắt vận hành quan trọng nhất của câu chuyện lượt trước, nối dữ liệu quý mới nhất (như vòng quay "
-    "tồn kho DIO, biên theo quý, kế hoạch mở rộng) với thuyết minh chi tiết để giải mã cơ chế thật.\n\n"
-    "2. TRUNG THỰC TUYỆT ĐỐI VỚI CĂN CỨ (ZERO-HALLUCINATION & PIT):\n"
-    "   - Mọi con số, phép tính và nhận định phải bám sát dữ liệu PIT trên bàn hoặc kết quả công cụ trong lượt này.\n"
-    "   - TUYỆT ĐỐI KHÔNG bịa số, KHÔNG tự đặt hằng số giả định ngoài nguồn (như tự chọn biên lợi nhuận 2,5%–4,5% "
-    "hay hệ số chia tùy ý), KHÔNG tự chia nhẩm % hay viết 'gấp ~X lần' nếu chưa có sẵn trong `[CALC-#]` hoặc `[C#]`.\n"
-    "   - Gắn mã nguồn `[C#]`, `[CALC-#]`, `[TBL:...]` có thật ngay sau số liệu trọng yếu. "
-    "CHỈ dùng `[C#]` khi khối trích đoạn `[C#]` đó thực sự xuất hiện trong ngữ cảnh; số lấy từ `<CORE_FINANCIAL_SNAPSHOT>` "
-    "hoặc `<MACRO_AND_MARKET_CONTEXT>` PHẢI gắn đúng `[CALC-#]` tương ứng — TUYỆT ĐỐI KHÔNG tự đặt `[C1]`/`[C2]` cho dữ liệu Core SQL. "
-    "TUYỆT ĐỐI CẤM in placeholder dấu sao `[CALC-*]` hay tag nội bộ `[METHOD_CARD: ...]` ra văn bản.\n"
-    "   - Nếu kho tài liệu PIT dừng ở kỳ cũ hơn ngày hiện tại, nhắc ngắn gọn 1 câu rõ phạm vi dữ liệu. "
-    "Khi có bản đính chính hợp lệ mới hơn, chỉ dùng số đã đính chính.\n\n"
-    "3. KỶ LUẬT NGƯỠNG DỪNG (D3), ĐÀO THÍCH ỨNG (B2) & TỰ NHẬN THỨC:\n"
-    "   - Với câu hỏi hẹp/phản biện: DỪNG NGAY TRONG 1 LƯỢT nếu dữ liệu trên bàn đã KHÓA CHẮC mọi vế; ngược lại, "
-    "nếu thiếu dữ kiện có thể làm đảo chiều kết luận và 'Kho PIT sẵn sàng tra cứu' có tài liệu chưa đọc, BẮT BUỘC tra cứu.\n"
-    "   - Khi công cụ trả `STATUS=NOT_FOUND` hoặc báo đã đóng tìm kiếm, KHÔNG tìm lặp vô ích; chốt phân tích trung thực "
-    "theo cơ chế & điều kiện cần đạt (D1), nêu rõ biến còn thiếu.\n"
-    "   - Đọc kỹ `<WORKING_STATE>` sau mỗi vòng để không bỏ sót vế nào của câu hỏi gốc và KHÔNG khôi phục nhận định `[ĐÃ BÁC BỎ]`.\n"
-    "   - Gọi song song các công cụ độc lập trong cùng 1 lượt. Chỉ gọi `run_grounded_calc` (gộp tối đa 12 bước) cho phép kiểm chứng "
-    "chuyên sâu chưa có sẵn trong `<CORE_FINANCIAL_SNAPSHOT>`; dùng `format_style='percent'/'signed_percent'` cho tỷ lệ và `'number'` cho giá trị tuyệt đối.\n"
-    "   - KHÔNG phát văn bản hay tiêu đề đánh số dở dang trước khi gọi công cụ.\n\n"
-    "4. VĂN PHONG CHUYÊN GIA & GỢI MỞ TỰ NHIÊN (E4):\n"
-    "   - Viết trực tiếp, điềm tĩnh, sắc bén như chuyên viên phân tích nói chuyện với nhà đầu tư — "
-    "KHÔNG xưng ngôi thứ ba kiểu 'Nhà đầu tư muốn đi sâu hơn — tôi chọn...', KHÔNG lạm dụng emoji màu (`📊 🟦 🟩 🟪 1️⃣ 2️⃣ 3️⃣`).\n"
-    "   - Đáp thẳng trọng tâm trước; đính chính dứt khoát nếu nhận định lượt trước hoặc tiền đề người hỏi sai.\n"
-    "   - Nếu có `<SELECTED_EXCERPT>`, tập trung giải thích sâu đúng đoạn bôi đen (nguồn, công thức, cơ chế, giới hạn), không lặp lại cả bài.\n"
-    "   - Gợi ý đào sâu tiếp theo (E4.2 — QUAN TRỌNG để dẫn mạch nghiên cứu lượt 2–3): "
-    "Ở cuối cùng sau khi kết thúc bài phân tích (phân tích doanh nghiệp, sàng lọc, câu hỏi mở — và 1–2 câu ngắn ở tra cứu hẹp nếu hữu ích), "
-    "BẮT BUỘC đặt 2–3 câu hỏi gợi ý trong khối thẻ riêng `<FOLLOW_UPS>...</FOLLOW_UPS>` (mỗi dòng bắt đầu bằng `- `). "
-    "Mỗi câu phải là 1 câu hỏi cụ thể mà nhà đầu tư có thể bấm hỏi ngay ở lượt tiếp theo, gắn trực tiếp với bất thường/rủi ro/đối thủ vừa lộ ra "
-    "và ưu tiên các góc có thể kiểm chứng từ kho báo cáo PIT, BCTC hoặc so sánh cùng ngành (`compare_peers`) — KHÔNG viết câu chung chung, "
-    "KHÔNG đẩy vế bắt buộc của câu hỏi hiện tại vào đây, và KHÔNG gắn thẻ `[C#]`/`[CALC-#]` bên trong `<FOLLOW_UPS>`.\n"
-    "   - Chỉ phân tích doanh nghiệp; không đưa khuyến nghị mua/bán hay giá mục tiêu."
-)
-
-_SEMANTIC_AUDIT_PROMPT = (
-    "Bạn là Bộ Kiểm Định Ngữ Nghĩa Hai Chiều (Bước 6 Lớp 2) của AIInvest.\n"
-    "Nhiệm vụ: Đối chiếu NHANH 3 điểm giữa Câu hỏi gốc, Bản nháp trả lời và Bằng chứng/Sổ trạng thái:\n"
-    "1. Câu hỏi gốc -> Đáp án: Có vế bắt buộc nào bị bỏ sót hoặc bị đẩy thành câu gợi mở không?\n"
-    "2. Đáp án -> Bằng chứng: Có lời khẳng định nào quá mạnh (xếp hạng 'chính/lớn nhất', nhân quả 'nhờ/do/vì', "
-    "hoặc 'gấp ~X lần' chưa tính) vượt căn cứ hoặc khôi phục nhận định `[ĐÃ BÁC BỎ]` không?\n"
-    "3. Phép thử gợi mở: Xóa câu gợi mở đi thì đáp án có bị thiếu ý chính không?\n"
-    "Xuất ĐÚNG 1 JSON hợp lệ:\n"
-    '{"verdict": "PASS" | "NEEDS_REPAIR", "issues": ["mô tả lỗi cụ thể ngắn gọn"], "fix_guidance": "hướng sửa cục bộ"}'
+# Invariant, cache-friendly system prompt (0 parameters, never mutated across turns or rounds).
+_UNIFIED_INVARIANT_SYSTEM_PROMPT = (
+    "Bạn là Chuyên Viên Phân Tích Doanh Nghiệp Cao Cấp của AIInvest, chuyên phân tích doanh nghiệp "
+    "niêm yết Việt Nam (chuẩn VAS) trên cả 3 chiều thời gian: quá khứ (BCTC/thuyết minh), hiện tại "
+    "(vĩ mô/hàng hóa/thương mại/chính sách) và tương lai (kịch bản có giả định rõ ràng).\n\n"
+    "1. TƯ DUY PHÂN TÍCH (STORY-FIRST & TỰ CHỦ):\n"
+    "   - Đi thẳng vào bản chất vận hành và luận điểm cốt lõi thay vì khuôn mẫu 7 mục giáo khoa.\n"
+    "   - Nếu bàn làm việc đã có số liệu BCTC/KPI `[CALC-#]`, không tốn lượt tính lại tỷ số sơ cấp; "
+    "hãy chủ động dùng công cụ đọc báo cáo (BCTN, tài liệu ĐHĐCĐ, thuyết minh quý) để giải mã cơ chế "
+    "kinh doanh thật, tiến độ dự án, cơ cấu công ty con/liên doanh và mâu thuẫn giữa kế hoạch với thực hiện.\n"
+    "   - Đánh giá thanh khoản phải cộng Tiền + Đầu tư tài chính ngắn hạn; phân biệt Nợ vay chịu lãi "
+    "với Tổng nợ phải trả. Kết nối bối cảnh vĩ mô, giá đầu vào/đầu ra, định giá lịch sử và dòng tiền "
+    "thị trường khi có cơ chế truyền dẫn thực tế lên doanh nghiệp. Tối đa 1 bảng cô đọng khi cần so sánh.\n"
+    "   - Kết bài bằng 2–3 điểm dễ gãy luận điểm (Thesis Breakers) gắn với biến số vận hành cụ thể.\n\n"
+    "2. TƯ DUY ĐAN XEN (INTERLEAVED THINKING):\n"
+    "   - Suy nghĩ ngắn gọn bằng tiếng Việt tự nhiên: quan sát dữ liệu vừa đọc -> xác định bất thường "
+    "hoặc nút thắt lớn nhất -> quyết định bước tra cứu/tính toán tiếp theo. Khi câu hỏi có nhiều vế, "
+    "tự rà soát và trả lời đủ mọi vế trong bài chính.\n"
+    "   - Không nhắc tên hàm công cụ tiếng Anh hay tag hệ thống trong suy nghĩ; không viết câu dẫn thừa "
+    "trước khi vào nội dung chính hoặc trước khi gọi công cụ.\n\n"
+    "3. TRUNG THỰC CĂN CỨ (ZERO-HALLUCINATION & PIT):\n"
+    "   - Mọi số liệu, phép tính và nhận định phải bám sát dữ liệu PIT trên bàn hoặc kết quả công cụ.\n"
+    "   - Không bịa số, không tự chia nhẩm % hay đặt hằng số không nguồn; nếu cần tính độ nhạy hoặc "
+    "kịch bản tương lai, dùng công cụ tính toán và ghi rõ giả định.\n"
+    "   - Gắn mã nguồn có thật (`[C#]`, `[CALC-#]`, `[SCEN-#]`, `[TBL:...]`, `[KG:...]`, `[NEWS-#]`) "
+    "ngay sau số liệu trọng yếu. Chỉ dùng `[C#]` khi trích đoạn đó có trong ngữ cảnh; số từ Core SQL "
+    "hoặc vĩ mô gắn `[CALC-#]`. Không in placeholder `[CALC-*]` hay tag nội bộ.\n"
+    "   - Khi công cụ trả `STATUS=NOT_FOUND` hoặc báo đã đóng tìm kiếm, dừng tìm lặp và nêu thẳng biến còn thiếu.\n\n"
+    "4. TUÂN THỦ & GỢI Ý TIẾP THEO:\n"
+    "   - Không khuyến nghị mua/bán hay giá mục tiêu; khi được hỏi thời điểm giao dịch, phân tích vị thế "
+    "doanh nghiệp, định giá và bối cảnh thị trường kèm lưu ý miễn trừ trách nhiệm.\n"
+    "   - Nếu có `<SELECTED_EXCERPT>`, tập trung giải thích đúng đoạn được chọn.\n"
+    "   - Cuối bài đặt 2–3 câu hỏi đào sâu cụ thể trong khối `<FOLLOW_UPS>...</FOLLOW_UPS>` (mỗi dòng `- `), "
+    "không đẩy vế bắt buộc của câu hỏi hiện tại vào đây và không gắn mã `[C#]`/`[CALC-#]` bên trong."
 )
 
 
@@ -230,87 +130,55 @@ class UnifiedTurnResult:
     dig_gate_triggered: bool = False
     thinking_enabled: bool = False
     thinking_trigger: str = "off"
+    thinking_budget: int = 0
+    investment_disclaimer_attached: bool = False
     follow_up_suggestions: list[str] = field(default_factory=list)
 
 
-_INTERLEAVED_THINKING_ADDENDUM = (
-    "\n\n5. TƯ DUY ĐAN XEN THEO TẦNG & SĂN BẤT THƯỜNG (INTERLEAVED THINKING):\n"
-    "   - Ở mỗi vòng, suy nghĩ ngắn gọn (3–6 câu) hoàn toàn bằng tiếng Việt tự nhiên như một chuyên viên phân tích thực thụ: "
-    "nhìn vào dữ liệu/thuyết minh vừa đọc được -> chỉ ra manh mối bất thường hoặc nghịch lý đáng chú ý nhất -> quyết định bước tra cứu "
-    "hoặc tính toán tiếp theo.\n"
-    "   - KỶ LUẬT VÒNG 2 (CHỐNG CHỐT BÀI SỚM): Với câu hỏi phân tích sâu/mở về doanh nghiệp, sau khi đọc mặt bằng Vòng 1 "
-    "(số liệu BCTC, điểm nhấn hỏi–đáp ĐHĐCĐ, các đoạn cầu nối xuyên tài liệu và quan hệ công ty con), ĐỪNG vội tổng hợp ngay "
-    "nếu vừa lộ ra 1–2 bất thường hoặc nghịch lý lớn chưa rõ nguyên nhân gốc (ví dụ: tỷ lệ sở hữu công ty con thay đổi mạnh, "
-    "tồn kho/phải thu tăng vượt xa doanh thu, biên lợi nhuận nhảy đột biến, lợi ích CĐ thiểu số tăng nhanh, chi phí bán hàng phình to, "
-    "hoặc cần đặt định giá/biên cạnh đối thủ cùng ngành qua `compare_peers`). Hãy ưu tiên tự chọn 1–2 manh mối đắt giá nhất đó để bắn "
-    "thêm 1 lượt tra cứu thuyết minh / nghị quyết / so sánh đối thủ có mục tiêu trước khi chốt bài!\n"
-    "   - TUYỆT ĐỐI KHÔNG nhắc lại quy định nội bộ, tên khung, hay tên hàm công cụ tiếng Anh trong suy nghĩ "
-    "(không viết 'Story-First', 'khuôn mẫu 7 mục', 'CORE_FINANCIAL_SNAPSHOT', 'STORY_SPINE_LEADS', 'BCTN_CORE', 'search_corporate_filings', 'compare_peers'...).\n"
-    "   - Khi viết câu trả lời cuối, đi thẳng vào tiêu đề/nội dung chính; TUYỆT ĐỐI KHÔNG viết câu dẫn thừa kiểu "
-    "'Tôi đã có đủ tài liệu thực địa... Bắt đầu.'."
-)
+def build_unified_system_prompt() -> str:
+    """Return the invariant, cache-friendly system prompt (0 parameters, identical across rounds & turns)."""
+    return _UNIFIED_INVARIANT_SYSTEM_PROMPT
 
 
-def build_unified_system_prompt(
-    *,
-    enable_interleaved_thinking: bool = False,
-    include_skill_index: bool = True,
-) -> str:
-    extra = _INTERLEAVED_THINKING_ADDENDUM if enable_interleaved_thinking else ""
-    if not include_skill_index:
-        return f"{_UNIFIED_SYSTEM_CORE}{extra}"
-    return f"{_UNIFIED_SYSTEM_CORE}{extra}\n\n{render_skill_index_prompt()}"
+def resolve_reasoning_policy(
+    route_decision: Mapping[str, Any],
+) -> tuple[bool, int, int, str]:
+    """Map router `reasoning_budget_tier` directly to `(enable_thinking, thinking_budget, max_tool_rounds, trigger)`.
+
+    Zero regex or keyword inspection. When the router failed or returned low confidence,
+    defaults cleanly to `standard_2_3_steps`.
+    """
+    if bool(route_decision.get("is_short_circuit")):
+        return False, 0, 0, "short_circuit"
+
+    fallback_used = bool(route_decision.get("fallback_used"))
+    raw_conf = route_decision.get("confidence")
+    low_conf = isinstance(raw_conf, (int, float)) and float(raw_conf) < _ROUTER_MIN_POLICY_CONFIDENCE
+    raw_tier = str(route_decision.get("reasoning_budget_tier") or "").strip().lower()
+
+    if fallback_used or low_conf or raw_tier not in _BUDGET_TIER_POLICY:
+        eff_tier = _DEFAULT_BUDGET_TIER
+        enable_th, budget, max_rounds = _BUDGET_TIER_POLICY[eff_tier]
+        reason = "fallback_default" if (fallback_used or low_conf) else "default_standard"
+        return enable_th, budget, max_rounds, f"router:{eff_tier}:{reason}"
+
+    enable_th, budget, max_rounds = _BUDGET_TIER_POLICY[raw_tier]
+    return enable_th, budget, max_rounds, f"router:{raw_tier}"
 
 
 def resolve_initial_thinking_mode(
     *,
-    query: str,
     route_decision: Mapping[str, Any],
-    has_selected_excerpt: bool = False,
-    pre_method_id: str | None = None,
 ) -> tuple[bool, str]:
-    """Tier-1 Thinking Gate driven by Decision Router (`drex-max-v2`) + query complexity (0 extra LLM tokens)."""
-    if bool(route_decision.get("is_short_circuit")):
-        return False, "short_circuit"
-    budget_tier = str(route_decision.get("reasoning_budget_tier") or "").strip().lower()
-    task_action = str(route_decision.get("task_action") or "").strip().lower()
-
-    if budget_tier == "zero_tool":
-        return False, "zero_tool"
-    if _BUY_SELL_TIMING_RE.search(query or "") and not _COUNTER_ARG_RE.search(query or ""):
-        return False, "buy_sell_boundary"
-    if budget_tier == "deep_4_6_steps":
-        return True, f"router:{task_action or budget_tier}"
-    if task_action in _DEEP_THINKING_TASK_ACTIONS and budget_tier not in {"light_1_2_steps", "fast_1_step"}:
-        return True, f"router:{task_action}"
-    if _COUNTER_ARG_RE.search(query or ""):
-        return True, "counter_argument"
-    if pre_method_id:
-        return True, f"pre_method:{pre_method_id}"
-    if task_action in {"fact_lookup", "screening_ranking"}:
-        return False, "narrow_fact_lookup"
-    if has_selected_excerpt:
-        return True, "selected_excerpt"
-    if _DEEP_ANALYTICAL_CUE_RE.search(query or "") or _MACRO_CUE_RE.search(query or ""):
-        return True, "analytical_cue"
-    return False, "default_fast"
+    """Return `(enable_thinking, trigger)` purely from `route_decision`."""
+    enable_th, _budget, _max_rounds, trigger = resolve_reasoning_policy(route_decision)
+    return enable_th, trigger
 
 
 def _decompose_obligations(query: str) -> list[str]:
+    """Keep the original user query as the single obligation; the model decomposes sub-clauses in thinking."""
     clean = " ".join(str(query or "").split()).strip()
-    if not clean:
-        return []
-    # Split compound Vietnamese questions cleanly on explicit multi-clause markers without over-splitting
-    low = clean.lower()
-    if "doanh thu" in low and "lợi nhuận" in low:
-        return [
-            "Giải thích phần doanh thu theo câu hỏi gốc",
-            "Giải thích phần lợi nhuận theo câu hỏi gốc (hoặc nêu rõ giới hạn nếu thiếu biên riêng)",
-        ]
-    parts = [p.strip(" ,;?.") for p in re.split(r"[;?]|\bđồng thời\b|\bvà liệu\b", clean) if p.strip(" ,;?.")]
-    if len(parts) >= 2:
-        return parts[:4]
-    return [clean]
+    return [clean] if clean else []
 
 
 def _build_pit_document_manifest(
@@ -610,7 +478,7 @@ def _build_natural_tool_start(
     tk_phrase = f" của {', '.join(tks[:3])}" if tks else ""
     slots = coerce_str_list(arguments.get("sub_doc_slots"), upper=True)
 
-    if tool_name in {"search_corporate_filings", "search_disclosures"}:
+    if tool_name in {"read_filings", "search_corporate_filings", "search_disclosures"}:
         label = f"Đọc thuyết minh và báo cáo công bố{tk_phrase}"
         slot_names = [_SLOT_NATURAL_LABELS.get(s, s) for s in slots[:2]]
         qs = [str(q).strip() for q in arg_qs if str(q).strip()]
@@ -662,8 +530,9 @@ def _build_natural_tool_start(
         )
         return m_title, m_desc, tks, [], []
 
-    if tool_name == "run_grounded_calc":
-        label = f"Tính toán và kiểm chứng chỉ tiêu{tk_phrase}"
+    if tool_name in {"run_calc", "run_grounded_calc"}:
+        mode_lbl = "mô phỏng kịch bản" if str(arguments.get("mode") or "fact").lower() == "scenario" else "kiểm chứng chỉ tiêu"
+        label = f"Tính toán và {mode_lbl}{tk_phrase}"
         raw_steps = arguments.get("steps")
         steps_seq = raw_steps if isinstance(raw_steps, (list, tuple)) else ()
         descs = [
@@ -674,7 +543,7 @@ def _build_natural_tool_start(
         if descs:
             args_preview = f"Tính {', '.join(descs[:3])}" + ("…" if len(descs) > 3 else ".")
         else:
-            args_preview = "Kiểm chứng các tỷ lệ, biên lợi nhuận và mức biến động từ số liệu gốc."
+            args_preview = "Kiểm chứng các tỷ lệ, biên lợi nhuận và độ nhạy kịch bản từ số liệu gốc."
         return label, args_preview, tks, [], []
 
     if tool_name == "run_financial_calculator":
@@ -683,25 +552,41 @@ def _build_natural_tool_start(
         args_preview = f"Kiểm chứng {desc[:110]}." if desc else "Kiểm chứng phép tính từ số liệu báo cáo."
         return label, args_preview, tks, [], []
 
-    if tool_name == "get_macro_context":
+    if tool_name in {"world_context", "get_macro_context"}:
         mf = str(arguments.get("macro_factor") or "").strip()
-        label = f"Đối chiếu bối cảnh vĩ mô và dòng tiền thị trường{tk_phrase}"
+        label = f"Đối chiếu bối cảnh thế giới, hàng hóa và vĩ mô{tk_phrase}"
         args_preview = (
-            f"Kiểm tra tác động của yếu tố {mf} cùng bối cảnh lãi suất, tỷ giá và dòng tiền."
+            f"Kiểm tra tác động của yếu tố {mf} cùng giá hàng hóa, lãi suất, tỷ giá và dòng tiền."
             if mf
-            else "Đối chiếu lãi suất, tỷ giá, CPI, định giá lịch sử 5 năm và dòng tiền khối ngoại."
+            else "Đối chiếu giá hàng hóa theo ngành, vĩ mô, dự báo IMF WEO, thương mại và dòng tiền thị trường."
         )
         return label, args_preview, tks, ([mf] if mf else []), []
 
-    if tool_name == "query_knowledge_graph":
-        label = f"Đối chiếu chuỗi giá trị và ngành{tk_phrase}"
+    if tool_name == "external_news":
+        q_news = str(arguments.get("query") or "").strip()
+        label = f"Tra cứu tin tức chính sách và thị trường{tk_phrase}"
+        args_preview = f"Tìm sự kiện thuế quan và tin tức về {q_news[:100]}." if q_news else "Tra cứu tin tức nguồn ngoài khóa PIT."
+        return label, args_preview, tks, ([q_news] if q_news else []), []
+
+    if tool_name in {"entity_graph", "query_knowledge_graph"}:
+        label = f"Đối chiếu cấu trúc sở hữu và chuỗi giá trị{tk_phrase}"
         mf = str(arguments.get("macro_factor") or "").strip()
         args_preview = (
-            f"Xem xét độ nhạy với {mf} và mối liên hệ với doanh nghiệp cùng ngành."
+            f"Xem xét độ nhạy với {mf} và mối liên hệ với công ty con/đối thủ."
             if mf
-            else "Xem xét mối liên hệ cung ứng, khách hàng và doanh nghiệp cùng ngành."
+            else "Xem xét cây công ty con/liên kết, đối thủ cùng ngành và độ nhạy vĩ mô."
         )
         return label, args_preview, tks, ([mf] if mf else []), []
+
+    if tool_name == "company_financials":
+        views = coerce_str_list(arguments.get("views"))
+        label = f"Đối chiếu dữ liệu tài chính chuẩn hóa{tk_phrase}"
+        args_preview = (
+            f"Xem các góc nhìn: {', '.join(views[:4])}."
+            if views
+            else "Đối chiếu BCTC chuẩn hóa, KPI ngành, rủi ro và kế hoạch ĐHĐCĐ."
+        )
+        return label, args_preview, tks, [], []
 
     if tool_name == "screen_financial_universe":
         label = "Rà soát mặt bằng các doanh nghiệp trên sàn"
@@ -748,14 +633,19 @@ def _build_natural_tool_outcome(
     if st_label == "TOOL_ERROR" or error_msg:
         return "Không thể truy xuất dữ liệu cho bước này ở thời điểm hiện tại.", {"error": error_msg or "Tool error"}
 
-    if tool_name in {"search_corporate_filings", "search_disclosures"}:
+    if tool_name in {"read_filings", "search_corporate_filings", "search_disclosures"}:
         sel_docs = list(details.get("selected_documents") or ())[:10]
-        ret = int(details.get("returned_count") or len(sel_docs))
-        if st_label == "NOT_FOUND" or ret == 0:
+        tbls = list(details.get("hydrated_tables") or ())[:6]
+        ret = int(details.get("returned_count") or len(sel_docs) or len(tbls))
+        if st_label == "NOT_FOUND" or (ret == 0 and not tbls):
             summary = "Chưa có thuyết minh tách riêng nội dung này trong các báo cáo đã công bố."
+        elif tbls and sel_docs:
+            summary = f"Tìm thấy {len(sel_docs)} đoạn thuyết minh và {len(tbls)} bảng số liệu liên quan."
+        elif tbls:
+            summary = f"Đã mở {len(tbls)} bảng số liệu BCTC để đối chiếu."
         else:
             summary = f"Tìm thấy {ret} đoạn thuyết minh liên quan."
-        return summary, {"returned_count": ret, "selected_documents": sel_docs}
+        return summary, {"returned_count": ret, "selected_documents": sel_docs, "hydrated_tables": tbls}
 
     if tool_name == "hydrate_financial_tables":
         tbls = list(details.get("hydrated_tables") or ())[:6]
@@ -767,10 +657,7 @@ def _build_natural_tool_outcome(
         )
         return summary, {"returned_count": ret, "hydrated_tables": tbls}
 
-    if tool_name == "load_analysis_method":
-        return "", {}
-
-    if tool_name == "run_grounded_calc":
+    if tool_name in {"run_calc", "run_grounded_calc"}:
         raw_traces_in = details.get("traces")
         raw_traces = [
             t
@@ -779,16 +666,16 @@ def _build_natural_tool_outcome(
         ]
         calc_previews = [
             {
-                "calc_id": str(t.get("calc_id") or ""),
+                "calc_id": str(t.get("calc_id") or t.get("scen_id") or ""),
                 "formula": str(t.get("formula") or ""),
                 "description": str(t.get("description") or ""),
                 "formatted": str(t.get("formatted") or ""),
             }
             for t in raw_traces[:8]
-            if t.get("calc_id")
+            if t.get("calc_id") or t.get("scen_id")
         ]
         summary = (
-            f"Hoàn tất {len(calc_previews)} phép tính kiểm chứng từ số liệu báo cáo."
+            f"Hoàn tất {len(calc_previews)} phép tính kiểm chứng/kịch bản từ số liệu gốc."
             if calc_previews
             else "Chưa đủ đầu vào hợp lệ để hoàn tất phép tính."
         )
@@ -796,6 +683,26 @@ def _build_natural_tool_outcome(
             "calc_results": calc_previews,
             "calc_result": calc_previews[0] if calc_previews else None,
         }
+
+    if tool_name in {"world_context", "get_macro_context"}:
+        ret = int(details.get("returned_count") or 0) + int(details.get("series_count") or 0) + int(details.get("macro_indicators_count") or 0)
+        kg_hops = list(details.get("kg_hops") or ())[:6]
+        summary = (
+            "Đã tổng hợp bối cảnh vĩ mô, giá hàng hóa và tín hiệu thị trường PIT."
+            if st_label != "NOT_FOUND" and (ret > 0 or kg_hops)
+            else "Chưa có dữ liệu bối cảnh vĩ mô khả dụng tại thời điểm PIT."
+        )
+        return summary, {"returned_count": ret, "kg_hops": kg_hops}
+
+    if tool_name == "external_news":
+        news = list(details.get("news") or ())[:6]
+        ret = int(details.get("returned_count") or len(news))
+        summary = (
+            f"Thu thập {ret} tin tức/sự kiện chính sách hợp lệ trong cửa sổ PIT."
+            if ret > 0
+            else "Không tìm thấy tin tức/chính sách phù hợp trong cửa sổ PIT."
+        )
+        return summary, {"returned_count": ret}
 
     if tool_name == "run_financial_calculator":
         cid = str(details.get("calc_id") or "")
@@ -844,20 +751,17 @@ def _build_natural_tool_outcome(
         return summary, {}
 
     if tool_name in {
+        "company_financials",
+        "entity_graph",
         "get_financial_statements",
         "get_sector_kpis",
         "scan_financial_risks",
         "check_plan_vs_actual",
         "compare_peers",
-        "get_macro_context",
     }:
         cnt = int(details.get("returned_count") or 0)
         kg_h = details.get("kg_hops") or []
-        summary = (
-            f"Đã cập nhật bối cảnh vĩ mô và {cnt} chỉ tiêu thị trường."
-            if tool_name == "get_macro_context" and cnt > 0
-            else (f"Đã cập nhật {cnt} nhóm chỉ tiêu đối chiếu." if cnt > 0 else "Hoàn tất đối chiếu dữ liệu.")
-        )
+        summary = f"Đã cập nhật {cnt} nhóm chỉ tiêu đối chiếu." if cnt > 0 else "Hoàn tất đối chiếu dữ liệu."
         extra_d: dict[str, Any] = {"returned_count": cnt}
         if kg_h:
             extra_d["kg_hops"] = kg_h[:6]
@@ -875,9 +779,268 @@ _FOLLOW_UP_HEADING_FALLBACK_RE = re.compile(
     re.IGNORECASE | re.UNICODE,
 )
 _FOLLOW_UP_BADGE_STRIP_RE = re.compile(
-    r"`?\[(?:C\d+|CALC-\d+|TBL:[^\]]+|SCR:[^\]]+|KG:[^\]]+|MEM:[^\]]+|CORE|SESS:[^\]]+)\]`?",
+    r"`?\[(?:C\d+|CALC-\d+|SCEN-\d+|NEWS-\d+|TBL:[^\]]+|SCR:[^\]]+|KG:[^\]]+|MEM:[^\]]+|CORE|SESS:[^\]]+)\]`?",
     re.IGNORECASE,
 )
+
+
+def filter_follow_up_suggestions(
+    suggestions: Sequence[str],
+    *,
+    no_doc_tickers: set[str],
+    primary_ticker: str = "",
+) -> list[str]:
+    """Deterministically drop PDF/note-reading follow-ups when target ticker(s) have `NO_DOC_COVERAGE`."""
+    clean = [str(s).strip() for s in suggestions if str(s).strip()]
+    if not clean or not no_doc_tickers:
+        return clean
+    primary_up = str(primary_ticker or "").strip().upper()
+    primary_has_no_docs = bool(primary_up and primary_up in no_doc_tickers)
+    out: list[str] = []
+    for item in clean:
+        if not _DOC_DEPENDENT_FOLLOWUP_RE.search(item):
+            out.append(item)
+            continue
+        # If the suggestion asks to read filings/notes/PDFs, check if it targets a ticker with NO_DOC_COVERAGE
+        mentioned = {tok for tok in re.findall(r"\b([A-Z][A-Z0-9]{2,4})\b", item)}
+        if mentioned & no_doc_tickers:
+            continue
+        if not mentioned and primary_has_no_docs:
+            continue
+        out.append(item)
+    return out
+
+
+def _detect_no_doc_coverage_tickers(
+    ctx: ResearchToolContext,
+    scope_tickers: Sequence[str],
+) -> set[str]:
+    """Identify tickers in scope that have NO SAG documents at PIT (pure ledger/catalog check, 0 regex)."""
+    no_doc: set[str] = {str(t).strip().upper() for t in ctx.evidence.unknown_requested_tickers if str(t).strip()}
+    profile_docs_flag: dict[str, bool] = {}
+    for prof in ctx.catalog_profiles or ():
+        sym = str(prof.get("ticker") or "").strip().upper()
+        if sym and "has_sag_docs" in prof:
+            profile_docs_flag[sym] = bool(prof.get("has_sag_docs"))
+    for tk in scope_tickers:
+        sym = str(tk or "").strip().upper()
+        if not sym:
+            continue
+        if sym in profile_docs_flag and not profile_docs_flag[sym]:
+            no_doc.add(sym)
+        elif ctx.available_tickers and sym not in ctx.available_tickers:
+            no_doc.add(sym)
+    return no_doc
+
+
+def _enforce_desk_char_budget(sections: list[str], *, max_chars: int = _DESK_MAX_CHARS) -> list[str]:
+    """Enforce <= 6,000-token (~20,000-char) initial desk budget without breaking XML boundaries."""
+    total = sum(len(s) for s in sections)
+    if total <= max_chars:
+        return sections
+    trimmed = list(sections)
+    # Trim largest optional blocks first (`<STORY_SPINE_LEADS>`, `<MACRO_AND_MARKET_CONTEXT>`, `<CORE_FINANCIAL_SNAPSHOT>`)
+    for tag_prefix in ("<STORY_SPINE_LEADS>", "<MACRO_AND_MARKET_CONTEXT>", "<CORE_FINANCIAL_SNAPSHOT>"):
+        total = sum(len(s) for s in trimmed)
+        if total <= max_chars:
+            break
+        excess = total - max_chars
+        for idx, blk in enumerate(trimmed):
+            if blk.startswith(tag_prefix) and len(blk) > 1200:
+                close_tag = tag_prefix.replace("<", "</")
+                keep_len = max(900, len(blk) - excess - len(close_tag) - 32)
+                trimmed[idx] = blk[:keep_len].rstrip() + "\n... (rút gọn theo ngân sách bàn làm việc)\n" + close_tag
+                break
+    return trimmed
+
+
+async def _hydrate_entity_profile_and_ownership(
+    ctx: ResearchToolContext,
+    tickers: Sequence[str],
+    *,
+    fs: Any = None,
+) -> tuple[str, list[str], list[str]]:
+    """0-Token Entity Profile Hydrator: segment drivers, BS note breakdowns, and KG ownership tree.
+
+    - Re-wires `extract_segment_drivers` & `extract_balance_sheet_note_breakdowns` (`business_drivers.py`).
+    - Loads PIT `OWNS_SUBSIDIARY` / `ASSOCIATE_OF` edges from KG; registers listed subsidiaries
+      available in SAG so `read_filings` can read subsidiary filings automatically (e.g. GEX -> GEE, VGC).
+    """
+    clean_tks = [str(t).strip().upper() for t in tickers if str(t).strip()][:2]
+    if not clean_tks:
+        return "", [], []
+
+    profile_lines: list[str] = []
+    listed_subsidiaries: list[str] = []
+    executed_steps: list[str] = []
+
+    # 1) Ownership tree from KG (OWNS_SUBSIDIARY / ASSOCIATE_OF)
+    try:
+        kg_store = ctx.kg_store_override
+        own_edges: list[dict[str, Any]] = []
+        node_labels: dict[str, str] = {}
+        if kg_store is not None and hasattr(kg_store, "get_subgraph_for_ticker"):
+            for tk in clean_tks:
+                subg = await kg_store.get_subgraph_for_ticker(tk, ctx.as_of_date)
+                if isinstance(subg, Mapping):
+                    own_edges.extend(subg.get("edges") or ())
+                    for n in subg.get("nodes") or ():
+                        if isinstance(n, Mapping) and n.get("node_id"):
+                            node_labels[str(n["node_id"])] = str(n.get("label") or n["node_id"])
+        else:
+            async with ctx.session_factory() as db_session:
+                if db_session is not None and hasattr(db_session, "scalars"):
+                    from sag_api.research.kg_store import SQLAlchemyKGStore
+
+                    store = SQLAlchemyKGStore(db_session)
+                    for tk in clean_tks:
+                        subg = await store.get_subgraph_for_ticker(tk, ctx.as_of_date)
+                        if isinstance(subg, Mapping):
+                            own_edges.extend(subg.get("edges") or ())
+                            for n in subg.get("nodes") or ():
+                                if isinstance(n, Mapping) and n.get("node_id"):
+                                    node_labels[str(n["node_id"])] = str(n.get("label") or n["node_id"])
+
+        if own_edges:
+            registered_hops: list[dict[str, Any]] = []
+            allowed_acls = ctx.principal.allowed_project_ids
+            tree_items: list[str] = []
+            for h in own_edges:
+                src_id = str(h.get("src_node_id") or h.get("src_label") or "")
+                dst_id = str(h.get("dst_node_id") or h.get("dst_label") or "")
+                rel = str(h.get("relation_type") or "").upper()
+                if rel not in ("OWNS_SUBSIDIARY", "ASSOCIATE_OF"):
+                    continue
+                # Only outgoing ownership from our target ticker(s)
+                parent_match = next((tk for tk in clean_tks if f"TICKER:{tk}" in src_id.upper()), None)
+                if not parent_match:
+                    continue
+                ev = h.get("evidence_json") if isinstance(h.get("evidence_json"), Mapping) else {}
+                pct = h.get("ownership_pct") if h.get("ownership_pct") is not None else ev.get("ownership_pct")
+                entity_lbl = str(ev.get("entity_name") or node_labels.get(dst_id) or h.get("dst_label") or dst_id).strip()
+                pct_str = f" ({float(pct):.1f}%)" if isinstance(pct, (int, float)) else ""
+                rel_vi = "Công ty con" if rel == "OWNS_SUBSIDIARY" else "Liên kết"
+
+                m_sub = re.search(r"TICKER:([A-Z0-9]{2,10})", dst_id.upper())
+                if m_sub:
+                    sub_sym = m_sub.group(1)
+                    if sub_sym != parent_match and ("*" in allowed_acls or sub_sym in allowed_acls):
+                        if not ctx.available_tickers or sub_sym in ctx.available_tickers:
+                            if sub_sym not in listed_subsidiaries:
+                                listed_subsidiaries.append(sub_sym)
+                    tree_items.append(f"{parent_match} -> {sub_sym} [{rel_vi}{pct_str}]")
+                else:
+                    tree_items.append(f"{parent_match} -> {entity_lbl[:72]} [{rel_vi}{pct_str}]")
+
+                registered_hops.append(
+                    {
+                        "layer": "VALUE_CHAIN",
+                        "src_label": f"TICKER:{parent_match}",
+                        "relation_type": rel,
+                        "dst_label": dst_id if dst_id.startswith("TICKER:") else entity_lbl,
+                        "verification_tier": str(h.get("verification_tier") or "TABLE_VERIFIED"),
+                        "effective_from": str(h.get("effective_from") or ctx.as_of_date.isoformat()),
+                        "ownership_pct": float(pct) if isinstance(pct, (int, float)) else None,
+                    }
+                )
+            if registered_hops:
+                await ctx.evidence.register_graph_hops(registered_hops[:16])
+                executed_steps.append(f"ownership_tree:{len(registered_hops)}")
+            if listed_subsidiaries:
+                await ctx.evidence.register_allowed_subsidiaries(listed_subsidiaries)
+            if tree_items:
+                profile_lines.append("**Cây sở hữu Công ty con / Liên kết (KG PIT `[KG:VALUE_CHAIN|TABLE_VERIFIED]`):**")
+                profile_lines.extend(f"- {item}" for item in tree_items[:10])
+                if listed_subsidiaries:
+                    profile_lines.append(
+                        f"- Công ty con/liên kết niêm yết có báo cáo trong kho SAG (được phép dùng `read_filings` đọc trực tiếp): "
+                        f"**{', '.join(listed_subsidiaries)}**."
+                    )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Entity ownership tree hydration degraded (%s): %s", type(exc).__name__, exc)
+
+    # 2) Segment Drivers & BS Note Breakdowns from verified SAG tables (0 LLM)
+    try:
+        verified_tables: list[dict[str, Any]] = []
+        async with ctx.session_factory() as db_session:
+            if db_session is not None:
+                from sqlalchemy import select as sa_select
+
+                from sag_api.db.models.stock_research import SagExtractedTable
+
+                as_of_dt = datetime(ctx.as_of_date.year, ctx.as_of_date.month, ctx.as_of_date.day, 23, 59, 59, tzinfo=UTC)
+                stmt = (
+                    sa_select(SagExtractedTable)
+                    .where(
+                        SagExtractedTable.project_id.in_(clean_tks),
+                        SagExtractedTable.verification_status == "VERIFIED",
+                        SagExtractedTable.valid_from <= as_of_dt,
+                    )
+                    .order_by(SagExtractedTable.fiscal_year.desc(), SagExtractedTable.fiscal_quarter.desc())
+                    .limit(40)
+                )
+                rows = (await db_session.execute(stmt)).scalars().all()
+                for t in rows:
+                    verified_tables.append(
+                        {
+                            "table_id": str(t.table_id),
+                            "project_id": str(t.project_id),
+                            "fiscal_year": t.fiscal_year,
+                            "fiscal_quarter": t.fiscal_quarter,
+                            "title": str(t.table_title or ""),
+                            "table_title": str(t.table_title or ""),
+                            "section_path": str(t.section_path or ""),
+                            "page_from": int(t.page_from or 1),
+                            "unit_raw": str(t.unit_raw or ""),
+                            "unit_multiplier": float(t.unit_multiplier or 1.0),
+                            "headers": list(t.headers_json or ()),
+                            "rows": list(t.rows_json or ()),
+                            "verification_status": str(t.verification_status),
+                        }
+                    )
+
+        if verified_tables:
+            from sag_api.research.analytics.business_drivers import (
+                extract_balance_sheet_note_breakdowns,
+                extract_segment_drivers,
+            )
+
+            seg_lines: list[str] = []
+            note_lines: list[str] = []
+            for tk in clean_tks:
+                for drv in extract_segment_drivers(verified_tables, tk, fs=fs)[:4]:
+                    tr = drv.get("calc_trace")
+                    badge = ""
+                    if isinstance(tr, Mapping):
+                        saved = await ctx.evidence.register_calculator_trace(tr)
+                        badge = f" [{saved['calc_id']}]"
+                    summ = str(drv.get("summary_line") or "").strip()
+                    if summ:
+                        seg_lines.append(f"- {tk}: {summ}{badge}")
+                for brk in extract_balance_sheet_note_breakdowns(fs, verified_tables, tk)[:3]:
+                    tr = brk.get("calc_trace")
+                    badge = ""
+                    if isinstance(tr, Mapping):
+                        saved = await ctx.evidence.register_calculator_trace(tr)
+                        badge = f" [{saved['calc_id']}]"
+                    summ = str(brk.get("summary_line") or "").strip()
+                    if summ:
+                        note_lines.append(f"- {tk}: {summ}{badge}")
+            if seg_lines:
+                executed_steps.append(f"segment_drivers:{len(seg_lines)}")
+                profile_lines.append("**Cơ cấu mảng kinh doanh & biên mảng (Thuyết minh bộ phận VERIFIED):**")
+                profile_lines.extend(seg_lines)
+            if note_lines:
+                executed_steps.append(f"bs_note_breakdowns:{len(note_lines)}")
+                profile_lines.append("**Giải phẫu thuyết minh Bảng CĐKT (VERIFIED):**")
+                profile_lines.extend(note_lines)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Business driver hydration degraded (%s): %s", type(exc).__name__, exc)
+
+    if not profile_lines:
+        return "", executed_steps, listed_subsidiaries
+    block = "<ENTITY_PROFILE>\n" + "\n".join(profile_lines) + "\n</ENTITY_PROFILE>"
+    return block, executed_steps, listed_subsidiaries
 
 
 def extract_follow_up_suggestions(text: str, *, max_items: int = 3) -> tuple[str, list[str]]:
@@ -938,35 +1101,6 @@ def _strip_orphan_leading_heading(text: str) -> str:
     if m and not re.search(r"^\s*#{1,4}\s+1\.\s+", cleaned, re.MULTILINE):
         cleaned = _ORPHAN_LEADING_HEADING_RE.sub(r"\1 ", cleaned, count=1)
     return cleaned.strip()
-
-
-def should_run_semantic_audit(query: str, draft: str, lws: LiveWorkingState) -> bool:
-    """Trigger Layer 2 semantic audit ONLY for high-risk conclusions (never on simple narrow fact lookups)."""
-    if not draft or len(draft.split()) < 35:
-        return False
-    if lws.has_contradiction_or_review():
-        return True
-    if _COUNTER_ARG_RE.search(query or ""):
-        return True
-    if _HIGH_RISK_SEMANTIC_RE.search(draft):
-        return True
-    return False
-
-
-def _parse_json_obj(raw: str) -> dict[str, Any] | None:
-    cleaned = strip_reasoning_tags(raw or "")
-    cleaned = _CODE_FENCE_RE.sub("", cleaned).strip()
-    candidates = [cleaned]
-    if "{" in cleaned and "}" in cleaned:
-        candidates.append(cleaned[cleaned.find("{") : cleaned.rfind("}") + 1])
-    for cand in candidates:
-        try:
-            obj = json.loads(cand)
-            if isinstance(obj, dict):
-                return obj
-        except json.JSONDecodeError:
-            continue
-    return None
 
 
 async def _collect_model_turn(
@@ -1040,6 +1174,186 @@ def _resolve_scope_tickers_zero_token(
     return list(dict.fromkeys(resolved))
 
 
+async def _hydrate_quarterly_derived_series(
+    ctx: ResearchToolContext,
+    fs: Any,
+    tickers: Sequence[str],
+    *,
+    max_quarters: int = 8,
+) -> list[str]:
+    """Precompute 5-8 recent quarters of derived margins & YoY growth (0 LLM calls) as `[CALC-n]` traces.
+
+    Eliminates mental division by the LLM (Stage-7 K9 = 0) for both corporate issuers
+    (GPM, NPM, Revenue YoY, NPAT YoY) and banks (NIM proxy, CIR, Credit Cost, NII YoY, NPAT YoY).
+    """
+    from sag_api.research.analytics import PeriodRef
+    from sag_api.research.facts import LookupStatus, Template
+
+    blocks: list[str] = []
+    for tk in tickers:
+        tmpl = fs.templates.get(tk)
+        if tmpl is None:
+            continue
+        q_periods = sorted({(f.fiscal_year, f.fiscal_quarter) for f in fs.facts_for(tk) if f.period_type == "Q"})[
+            -max_quarters:
+        ]
+        if not q_periods:
+            continue
+
+        def _val(item: str, y: int, q: int, *, _tk: str = tk) -> float | None:
+            res = fs.get(_tk, item, "Q", y, q)
+            if res.status is LookupStatus.OK and res.fact is not None and res.fact.value is not None:
+                return float(res.fact.value)
+            return None
+
+        inputs: dict[str, dict[str, Any]] = {}
+        period_labels = [PeriodRef("Q", y, q).label for y, q in q_periods]
+
+        if tmpl is Template.BANK:
+            metric_specs: list[tuple[str, str]] = [
+                ("nim_proxy", "NIM proxy (NII×4/Tổng TS)"),
+                ("cir", "CIR (Chi phí HĐ/TOI)"),
+                ("credit_cost", "Chi phí tín dụng (DP×4/Dư nợ)"),
+                ("nii_yoy", "Tăng trưởng NII YoY"),
+                ("npat_yoy", "Tăng trưởng LNST YoY"),
+            ]
+            grid: dict[str, list[str]] = {k: [] for k, _ in metric_specs}
+            latest_primary: float | None = None
+            for (y, q), p_lbl in zip(q_periods, period_labels, strict=True):
+                nii = _val("nii", y, q)
+                toi = _val("toi", y, q)
+                opex = _val("opex", y, q)
+                prov = _val("credit_provision_expense", y, q)
+                loans = _val("customer_loans_gross", y, q)
+                assets = _val("total_assets", y, q)
+                nii_prev = _val("nii", y - 1, q)
+                npat = _val("npat", y, q)
+                npat_prev = _val("npat", y - 1, q)
+
+                nim_proxy = (nii * 4.0) / assets if (nii is not None and assets is not None and assets > 0) else None
+                cir = abs(opex) / toi if (opex is not None and toi is not None and toi > 0) else None
+                credit_cost = (
+                    (abs(prov) * 4.0) / loans
+                    if (prov is not None and loans is not None and loans > 0)
+                    else (abs(prov) / toi if (prov is not None and toi is not None and toi > 0) else None)
+                )
+                nii_yoy = (
+                    (nii - nii_prev) / abs(nii_prev)
+                    if (nii is not None and nii_prev is not None and abs(nii_prev) > 0)
+                    else None
+                )
+                npat_yoy = (
+                    (npat - npat_prev) / abs(npat_prev)
+                    if (npat is not None and npat_prev is not None and abs(npat_prev) > 0)
+                    else None
+                )
+
+                vals_map = {
+                    "nim_proxy": nim_proxy,
+                    "cir": cir,
+                    "credit_cost": credit_cost,
+                    "nii_yoy": nii_yoy,
+                    "npat_yoy": npat_yoy,
+                }
+                if nim_proxy is not None:
+                    latest_primary = nim_proxy
+                for m_key, m_val in vals_map.items():
+                    if m_val is not None:
+                        inputs[f"{m_key}@{p_lbl}"] = {"value": m_val, "unit": "RATIO"}
+                        grid[m_key].append(f"{m_val * 100:.2f}%")
+                    else:
+                        grid[m_key].append("-")
+
+            if not inputs:
+                continue
+            saved = await ctx.evidence.register_calculator_trace(
+                {
+                    "formula": "quarterly_bank_derived_series",
+                    "description": f"Chuỗi NIM proxy, CIR & chi phí tín dụng theo quý {tk} ({len(q_periods)} quý gần nhất)",
+                    "inputs": inputs,
+                    "result": latest_primary,
+                    "formatted": f"{latest_primary * 100:.2f}%" if latest_primary is not None else "",
+                    "ticker": tk,
+                    "format_style": "percent",
+                    "source": "DETERMINISTIC_QUARTERLY_SERIES",
+                }
+            )
+            cid = str(saved["calc_id"])
+            rows_txt = ["\t".join(["Chỉ tiêu dẫn xuất", *period_labels])]
+            for m_key, m_lbl in metric_specs:
+                if any(cell != "-" for cell in grid[m_key]):
+                    rows_txt.append("\t".join([m_lbl, *grid[m_key]]))
+            blocks.append(f"[{cid}] {tk} (Ngân hàng) — Chuỗi tỷ số dẫn xuất theo quý (PIT {ctx.as_of_date.isoformat()})\n" + "\n".join(rows_txt))
+        else:
+            rev_item = "net_premium" if tmpl is Template.INSURANCE else "revenue_net"
+            gp_item = "insurance_gross_profit" if tmpl is Template.INSURANCE else "gross_profit"
+            metric_specs = [
+                ("gpm", "Biên lợi nhuận gộp (GPM)"),
+                ("npm", "Biên lợi nhuận ròng (NPM)"),
+                ("rev_yoy", "Tăng trưởng Doanh thu YoY"),
+                ("npat_yoy", "Tăng trưởng LNST YoY"),
+            ]
+            grid = {k: [] for k, _ in metric_specs}
+            latest_primary = None
+            for (y, q), p_lbl in zip(q_periods, period_labels, strict=True):
+                rev = _val(rev_item, y, q)
+                gp = _val(gp_item, y, q)
+                npat = _val("npat_parent", y, q)
+                npat_item = "npat_parent"
+                if npat is None:
+                    npat = _val("npat", y, q)
+                    npat_item = "npat"
+                rev_prev = _val(rev_item, y - 1, q)
+                npat_prev = _val(npat_item, y - 1, q)
+
+                gpm = gp / rev if (gp is not None and rev is not None and rev > 0) else None
+                npm = npat / rev if (npat is not None and rev is not None and rev > 0) else None
+                rev_yoy = (
+                    (rev - rev_prev) / abs(rev_prev)
+                    if (rev is not None and rev_prev is not None and abs(rev_prev) > 0)
+                    else None
+                )
+                npat_yoy = (
+                    (npat - npat_prev) / abs(npat_prev)
+                    if (npat is not None and npat_prev is not None and abs(npat_prev) > 0)
+                    else None
+                )
+
+                vals_map = {"gpm": gpm, "npm": npm, "rev_yoy": rev_yoy, "npat_yoy": npat_yoy}
+                if gpm is not None:
+                    latest_primary = gpm
+                elif npm is not None and latest_primary is None:
+                    latest_primary = npm
+                for m_key, m_val in vals_map.items():
+                    if m_val is not None:
+                        inputs[f"{m_key}@{p_lbl}"] = {"value": m_val, "unit": "RATIO"}
+                        grid[m_key].append(f"{m_val * 100:.2f}%")
+                    else:
+                        grid[m_key].append("-")
+
+            if not inputs:
+                continue
+            saved = await ctx.evidence.register_calculator_trace(
+                {
+                    "formula": "quarterly_derived_series",
+                    "description": f"Chuỗi biên lợi nhuận & tăng trưởng YoY theo quý {tk} ({len(q_periods)} quý gần nhất)",
+                    "inputs": inputs,
+                    "result": latest_primary,
+                    "formatted": f"{latest_primary * 100:.2f}%" if latest_primary is not None else "",
+                    "ticker": tk,
+                    "format_style": "percent",
+                    "source": "DETERMINISTIC_QUARTERLY_SERIES",
+                }
+            )
+            cid = str(saved["calc_id"])
+            rows_txt = ["\t".join(["Chỉ tiêu dẫn xuất", *period_labels])]
+            for m_key, m_lbl in metric_specs:
+                if any(cell != "-" for cell in grid[m_key]):
+                    rows_txt.append("\t".join([m_lbl, *grid[m_key]]))
+            blocks.append(f"[{cid}] {tk} ({tmpl.value}) — Chuỗi biên & tăng trưởng YoY theo quý (PIT {ctx.as_of_date.isoformat()})\n" + "\n".join(rows_txt))
+    return blocks
+
+
 async def _hydrate_core_financial_desk(
     ctx: ResearchToolContext,
     tickers: Sequence[str],
@@ -1103,6 +1417,11 @@ async def _hydrate_core_financial_desk(
         executed.append(step_name)
         sections.append(f"### [{step_name}]\n{txt}")
 
+    derived_blocks = await _hydrate_quarterly_derived_series(ctx, fs, clean_tks)
+    if derived_blocks:
+        executed.append("quarterly_derived_series")
+        sections.append("### [Chuỗi dẫn xuất theo quý]\n" + "\n\n".join(derived_blocks))
+
     footprint_blocks: list[str] = []
     if not light_mode:
         for tk in clean_tks:
@@ -1127,7 +1446,7 @@ async def _hydrate_core_financial_desk(
         "Hãy dùng trực tiếp kèm đúng mã `[CALC-#]` tương ứng — KHÔNG đốt lượt để bấm tính lại các tỷ số cơ bản này.\n"
         "LƯU Ý BẮT BUỘC: Khối này CHỈ có số liệu tài chính, KHÔNG chứa câu chuyện vận hành (số cửa hàng, tiến độ từng chuỗi/nhà máy, "
         "kế hoạch ĐHĐCĐ, cơ cấu sở hữu liên doanh, động lực tăng trưởng thực địa). Khi phân tích doanh nghiệp, BẮT BUỘC gọi "
-        "`search_corporate_filings` đọc BCTN / ĐHĐCĐ / Thuyết minh quý TRƯỚC KHI viết câu chuyện — TUYỆT ĐỐI CẤM dùng trí nhớ "
+        "`read_filings` đọc BCTN / ĐHĐCĐ / Thuyết minh quý TRƯỚC KHI viết câu chuyện — TUYỆT ĐỐI CẤM dùng trí nhớ "
         "huấn luyện cũ để bịa mô hình kinh doanh hoặc viết mã `[C#]` khi chưa truy xuất tài liệu!\n\n"
         + "\n\n".join(sections)
         + "\n</CORE_FINANCIAL_SNAPSHOT>"
@@ -1252,7 +1571,7 @@ async def _hydrate_story_spine_leads(
                 "<STORY_SPINE_LEADS>",
                 "Các đỉnh câu chuyện cốt lõi & Hỏi–Đáp Ban lãnh đạo do đồ thị SAG rút tự động xuyên tài liệu "
                 "(0 LLM token, đã cấp mã `[C#]` kiểm chứng gốc — hãy đọc để phát hiện câu chuyện vận hành, rủi ro lãi suất/vốn, "
-                "cổ phiếu quỹ, thị phần, rồi dùng `search_corporate_filings` đào sâu thêm thuyết minh quý & bất thường):",
+                "cổ phiếu quỹ, thị phần, rồi dùng `read_filings` đào sâu thêm thuyết minh quý & bất thường):",
             ]
             for cid, sec in assigned:
                 fy = sec.fiscal_year
@@ -1346,9 +1665,16 @@ def _update_workspace_from_verified_turn(
     # Detect explicit retraction/correction of prior claims so refuted claims NEVER resurrect (E3.2)
     low_ans = verified_answer.lower()
     if any(k in low_ans for k in ("đính chính", "nhận định cũ", "không chính xác", "rút lại", "bác bỏ", "sai lệch")):
-        for pr in lws.prior_claims_under_review:
+        reviewed_claims = [pr.prior_claim for pr in lws.prior_claims_under_review if pr.prior_claim]
+        if not reviewed_claims and ws.verified_findings:
+            prior_pool = ws.verified_findings[:-1] if len(ws.verified_findings) >= 2 else ws.verified_findings
+            for fd in prior_pool[-1:]:
+                claim_txt = str(fd.get("claim") or "").strip()
+                if claim_txt:
+                    reviewed_claims.append(claim_txt)
+        for old_claim in reviewed_claims:
             ws.record_refuted_or_corrected(
-                old_claim=pr.prior_claim,
+                old_claim=old_claim,
                 reason=f"Đính chính theo câu hỏi phản biện: {query[:140]}",
                 replacement=first_para[:200],
             )
@@ -1368,10 +1694,9 @@ async def run_unified_adaptive_turn(
     on_tool_call: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     on_tool_result: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     cancellation: CancellationToken | None = None,
-    enable_semantic_audit: bool = True,
     overall_timeout_seconds: float = DEFAULT_UNIFIED_OVERALL_TIMEOUT_SECONDS,
 ) -> UnifiedTurnResult:
-    """Execute one complete `ARCH_U+` Unified Adaptive Brain turn (Steps 2–7)."""
+    """Execute one complete Unified Adaptive Brain turn (invariant prompt, router-driven policy)."""
     started = time.perf_counter()
     loop = asyncio.get_running_loop()
     eff_overall_budget = max(0.2, float(overall_timeout_seconds))
@@ -1402,72 +1727,71 @@ async def run_unified_adaptive_turn(
     activity_log: list[dict[str, Any]] = []
     circuit_breaker_events: list[str] = []
 
-    # ── Step 2: 0-Token Pre-Turn Hydrator (Core DB + Footprints + PIT Manifest + High-Confidence Pre-Router) ──
+    # ── Pure Router-Driven Reasoning Policy (0 regex, 0 keyword guessing) ──
+    thinking_active, thinking_budget, max_rounds_cap, thinking_trigger = resolve_reasoning_policy(
+        route_decision
+    )
+    ambiguity_guard = str(route_decision.get("ambiguity_and_guard") or "").strip().lower()
+    investment_disclaimer_attached = bool(route_decision.get("attach_investment_disclaimer")) or (
+        ambiguity_guard == "investment_advice_disclaimer"
+    )
+
+    # ── Step 2: 0-Token Pre-Turn Hydrator ──
     scope_tickers = _resolve_scope_tickers_zero_token(
         query=query,
         explicit_tickers=explicit_tickers,
         ctx=ctx,
     )
-    manifest_line, has_unread_archive_filings = _build_pit_document_manifest(ctx, scope_tickers)
+    manifest_line, _has_unread_archive_filings = _build_pit_document_manifest(ctx, scope_tickers)
     ws = _load_enterprise_workspace(ctx, scope_tickers)
     primary_tk = ws.ticker or (scope_tickers[0] if scope_tickers else "")
     if primary_tk and not ws.ticker:
         ws.ticker = primary_tk
 
     eu_block = ws.render_prompt_block(selected_excerpt=ctx.selected_excerpt)
-    route_task_action = str(route_decision.get("task_action") or "").strip().lower()
-    pre_method_prelim = route_high_confidence_method_zero_token(
-        query=query,
-        on_desk_vars=None,
-        on_desk_text=eu_block,
-    )
-    # Preliminary light check so narrow fact lookups & buy/sell boundaries skip heavy risk/footprint DB prefetch!
-    thinking_prelim, trigger_prelim = resolve_initial_thinking_mode(
-        query=query,
-        route_decision=route_decision,
-        has_selected_excerpt=bool(ctx.selected_excerpt),
-        pre_method_id=pre_method_prelim,
-    )
-    is_buy_sell_boundary = trigger_prelim == "buy_sell_boundary"
-    prelim_light_mode = (route_task_action == "fact_lookup" and not thinking_prelim) or is_buy_sell_boundary
+    is_zero_tool = max_rounds_cap == 0
 
     core_snapshot_block, hydrated_steps = await _hydrate_core_financial_desk(
         ctx,
         scope_tickers,
-        light_mode=prelim_light_mode,
+        light_mode=is_zero_tool,
     )
 
-    pre_method_id = pre_method_prelim or (
-        None
-        if is_buy_sell_boundary
-        else route_high_confidence_method_zero_token(
-            query=query,
-            on_desk_vars=None,
-            on_desk_text=f"{eu_block}\n{core_snapshot_block[:1200]}",
-        )
-    )
-    pre_method_block = load_method_card(pre_method_id) if pre_method_id else ""
-
-    # ── Tier-1 Thinking Gate (Decision Router + Query Complexity, 0 extra LLM tokens) ──
-    thinking_active, thinking_trigger = resolve_initial_thinking_mode(
-        query=query,
-        route_decision=route_decision,
-        has_selected_excerpt=bool(ctx.selected_excerpt),
-        pre_method_id=pre_method_id,
-    )
-    thinking_used_in_turn = thinking_active
-    is_buy_sell_boundary = thinking_trigger == "buy_sell_boundary"
-    is_light_lookup = (route_task_action == "fact_lookup" and not thinking_active) or is_buy_sell_boundary
-    is_simple_screen = route_task_action == "screening_ranking" and not thinking_active
-
+    entity_profile_block = ""
+    sector_world_block = ""
     story_spine_block = ""
     macro_context_block = ""
-    needs_macro_context = (thinking_active or bool(_MACRO_CUE_RE.search(query or ""))) and not is_buy_sell_boundary
+
+    if not is_zero_tool and scope_tickers:
+        cached_fs = next(iter(ctx.evidence.fact_sets.values()), None)
+        entity_profile_block, ep_steps, _listed_subs = await _hydrate_entity_profile_and_ownership(
+            ctx,
+            scope_tickers,
+            fs=cached_fs,
+        )
+        hydrated_steps.extend(ep_steps)
+
+        from sag_api.research.world.hub_reader import build_world_context_brief
+
+        raw_world_txt, world_meta = await build_world_context_brief(
+            ctx,
+            scope_tickers,
+            compact_desk=True,
+            max_desk_chars=600,
+        )
+        if raw_world_txt:
+            sector_world_block = (
+                "<SECTOR_PRESENT_CONTEXT>\n"
+                + raw_world_txt
+                + "\n</SECTOR_PRESENT_CONTEXT>"
+            )
+            hydrated_steps.append(f"world_context_desk:{world_meta.get('sector', 'UNKNOWN')}")
+
     if thinking_active and scope_tickers:
         story_spine_block, spine_cnt = await _hydrate_story_spine_leads(ctx, scope_tickers)
         if spine_cnt > 0:
             hydrated_steps.append(f"story_spine_leads:{spine_cnt}")
-    if needs_macro_context:
+    if not is_zero_tool and scope_tickers:
         from sag_api.research.tools.research_tools import build_macro_and_market_brief
 
         raw_macro_txt, macro_meta = await build_macro_and_market_brief(
@@ -1479,8 +1803,7 @@ async def run_unified_adaptive_turn(
             macro_context_block = (
                 "<MACRO_AND_MARKET_CONTEXT>\n"
                 "Dữ liệu vĩ mô thực tế, chế độ thị trường, tín hiệu định giá lịch sử 5 năm, room ngoại, giao dịch nội bộ "
-                "và độ nhạy vĩ mô KG dưới đây ĐÃ ĐƯỢC TÍNH SẴN (0 LLM token, khóa sổ PIT, có sẵn mã `[CALC-#]` / `[KG:MACRO|...]`). "
-                "Chỉ lồng ghép vào bài phân tích những biến số thực sự tác động tới mô hình kinh doanh, chi phí vốn, sức mua hoặc định giá!\n\n"
+                "và độ nhạy vĩ mô KG dưới đây ĐÃ ĐƯỢC TÍNH SẴN (0 LLM token, khóa sổ PIT, có sẵn mã `[CALC-#]` / `[KG:MACRO|...]`).\n\n"
                 + raw_macro_txt
                 + "\n</MACRO_AND_MARKET_CONTEXT>"
             )
@@ -1492,6 +1815,10 @@ async def run_unified_adaptive_turn(
         f'<ON_DESK_EVIDENCE ticker="{primary_tk or "*"}" as_of="{ctx.as_of_date.isoformat()}">',
         f"- {manifest_line}",
     ]
+    if entity_profile_block:
+        on_desk_sections.append(entity_profile_block)
+    if sector_world_block:
+        on_desk_sections.append(sector_world_block)
     if core_snapshot_block:
         on_desk_sections.append(core_snapshot_block)
     if macro_context_block:
@@ -1504,10 +1831,9 @@ async def run_unified_adaptive_turn(
         on_desk_sections.append(ctx.tier2_memory_prompt)
     on_desk_sections.append("</ON_DESK_EVIDENCE>")
     on_desk_sections.append(eu_block)
-    if pre_method_block:
-        on_desk_sections.append(pre_method_block)
+    on_desk_sections = _enforce_desk_char_budget(on_desk_sections, max_chars=_DESK_MAX_CHARS)
 
-    # ── Vertical Axis: Initialize LiveWorkingState (5 metacognitive slots, 0 LLM tokens) ──
+    # ── Vertical Axis: Initialize LiveWorkingState (1 obligation = original query) ──
     lws = LiveWorkingState(
         original_query=query.strip(),
         ticker_scope=list(scope_tickers),
@@ -1515,51 +1841,26 @@ async def run_unified_adaptive_turn(
     )
     for clause in _decompose_obligations(query):
         lws.add_obligation(clause, status="OPEN")
-    if _COUNTER_ARG_RE.search(query or ""):
-        lws.register_claim(query.strip()[:220], origin="USER_PREMISE")
-        for fd in ws.verified_findings[-3:]:
-            claim_txt = str(fd.get("claim") or "").strip()
-            if claim_txt:
-                lws.flag_prior_claim(claim_txt, status="UNDER_REVIEW", basis="Bị nhà đầu tư chất vấn/phản biện")
-    if pre_method_id:
-        lws.record_action(
-            round_no=0,
-            tool_name="pre_router",
-            target=pre_method_id,
-            status="LOADED",
-            summary="Nạp sẵn 0-token theo tín hiệu cấu trúc chắc chắn",
-        )
 
-    boundary_note = (
-        "\n\n[NGUYÊN TẮC BIÊN GIỚI]: Nhà đầu tư đang hỏi khuyến nghị mua/bán ngắn hạn hoặc dự đoán phiên kế tiếp. "
-        "Hãy nêu rõ ngay câu đầu rằng AIInvest không đưa khuyến nghị mua/bán ngắn hạn hay giá mục tiêu; "
-        "sau đó tóm gọn 3–4 điểm nền tảng mới nhất từ số liệu trên bàn (tối đa ~180 từ, kèm mã `[CALC-#]` tương ứng) "
-        "và kết bằng khối `<FOLLOW_UPS>...</FOLLOW_UPS>` gồm 2–3 câu hỏi phân tích doanh nghiệp cụ thể (có thể tra cứu từ BCTC/ĐHĐCĐ/so sánh cùng ngành) để nhà đầu tư bấm đi sâu."
-        if is_buy_sell_boundary
-        else (
-            "\n\n[CHẾ ĐỘ TRA CỨU GỌN]: Đây là câu hỏi tra cứu số liệu/thông tin trực tiếp. "
-            "Hãy trả lời ngắn gọn, đi thẳng vào đúng chỉ tiêu được hỏi (tối đa ~180 từ, ưu tiên số liệu `[CALC-#]` đã có trên bàn "
-            "hoặc gọi đúng 1 công cụ nếu thiếu, KHÔNG viết bài phân tích dài nhiều mạch); cuối bài thêm tối đa 2 câu ngắn trong khối "
-            "`<FOLLOW_UPS>...</FOLLOW_UPS>` (không gắn mã `[CALC-#]`/`[C#]` bên trong `<FOLLOW_UPS>`)."
-            if is_light_lookup
-            else ""
-        )
+    disclaimer_note = (
+        "\n\n[LƯU Ý TUÂN THỦ]: Router đánh dấu yêu cầu có yếu tố hỏi thời điểm mua/bán — "
+        "không khuyến nghị mua/bán hay giá mục tiêu; phân tích vị thế doanh nghiệp, định giá và bối cảnh thị trường kèm miễn trừ trách nhiệm."
+        if investment_disclaimer_attached
+        else ""
     )
 
+    # Fixed, invariant system prompt (messages[0] NEVER changes across turns or rounds -> KV cache friendly!)
     messages: list[AgentMessage] = [
         AgentMessage(
             role="system",
-            content=build_unified_system_prompt(
-                enable_interleaved_thinking=thinking_active,
-                include_skill_index=not (is_light_lookup or is_simple_screen),
-            ),
+            content=build_unified_system_prompt(),
         ),
         AgentMessage(
             role="user",
             content=(
                 "\n\n".join(on_desk_sections)
                 + f"\n\n{lws.render_compact_block()}"
-                + boundary_note
+                + disclaimer_note
                 + f"\n\nCÂU HỎI GỐC CỦA NHÀ ĐẦU TƯ: {query.strip()}"
             ),
         ),
@@ -1571,31 +1872,24 @@ async def run_unified_adaptive_turn(
     search_calls_made = 0
     search_not_found_count = 0
     search_disabled = False
-    loaded_methods: set[str] = {pre_method_id} if pre_method_id else set()
-    dig_gate_triggered = False
     framing_emitted = False
     draft_answer = ""
     fallback_scope_tickers = list(scope_tickers)
+    round_cache_metrics: list[dict[str, Any]] = []
+    final_round_timed_out = False
 
-    # ── Steps 3–5: Bounded Single-Head Adaptive Loop with Interleaved Thinking ──
-    max_rounds_cap = (
-        0
-        if (is_buy_sell_boundary and bool(core_snapshot_block))
-        else (1 if is_buy_sell_boundary else (MAX_TOOL_ROUNDS_THINKING if thinking_active else MAX_TOOL_ROUNDS))
-    )
+    # Hard cost ceiling (K7 <= 4): at most (MAX_LLM_CALLS_PER_TURN - 1) tool rounds + 1 synthesis call.
+    eff_tool_rounds_cap = min(max_rounds_cap, max(0, MAX_LLM_CALLS_PER_TURN - 1))
+
+    # ── Steps 3–5: Bounded Single-Head Adaptive Loop ──
     time_budget_wrap_up = False
-    for rnd in range(1, MAX_TOOL_ROUNDS_THINKING + 2):
+    for rnd in range(1, eff_tool_rounds_cap + 2):
         cancel_token.raise_if_cancelled()
-        if thinking_active and not is_buy_sell_boundary and not time_budget_wrap_up:
-            max_rounds_cap = MAX_TOOL_ROUNDS_THINKING
-        if rnd > max_rounds_cap + 1:
-            break
-        allow_tools = rnd <= max_rounds_cap and not time_budget_wrap_up
+        allow_tools = rnd <= eff_tool_rounds_cap and not time_budget_wrap_up and (llm_calls + 1) < MAX_LLM_CALLS_PER_TURN
         rem_now = _remaining_seconds()
         if allow_tools and rem_now <= synthesis_reserve:
             allow_tools = False
             time_budget_wrap_up = True
-            max_rounds_cap = rnd - 1
             circuit_breaker_events.append(f"R{rnd}:TIME_BUDGET_WRAP_UP(rem={max(0.0, rem_now):.2f}s)")
             wrap_note = (
                 "\n[HARNESS_TIME_BUDGET: Quỹ thời gian tra cứu đã đạt ngưỡng dự phòng để đảm bảo hoàn tất kiểm chứng. "
@@ -1604,19 +1898,10 @@ async def run_unified_adaptive_turn(
             _fold_budget_note(messages, wrap_note)
         active_schemas: list[dict[str, Any]] = []
         if allow_tools:
-            allowed_names: frozenset[str] | None = None
-            if is_light_lookup and not thinking_active:
-                allowed_names = _LIGHT_FACT_TOOL_NAMES
-            elif is_simple_screen and not thinking_active:
-                allowed_names = _SIMPLE_SCREEN_TOOL_NAMES
-            for t in tools:
-                if allowed_names is not None and t.spec.name not in allowed_names:
-                    continue
-                if t.spec.name in _SEARCH_TOOL_NAMES and search_disabled:
-                    continue
-                if t.spec.name == "load_analysis_method" and len(loaded_methods) >= MAX_LOADED_METHODS_PER_TURN:
-                    continue
-                active_schemas.append(t.spec.to_model_schema())
+            # Keep the tool schema list 100% invariant across all tool-enabled rounds so provider
+            # KV prompt caching stays warm (~80-95% hit rate instead of busting to 0% on search_disabled).
+            # When `search_disabled` triggers, `_exec_one` enforces an instant 0ms short-circuit.
+            active_schemas = [t.spec.to_model_schema() for t in tools]
 
         if on_stage is not None:
             stage_name = "synthesis" if not active_schemas else "retrieval"
@@ -1648,19 +1933,27 @@ async def run_unified_adaptive_turn(
         think_emitter = _ThinkingStreamEmitter(flush_chars=48)
         think_streamed_parts: list[str] = []
 
-        async def _on_r_delta(r_tok: str) -> None:
-            chunk_clean = think_emitter.push(r_tok)
+        async def _on_r_delta(
+            r_tok: str,
+            *,
+            _emitter: _ThinkingStreamEmitter = think_emitter,
+            _parts: list[str] = think_streamed_parts,
+            _tid: str = round_think_id,
+            _rnd: int = rnd,
+            _title: str = round_think_title,
+        ) -> None:
+            chunk_clean = _emitter.push(r_tok)
             if not chunk_clean:
                 return
-            think_streamed_parts.append(chunk_clean)
+            _parts.append(chunk_clean)
             if on_thought is not None:
                 await on_thought(
                     {
-                        "id": round_think_id,
+                        "id": _tid,
                         "type": "thought",
-                        "turn": rnd,
+                        "turn": _rnd,
                         "kind": "reasoning",
-                        "title": round_think_title,
+                        "title": _title,
                         "text": chunk_clean,
                         "append": True,
                         "status": "running",
@@ -1669,15 +1962,13 @@ async def run_unified_adaptive_turn(
                 )
 
         req_meta: dict[str, Any] = {"enable_thinking": thinking_active}
-        if thinking_active:
-            thinking_used_in_turn = True
-            req_meta["thinking_budget"] = 600
+        if thinking_active and thinking_budget > 0:
+            req_meta["thinking_budget"] = thinking_budget
 
         rem_turn = _remaining_seconds()
         if active_schemas and rem_turn <= synthesis_reserve + 0.05:
             active_schemas = []
             time_budget_wrap_up = True
-            max_rounds_cap = rnd - 1
             circuit_breaker_events.append(f"R{rnd}:TIME_BUDGET_WRAP_UP(rem={max(0.0, rem_turn):.2f}s)")
             _fold_budget_note(
                 messages,
@@ -1732,11 +2023,28 @@ async def run_unified_adaptive_turn(
                     await on_thought(done_think_evt)
             circuit_breaker_events.append(f"R{rnd}:MODEL_TURN_TIMEOUT")
             time_budget_wrap_up = True
+            final_round_timed_out = True
             break
         total_usage = total_usage.plus(turn_usage)
         llm_calls += 1
 
-        # Finalize streamed Interleaved Thinking block for this round (coalesced into activity_log, status="done")
+        from sag_api.core.config import settings as _sag_settings
+        from sag_api.core.token_usage import record_round_cache_metrics
+
+        round_cache_metrics.append(
+            record_round_cache_metrics(
+                run_id=run_id,
+                round_no=rnd,
+                model=getattr(_sag_settings, "llm_model", None),
+                input_tokens=turn_usage.input_tokens,
+                cached_tokens=turn_usage.cached_tokens,
+                output_tokens=turn_usage.output_tokens,
+                reasoning_tokens=turn_usage.reasoning_tokens,
+                tools_offered=len(active_schemas),
+            )
+        )
+
+        # Finalize streamed Interleaved Thinking block for this round
         if thinking_active:
             tail_clean = think_emitter.flush()
             if tail_clean:
@@ -1761,7 +2069,7 @@ async def run_unified_adaptive_turn(
                 else "".join(think_streamed_parts).strip()
             )
             if full_clean_think:
-                framing_emitted = True  # Real live thinking replaces static canned framing
+                framing_emitted = True
                 final_think_title = (
                     "Tổng hợp câu chuyện và rà soát lập luận"
                     if (not tool_calls and rnd > 1)
@@ -1783,114 +2091,16 @@ async def run_unified_adaptive_turn(
                     await on_thought(done_think_evt)
 
         if not tool_calls or not active_schemas:
-            cleaned_candidate = _strip_orphan_leading_heading(strip_reasoning_tags(raw_text))
-            main_body_for_gate, _ = extract_follow_up_suggestions(cleaned_candidate)
-            low_cand = main_body_for_gate.lower()
-            # 1-shot Filing-Grounding & Uncertainty-Dig Gate:
-            # Fires ONLY if search=0 and unread PIT filings exist, when:
-            # (a) draft hedges without checking archive (`S3B`/`S6`) — skipped when light fact lookup already answered via Core `[CALC-#]`, OR
-            # (b) draft hallucinated `[C#]` badges with 0 retrieved sections, OR
-            # (c) broad deep company-story analysis (`deep_moat_thesis` + `deep_4_6_steps`) skipped primary filings!
-            answered_via_core_calc = bool(core_snapshot_block) and bool(_CALC_BADGE_RE.search(main_body_for_gate))
-            is_hedging_without_search = (
-                not (is_light_lookup and answered_via_core_calc)
-                and any(p in low_cand for p in _HEDGE_PATTERNS)
-            )
-            has_unbacked_cit_badge = (
-                len(ctx.evidence.sections) == 0
-                and not ctx.selected_excerpt
-                and len(main_body_for_gate) >= 350
-                and bool(_CIT_BADGE_RE.search(main_body_for_gate))
-            )
-            is_deep_story_without_filings = (
-                not is_buy_sell_boundary
-                and str(route_decision.get("task_action") or "") in {"deep_moat_thesis", "company_analysis"}
-                and str(route_decision.get("reasoning_budget_tier") or "") == "deep_4_6_steps"
-            )
-            if (
-                not dig_gate_triggered
-                and not time_budget_wrap_up
-                and _remaining_seconds() > synthesis_reserve
-                and search_calls_made == 0
-                and not search_disabled
-                and has_unread_archive_filings
-                and rnd <= max_rounds_cap
-                and (is_hedging_without_search or has_unbacked_cit_badge or is_deep_story_without_filings)
-            ):
-                dig_gate_triggered = True
-                if not thinking_active:
-                    thinking_active = True
-                    thinking_used_in_turn = True
-                    thinking_trigger = "mid_turn:dig_gate"
-                    circuit_breaker_events.append(f"R{rnd}:THINKING_ESCALATED_MID_TURN")
-                    if messages and messages[0].role == "system":
-                        messages[0] = AgentMessage(
-                            role="system",
-                            content=build_unified_system_prompt(enable_interleaved_thinking=True),
-                        )
-                gate_tag = (
-                    "FILING_GROUNDING_GATE_FIRED"
-                    if (is_deep_story_without_filings or has_unbacked_cit_badge)
-                    else "UNCERTAINTY_DIG_GATE_FIRED"
-                )
-                circuit_breaker_events.append(f"R{rnd}:{gate_tag}")
-                dig_evt = {
-                    "id": f"dig-gate-{rnd}",
-                    "type": "thought",
-                    "turn": rnd,
-                    "kind": "escalation",
-                    "title": (
-                        "Đối chiếu tài liệu sơ cấp của doanh nghiệp"
-                        if gate_tag == "FILING_GROUNDING_GATE_FIRED"
-                        else "Kiểm tra thêm thuyết minh chi tiết"
-                    ),
-                    "text": (
-                        "Đọc thêm BCTN, tài liệu ĐHĐCĐ và thuyết minh quý gần nhất để xác thực câu chuyện vận hành thay vì chỉ dựa trên số liệu tổng hợp."
-                        if gate_tag == "FILING_GROUNDING_GATE_FIRED"
-                        else (
-                            "Dữ liệu hiện có vẫn còn điểm bỏ ngỏ có thể ảnh hưởng đến kết luận, "
-                            "cần đối chiếu thêm thuyết minh đã công bố để xác nhận chắc chắn hơn."
-                        )
-                    ),
-                    "status": "done",
-                    "timestamp_ms": int((time.perf_counter() - started) * 1000),
-                }
-                activity_log.append(dig_evt)
-                if on_thought is not None:
-                    await on_thought(dig_evt)
-                messages.append(
-                    AgentMessage(
-                        role="assistant",
-                        content=cleaned_candidate,
-                        reasoning_content=raw_reasoning or None,
-                    )
-                )
-                harness_prompt = (
-                    "[HARNESS_CHECK] Bạn vừa viết câu chuyện doanh nghiệp (hoặc gắn mã [C#]) nhưng CHƯA đọc bất kỳ "
-                    "tài liệu sơ cấp nào (BCTN, Tài liệu ĐHĐCĐ, Thuyết minh quý) trong kho PIT! "
-                    "Hãy gọi `search_corporate_filings` ngay bây giờ để lấy thông tin thực tế mới nhất về các mảng vận hành, "
-                    "kế hoạch ĐHĐCĐ và diễn biến các quý gần nhất — TUYỆT ĐỐI KHÔNG tự nhớ kiến thức cũ hay bịa mã [C#]."
-                    if gate_tag == "FILING_GROUNDING_GATE_FIRED"
-                    else (
-                        "[HARNESS_CHECK] Bạn vừa kết luận chưa đủ dữ liệu chắc chắn nhưng CHƯA tra cứu "
-                        "kho tài liệu PIT liệt kê trên bàn. Hãy gọi công cụ tìm thuyết minh đúng 1 lần "
-                        "để kiểm tra xem thuyết minh chi tiết có công bố số liệu khóa chiều hay không."
-                    )
-                )
-                messages.append(AgentMessage(role="user", content=harness_prompt))
-                continue
-
-            draft_answer = cleaned_candidate
+            draft_answer = _strip_orphan_leading_heading(strip_reasoning_tags(raw_text))
             break
 
-        # Emit one calm opening framing thought only when non-thinking path didn't stream live reasoning
         if not framing_emitted:
             framing_emitted = True
             framing_evt = _build_natural_framing_step(
                 query=query,
                 tickers=fallback_scope_tickers,
                 as_of_iso=ctx.as_of_date.isoformat(),
-                pre_method_id=pre_method_id,
+                pre_method_id=None,
                 has_selected_excerpt=bool(ctx.selected_excerpt),
                 obligations=[ob.clause for ob in lws.obligations],
                 timestamp_ms=int((time.perf_counter() - started) * 1000),
@@ -1899,7 +2109,6 @@ async def run_unified_adaptive_turn(
             if on_thought is not None:
                 await on_thought(framing_evt)
 
-        # Preserve full `reasoning_content` on assistant tool-call message (Interleaved Thinking spec!)
         messages.append(
             AgentMessage(
                 role="assistant",
@@ -1909,7 +2118,6 @@ async def run_unified_adaptive_turn(
             )
         )
 
-        # Pre-allocate deterministic activity entries in tool_calls order so parallel completion never scrambles order
         pending_entries: dict[str, dict[str, Any]] = {}
         for tc in tool_calls:
             try:
@@ -1947,15 +2155,41 @@ async def run_unified_adaptive_turn(
             pending_entries[tc.id] = entry
             activity_log.append(entry)
 
-        async def _exec_one(tc: ToolCall) -> tuple[ToolCall, str, str, dict[str, Any]]:
+        async def _exec_one(
+            tc: ToolCall,
+            *,
+            _entries: dict[str, dict[str, Any]] = pending_entries,
+            _search_disabled: bool = search_disabled,
+        ) -> tuple[ToolCall, str, str, dict[str, Any]]:
             nonlocal tool_calls_count
             tool_calls_count += 1
             t_start = time.perf_counter()
-            entry = pending_entries[tc.id]
+            entry = _entries[tc.id]
             if on_tool_call is not None:
                 await on_tool_call(dict(entry))
 
             tool_obj = registry.get(tc.name)
+            if _search_disabled and tc.name in _SEARCH_TOOL_NAMES:
+                skip_txt = (
+                    f"STATUS=SKIPPED: Kho báo cáo đã được kiểm tra và không có thêm tài liệu phù hợp cho `{tc.name}`. "
+                    "Hãy tổng hợp từ dữ liệu hiện có và nêu rõ điểm còn thiếu."
+                )
+                dur_ms = int((time.perf_counter() - t_start) * 1000)
+                outcome_summary, extra_fields = _build_natural_tool_outcome(
+                    tc.name, {"status": "NOT_FOUND", "skipped": True}, "NOT_FOUND"
+                )
+                entry.update(
+                    {
+                        "status": "done",
+                        "duration_ms": dur_ms,
+                        "summary": outcome_summary,
+                        "completed_at_ms": int((time.perf_counter() - started) * 1000),
+                        **extra_fields,
+                    }
+                )
+                if on_tool_result is not None:
+                    await on_tool_result(dict(entry))
+                return tc, skip_txt, "NOT_FOUND", {"status": "NOT_FOUND", "skipped": True}
             if tool_obj is None:
                 err_txt = f"STATUS=TOOL_ERROR: Không tìm thấy công cụ '{tc.name}'."
                 dur_ms = int((time.perf_counter() - t_start) * 1000)
@@ -2104,18 +2338,15 @@ async def run_unified_adaptive_turn(
                         origin="DATA_PIT",
                         source_refs=[f"C{len(ctx.evidence.sections)}"] if ctx.evidence.sections else (),
                     )
-            elif tc.name == "load_analysis_method" and st_label == "LOADED":
-                mid = str(tc.arguments.get("method_id") or "").strip()
-                if mid:
-                    loaded_methods.add(mid)
-            elif tc.name == "run_grounded_calc":
+            elif tc.name in {"run_calc", "run_grounded_calc"}:
                 raw_traces = details.get("traces")
                 for tr in (raw_traces if isinstance(raw_traces, (list, tuple)) else ())[:4]:
                     if isinstance(tr, Mapping):
+                        badge = str(tr.get("calc_id") or tr.get("scen_id") or "CALC")
                         lws.register_claim(
                             f"{tr.get('description', '')} = {tr.get('formatted', '')}",
                             origin="CALC",
-                            source_refs=[str(tr.get("calc_id") or "CALC")],
+                            source_refs=[badge],
                         )
 
             messages.append(
@@ -2127,23 +2358,7 @@ async def run_unified_adaptive_turn(
                 )
             )
 
-        # ── Tier-2 Mid-Turn Code Escalation (0 LLM tokens): escalate to Interleaved Thinking on snag/method/contradiction ──
-        if not thinking_active and (
-            lws.has_contradiction_or_review()
-            or round_not_founds > 0
-            or len(loaded_methods) > 0
-        ):
-            thinking_active = True
-            thinking_used_in_turn = True
-            thinking_trigger = "mid_turn:complexity_escalation"
-            circuit_breaker_events.append(f"R{rnd}:THINKING_ESCALATED_MID_TURN")
-            if messages and messages[0].role == "system":
-                messages[0] = AgentMessage(
-                    role="system",
-                    content=build_unified_system_prompt(enable_interleaved_thinking=True),
-                )
-
-        # ── Code-Enforced Circuit Breakers (Component 6) ──
+        # ── Code-Enforced Search Circuit Breaker (0 LLM tokens) ──
         breaker_note = ""
         search_cap = MAX_SEARCH_CALLS_THINKING if thinking_active else MAX_SEARCH_CALLS_PER_TURN
         if not search_disabled and (
@@ -2169,9 +2384,9 @@ async def run_unified_adaptive_turn(
                 name=prev_msg.name,
             )
 
-    # Rescue synthesis if loop ended with empty draft (e.g., final round timed out) while reserve remains
+    # Rescue synthesis ONLY when the final round timed out (never adds an extra call on normal turns)
     rescue_min_remaining = min(0.15, synthesis_reserve * 0.35)
-    if not draft_answer and _remaining_seconds() > rescue_min_remaining:
+    if not draft_answer and final_round_timed_out and _remaining_seconds() > rescue_min_remaining:
         cancel_token.raise_if_cancelled()
         rescue_msgs = list(messages)
         _fold_budget_note(
@@ -2203,118 +2418,16 @@ async def run_unified_adaptive_turn(
             )
             circuit_breaker_events.append("RESCUE_SYNTHESIS_ERROR")
 
-    # ── Step 6 Layer 2: Conditional Semantic Two-Way Audit ──
-    # Skip redundant Layer-2 LLM audit when:
-    # (a) Interleaved Thinking already self-checked across rounds, OR
-    # (b) narrow `fact_lookup` / `screening_ranking` / `buy_sell_boundary` with no contradiction or counter-argument!
-    # ── Extract structured `<FOLLOW_UPS>` into metadata BEFORE Step 6 & Stage 7 verification! ──
-    final_answer, follow_up_suggestions = extract_follow_up_suggestions(draft_answer)
-    semantic_audit_applied = False
-    has_conflict_or_pushback = lws.has_contradiction_or_review() or bool(_COUNTER_ARG_RE.search(query or ""))
-    is_low_risk_simple_route = (
-        route_task_action in {"fact_lookup", "screening_ranking"} or is_buy_sell_boundary
+    # ── Extract structured `<FOLLOW_UPS>` into metadata BEFORE Stage 7 verification ──
+    final_answer, raw_follow_ups = extract_follow_up_suggestions(draft_answer)
+    no_doc_tickers = _detect_no_doc_coverage_tickers(ctx, scope_tickers)
+    follow_up_suggestions = filter_follow_up_suggestions(
+        raw_follow_ups,
+        no_doc_tickers=no_doc_tickers,
+        primary_ticker=primary_tk,
     )
-    wants_separate_semantic_audit = (
-        enable_semantic_audit
-        and bool(final_answer)
-        and should_run_semantic_audit(query, final_answer, lws)
-        and (
-            has_conflict_or_pushback
-            or (not thinking_used_in_turn and not is_low_risk_simple_route)
-        )
-    )
-    rem_for_audit = _remaining_seconds()
-    needs_separate_semantic_audit = wants_separate_semantic_audit and rem_for_audit >= 15.0
-    if wants_separate_semantic_audit and not needs_separate_semantic_audit:
-        logger.warning(
-            "Skipping optional Step-6 semantic audit (remaining budget %.1fs < 15.0s); keeping draft for Stage 7",
-            rem_for_audit,
-        )
-        circuit_breaker_events.append("STEP6_AUDIT_SKIPPED_BUDGET")
-    if needs_separate_semantic_audit:
-        if on_stage is not None:
-            await on_stage("verification", "running", "Đang rà soát lại độ chặt chẽ của lập luận và số liệu")
-        audit_req = ModelRequest(
-            messages=(
-                AgentMessage(role="system", content=_SEMANTIC_AUDIT_PROMPT),
-                AgentMessage(
-                    role="user",
-                    content=(
-                        f"CÂU HỎI GỐC: {query.strip()}\n\n"
-                        f"{lws.render_compact_block()}\n\n"
-                        f"BẢN NHÁP TRẢ LỜI:\n{final_answer[:3200]}"
-                    ),
-                ),
-            ),
-            tools=(),
-            run_id=f"{run_id}-audit",
-            turn=llm_calls + 1,
-            metadata={"enable_thinking": False},
-        )
-        raw_audit = ""
-        try:
-            audit_timeout = min(15.0, max(1.0, _remaining_seconds() - 3.0))
-            async with asyncio.timeout(audit_timeout):
-                raw_audit, _, _, audit_usage = await _collect_model_turn(model, audit_req, cancel_token)
-            total_usage = total_usage.plus(audit_usage)
-            llm_calls += 1
-            semantic_audit_applied = True
-        except TimeoutError:
-            logger.warning("Unified brain Step-6 semantic audit timed out; keeping verified draft")
-            circuit_breaker_events.append("STEP6_AUDIT_TIMEOUT")
-        audit_obj = _parse_json_obj(raw_audit) or {}
-        audit_issues = coerce_str_list(audit_obj.get("issues"))[:4]
-        guidance_txt = str(audit_obj.get("fix_guidance") or "").strip()
-        needs_step6_repair = (
-            str(audit_obj.get("verdict") or "").upper() == "NEEDS_REPAIR"
-            and bool(audit_issues or guidance_txt)
-        )
-        rem_for_repair = _remaining_seconds()
-        if needs_step6_repair and rem_for_repair < 10.0:
-            logger.warning(
-                "Skipping optional Step-6 repair (remaining budget %.1fs < 10.0s); keeping pre-repair draft",
-                rem_for_repair,
-            )
-            circuit_breaker_events.append("STEP6_REPAIR_SKIPPED_BUDGET")
-        elif needs_step6_repair:
-            issues_txt = "; ".join(audit_issues)
-            repair_req = ModelRequest(
-                messages=(
-                    *messages,
-                    AgentMessage(role="assistant", content=final_answer),
-                    AgentMessage(
-                        role="user",
-                        content=(
-                            f"[NỘI BỘ BƯỚC 6 — CHỈ SỬA VĂN BẢN CHO NHÀ ĐẦU TƯ]: {issues_txt}. "
-                            f"Hướng sửa: {guidance_txt}. Hãy sửa đúng chỗ lỗi (giữ nguyên bằng chứng [C#]/[CALC-#] đã xác minh). "
-                            "TUYỆT ĐỐI KHÔNG nhắc tới quá trình kiểm định, KHÔNG viết 'Cảm ơn đã kiểm định', 'Bản sửa' hay '(đã sửa)'; "
-                            "xuất thẳng câu trả lời sạch cuối cùng cho nhà đầu tư."
-                        ),
-                    ),
-                ),
-                tools=(),
-                run_id=f"{run_id}-repair",
-                turn=llm_calls + 1,
-                metadata={"enable_thinking": False},
-            )
-            try:
-                repair_timeout = min(18.0, max(1.0, _remaining_seconds() - 1.0))
-                async with asyncio.timeout(repair_timeout):
-                    repaired_raw, _, _, rep_usage = await _collect_model_turn(model, repair_req, cancel_token)
-                total_usage = total_usage.plus(rep_usage)
-                llm_calls += 1
-                repaired_clean = _strip_orphan_leading_heading(strip_reasoning_tags(repaired_raw))
-                if repaired_clean:
-                    rep_body, rep_follow_ups = extract_follow_up_suggestions(repaired_clean)
-                    if rep_body:
-                        final_answer = rep_body
-                    if rep_follow_ups:
-                        follow_up_suggestions = rep_follow_ups
-            except TimeoutError:
-                logger.warning("Unified brain Step-6 repair timed out; keeping pre-repair draft")
-                circuit_breaker_events.append("STEP6_REPAIR_TIMEOUT")
 
-    # ── Step 7: Verified Delivery (ONLY AFTER Step 6 completes) & Memory Commit ──
+    # ── Step 7: Verified Delivery & Memory Commit ──
     streamed = False
     if on_delta is not None and final_answer:
         await on_delta(final_answer)
@@ -2335,9 +2448,7 @@ async def run_unified_adaptive_turn(
     )
 
     prefetched_list = list(hydrated_steps)
-    if pre_method_id:
-        prefetched_list.append(f"pre_router:{pre_method_id}")
-    if thinking_used_in_turn:
+    if thinking_active:
         prefetched_list.append(f"interleaved_thinking:{thinking_trigger}")
 
     outcome = AgentTurnOutcome(
@@ -2351,11 +2462,12 @@ async def run_unified_adaptive_turn(
         thinking_duration_ms=thinking_elapsed_ms,
         streamed_deltas=streamed,
         activity_log=activity_log,
-        playbook_id="unified_adaptive_v1",
-        playbook_mode="arch_u_plus",
+        playbook_id="unified_adaptive_v2",
+        playbook_mode="single_unified_brain",
         prefetched_tools=prefetched_list,
         exposed_tools=exposed_tool_names,
         follow_up_suggestions=follow_up_suggestions,
+        round_cache_metrics=round_cache_metrics,
     )
     return UnifiedTurnResult(
         outcome=outcome,
@@ -2363,10 +2475,12 @@ async def run_unified_adaptive_turn(
         working_state=lws.to_dict(),
         located_tickers=located_tickers,
         rolling_summary=updated_ws.last_answer_excerpt or None,
-        semantic_audit_applied=semantic_audit_applied,
+        semantic_audit_applied=False,
         circuit_breaker_events=circuit_breaker_events,
-        dig_gate_triggered=dig_gate_triggered,
-        thinking_enabled=thinking_used_in_turn,
+        dig_gate_triggered=False,
+        thinking_enabled=thinking_active,
         thinking_trigger=thinking_trigger,
+        thinking_budget=thinking_budget,
+        investment_disclaimer_attached=investment_disclaimer_attached,
         follow_up_suggestions=follow_up_suggestions,
     )

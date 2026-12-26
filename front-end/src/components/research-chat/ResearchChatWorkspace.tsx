@@ -49,6 +49,7 @@ function pickBestTabForMetadata(meta?: ResearchChatMetadata | null): InspectorTa
   const tablesAndCalcs =
     (Array.isArray(meta.hydrated_tables) ? meta.hydrated_tables.length : 0) +
     (Array.isArray(meta.calculator_traces) ? meta.calculator_traces.length : 0) +
+    (Array.isArray(meta.scenario_traces) ? meta.scenario_traces.length : 0) +
     (Array.isArray(meta.screening_results) ? meta.screening_results.length : 0)
   if (citationsLen > 0) return "quotes"
   if (tablesAndCalcs > 0) return "tables"
@@ -541,6 +542,7 @@ export function ResearchChatWorkspace() {
       (Array.isArray(activeMetadata.hydrated_tables) ? activeMetadata.hydrated_tables.length : 0) +
       (Array.isArray(activeMetadata.screening_results) ? activeMetadata.screening_results.length : 0) +
       (Array.isArray(activeMetadata.calculator_traces) ? activeMetadata.calculator_traces.length : 0) +
+      (Array.isArray(activeMetadata.scenario_traces) ? activeMetadata.scenario_traces.length : 0) +
       (Array.isArray(activeMetadata.graph_hops) ? activeMetadata.graph_hops.length : 0)
     )
   }, [activeMetadata])
