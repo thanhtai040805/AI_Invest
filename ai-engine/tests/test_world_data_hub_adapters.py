@@ -110,12 +110,13 @@ def test_l2_fred_skips_cleanly_without_key_and_parses_with_key(caplog: pytest.Lo
         assert request.url.params["api_key"] == "free-test-key"
         assert request.url.params["file_type"] == "json"
         sid = request.url.params["series_id"]
+        val_map = {"DFF": "4.33", "RETAILIRSA": "1.34", "PCOFFROBUSDM": "150.56"}
         return httpx.Response(
             200,
             json={
                 "observations": [
                     {"date": "2026-11-19", "value": "."},
-                    {"date": "2026-11-18", "value": "4.33" if sid == "DFF" else "1.34"},
+                    {"date": "2026-11-18", "value": val_map[sid]},
                 ]
             },
         )
@@ -123,15 +124,20 @@ def test_l2_fred_skips_cleanly_without_key_and_parses_with_key(caplog: pytest.Lo
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         res = fetch_fred_series(
             api_key="free-test-key",
-            series_spec={"DFF": ("fred_fed_funds_rate", "%"), "RETAILIRSA": ("fred_us_retail_inventory_sales_ratio", "ratio")},
+            series_spec={
+                "DFF": ("fred_fed_funds_rate", "%"),
+                "RETAILIRSA": ("fred_us_retail_inventory_sales_ratio", "ratio"),
+                "PCOFFROBUSDM": ("fred_imf_coffee_robusta_usd_lb", "USD/lb"),
+            },
             limit=2,
             client=client,
         )
     assert res.status == "OK"
-    assert len(res.rows) == 2
+    assert len(res.rows) == 3
     by_name = {r["indicator_name"]: r for r in res.rows}
     assert by_name["fred_fed_funds_rate"]["value"] == pytest.approx(4.33)
     assert by_name["fred_fed_funds_rate"]["indicator_date"] == date(2026, 11, 18)
+    assert by_name["fred_imf_coffee_robusta_usd_lb"]["value"] == pytest.approx(1.5056)
 
 
 def test_l2_tradingview_economics_splits_macro_and_commodities() -> None:
@@ -146,6 +152,7 @@ def test_l2_tradingview_economics_splits_macro_and_commodities() -> None:
             json={
                 "data": [
                     {"s": "ECONOMICS:VNGDPYY", "d": [7.09]},
+                    {"s": "ECONOMICS:VNEXP", "d": [54_795_000_000.0]},
                     {"s": "TVC:VN10Y", "d": [2.85]},
                     {"s": "SGX:FEF1!", "d": [103.5]},
                     {"s": "COMEX:HG1!", "d": [4.18]},
@@ -156,13 +163,19 @@ def test_l2_tradingview_economics_splits_macro_and_commodities() -> None:
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         res = fetch_tradingview_world_snapshot(
             as_of_date=date(2026, 11, 20),
-            macro_symbols={"ECONOMICS:VNGDPYY": ("vn_gdp_yoy", "%"), "TVC:VN10Y": ("vn_10y_gov_yield", "%")},
+            macro_symbols={
+                "ECONOMICS:VNGDPYY": ("vn_gdp_yoy", "%"),
+                "ECONOMICS:VNEXP": ("vn_exports_usd_mn", "USD mn"),
+                "TVC:VN10Y": ("vn_10y_gov_yield", "%"),
+            },
             commodity_symbols={"SGX:FEF1!": ("SGX:FEF1!", "USD/mt"), "COMEX:HG1!": ("COMEX:HG1!", "USD/lb")},
             client=client,
         )
 
     assert res.status == "OK"
-    assert len(res.extra_rows["macro_indicators"]) == 2
+    assert len(res.extra_rows["macro_indicators"]) == 3
+    by_mac = {r["indicator_name"]: r["value"] for r in res.extra_rows["macro_indicators"]}
+    assert by_mac["vn_exports_usd_mn"] == pytest.approx(54795.0)
     assert len(res.extra_rows["commodity_prices"]) == 2
     assert res.extra_rows["commodity_prices"][0]["symbol"] == "SGX:FEF1!"
 

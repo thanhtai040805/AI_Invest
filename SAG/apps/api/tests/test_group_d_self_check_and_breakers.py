@@ -115,7 +115,7 @@ def test_d2_prune_stage7_flagged_lines_is_deterministic_zero_llm() -> None:
 
 
 @pytest.mark.asyncio
-async def test_d3_not_found_circuit_breaker_physically_strips_search_tool() -> None:
+async def test_d3_not_found_circuit_breaker_preserves_kv_cache_and_blocks_repeat_search() -> None:
     model = _ScriptedModel(
         turns=[
             (
@@ -128,15 +128,30 @@ async def test_d3_not_found_circuit_breaker_physically_strips_search_tool() -> N
                     ),
                 ),
             ),
+            (
+                "",
+                (
+                    ToolCall(
+                        id="tc-s2",
+                        name="read_filings",
+                        arguments={"tickers": ["AAA"], "question": "thử tìm lại lần 2"},
+                    ),
+                ),
+            ),
             ("Tôi đính chính nhận định cũ: báo cáo chưa công bố lợi nhuận tuyệt đối của liên doanh.", ()),
         ]
     )
     ctx = _make_ctx_with_prior_claim()
 
     class _EmptyRetriever:
+        def __init__(self) -> None:
+            self.calls = 0
+
         async def retrieve(self, *args, **kwargs):
+            self.calls += 1
             return SimpleNamespace(sections=[], canonical_blocks={}, hipporag_hops=0)
 
+    retriever = _EmptyRetriever()
     ctx = ResearchToolContext(
         as_of_date=ctx.as_of_date,
         principal=ctx.principal,
@@ -145,7 +160,7 @@ async def test_d3_not_found_circuit_breaker_physically_strips_search_tool() -> N
         session_ledger=ctx.session_ledger,
         evidence=ctx.evidence,
         available_tickers=ctx.available_tickers,
-        retriever_override=_EmptyRetriever(),
+        retriever_override=retriever,
     )
 
     res = await run_unified_adaptive_turn(
@@ -155,13 +170,16 @@ async def test_d3_not_found_circuit_breaker_physically_strips_search_tool() -> N
         route_decision={"task_action": "deep_analysis", "reasoning_budget_tier": "standard_2_3_steps"},
         explicit_tickers=["AAA"],
     )
-    # Round 1 had read_filings; Round 2 MUST have read_filings physically stripped!
+    # Tool schema list MUST stay identical across tool-enabled rounds (prevents DeepInfra KV cache busting),
+    # while the circuit breaker blocks repeat retrieval calls at 0ms (`retriever.calls == 1`).
     r1_tool_names = [t["function"]["name"] for t in model.requests[0].tools]
     r2_tool_names = [t["function"]["name"] for t in model.requests[1].tools]
     assert "read_filings" in r1_tool_names
-    assert "read_filings" not in r2_tool_names
+    assert r2_tool_names == r1_tool_names
+    assert retriever.calls == 1
     assert any("STRIPPED_SEARCH_TOOLS" in ev for ev in res.circuit_breaker_events)
     assert "[HARNESS_CIRCUIT_BREAKER" in str(model.requests[1].messages[-1].content)
+    assert "STATUS=SKIPPED" in str(model.requests[2].messages[-1].content)
     # Invariant system prompt across rounds (0 mid-turn mutation!)
     assert model.requests[0].messages[0].content == model.requests[1].messages[0].content
     # Prior overclaim retracted -> stored in refuted_or_corrected_claims so it never resurrects!

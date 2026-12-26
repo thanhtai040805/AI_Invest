@@ -20,6 +20,16 @@ logger = logging.getLogger(__name__)
 TZ_VN = timezone(timedelta(hours=7))
 TRADINGVIEW_SCAN_URL = "https://scanner.tradingview.com/global/scan"
 
+# TradingView macro symbols returned in raw USD that must be scaled to USD mn
+_TV_RAW_USD_TO_MN_SYMBOLS: frozenset[str] = frozenset(
+    {
+        "ECONOMICS:VNEXP",
+        "ECONOMICS:VNIMP",
+        "ECONOMICS:VNBOT",
+        "ECONOMICS:VNFDI",
+    }
+)
+
 # TradingView symbol -> (macro_indicators.indicator_name, unit)
 TV_MACRO_SYMBOLS: dict[str, tuple[str, str]] = {
     "ECONOMICS:VNGDPYY": ("vn_gdp_yoy", "%"),
@@ -93,11 +103,12 @@ def fetch_tradingview_world_snapshot(
 
             if sym in macro_symbols:
                 ind_name, unit = macro_symbols[sym]
+                scaled_val = fv / 1_000_000.0 if (sym in _TV_RAW_USD_TO_MN_SYMBOLS and abs(fv) >= 1e7) else fv
                 macro_rows.append(
                     {
                         "indicator_date": obs_date,
                         "indicator_name": ind_name,
-                        "value": fv,
+                        "value": round(scaled_val, 4) if sym in _TV_RAW_USD_TO_MN_SYMBOLS else fv,
                         "unit": unit,
                         "source": "tradingview_scanner",
                     }

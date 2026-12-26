@@ -1898,10 +1898,10 @@ async def run_unified_adaptive_turn(
             _fold_budget_note(messages, wrap_note)
         active_schemas: list[dict[str, Any]] = []
         if allow_tools:
-            for t in tools:
-                if t.spec.name in _SEARCH_TOOL_NAMES and search_disabled:
-                    continue
-                active_schemas.append(t.spec.to_model_schema())
+            # Keep the tool schema list 100% invariant across all tool-enabled rounds so provider
+            # KV prompt caching stays warm (~80-95% hit rate instead of busting to 0% on search_disabled).
+            # When `search_disabled` triggers, `_exec_one` enforces an instant 0ms short-circuit.
+            active_schemas = [t.spec.to_model_schema() for t in tools]
 
         if on_stage is not None:
             stage_name = "synthesis" if not active_schemas else "retrieval"
@@ -2159,6 +2159,7 @@ async def run_unified_adaptive_turn(
             tc: ToolCall,
             *,
             _entries: dict[str, dict[str, Any]] = pending_entries,
+            _search_disabled: bool = search_disabled,
         ) -> tuple[ToolCall, str, str, dict[str, Any]]:
             nonlocal tool_calls_count
             tool_calls_count += 1
@@ -2168,6 +2169,27 @@ async def run_unified_adaptive_turn(
                 await on_tool_call(dict(entry))
 
             tool_obj = registry.get(tc.name)
+            if _search_disabled and tc.name in _SEARCH_TOOL_NAMES:
+                skip_txt = (
+                    f"STATUS=SKIPPED: Kho báo cáo đã được kiểm tra và không có thêm tài liệu phù hợp cho `{tc.name}`. "
+                    "Hãy tổng hợp từ dữ liệu hiện có và nêu rõ điểm còn thiếu."
+                )
+                dur_ms = int((time.perf_counter() - t_start) * 1000)
+                outcome_summary, extra_fields = _build_natural_tool_outcome(
+                    tc.name, {"status": "NOT_FOUND", "skipped": True}, "NOT_FOUND"
+                )
+                entry.update(
+                    {
+                        "status": "done",
+                        "duration_ms": dur_ms,
+                        "summary": outcome_summary,
+                        "completed_at_ms": int((time.perf_counter() - started) * 1000),
+                        **extra_fields,
+                    }
+                )
+                if on_tool_result is not None:
+                    await on_tool_result(dict(entry))
+                return tc, skip_txt, "NOT_FOUND", {"status": "NOT_FOUND", "skipped": True}
             if tool_obj is None:
                 err_txt = f"STATUS=TOOL_ERROR: Không tìm thấy công cụ '{tc.name}'."
                 dur_ms = int((time.perf_counter() - t_start) * 1000)

@@ -13,6 +13,7 @@ Security & Epistemic Invariants:
 
 from __future__ import annotations
 
+import asyncio
 import email.utils
 import html
 import logging
@@ -140,26 +141,30 @@ async def fetch_google_news_rss(
     collected: list[dict[str, Any]] = []
     seen_titles: set[str] = set()
     try:
-        for hl, gl, ceid in locales:
+        async def _fetch_locale(hl: str, gl: str, ceid: str) -> list[dict[str, Any]]:
             qs = urlencode({"q": q_with_pit, "hl": hl, "gl": gl, "ceid": ceid})
             url = assert_allowed_news_url(f"https://news.google.com/rss/search?{qs}")
             try:
                 resp = await http.get(url)
                 if resp.status_code != 200:
                     logger.warning("external_news Google News RSS (%s) HTTP %s", hl, resp.status_code)
-                    continue
-                parsed = parse_google_news_rss_pit(
+                    return []
+                return parse_google_news_rss_pit(
                     resp.text,
                     as_of_date=as_of_date,
                     max_items=max_items,
                 )
-                for row in parsed:
-                    tkey = row["title"].casefold()
-                    if tkey not in seen_titles:
-                        seen_titles.add(tkey)
-                        collected.append(row)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("external_news Google News RSS (%s) failed: %s", hl, exc)
+                return []
+
+        per_locale = await asyncio.gather(*(_fetch_locale(hl, gl, ceid) for hl, gl, ceid in locales))
+        for parsed in per_locale:
+            for row in parsed:
+                tkey = row["title"].casefold()
+                if tkey not in seen_titles:
+                    seen_titles.add(tkey)
+                    collected.append(row)
         return collected[:max_items]
     finally:
         if owns_client:

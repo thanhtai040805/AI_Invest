@@ -1471,10 +1471,17 @@ def _collect_memory_and_portfolio_pools(
     return mem_pools, port_pools
 
 
+_COMMODITY_GRADE_RE = re.compile(
+    r"\b\d+(?:[.,]\d+)?\s*%\s*(?:Fe|Al|Cu|Zn|Ni|Si|Mn|Cr|C|N|P2O5|K2O|S|ash|moisture|đạm|lân|kali)\b",
+    re.IGNORECASE | re.UNICODE,
+)
+
+
 def _extract_claims_from_text(clause_text: str) -> list[tuple[str, str, str, list[float]]]:
     cleaned = _ANY_EVIDENCE_BADGE_RE.sub(" ", clause_text)
     cleaned = re.sub(r"^\s*(?:[-*•]+|\d+[.)]|\(\d+\)|#{1,6}\s*\d*[.)]?)\s*", "", cleaned)
     cleaned = _STRIP_DATES_AND_REFS_RE.sub(" ", cleaned)
+    cleaned = _COMMODITY_GRADE_RE.sub(" ", cleaned)
 
     claims: list[tuple[str, str, str, list[float]]] = []
     covered_spans: list[tuple[int, int]] = []
@@ -1522,17 +1529,20 @@ def _split_single_level_clauses(
         has_fin = bool(_FINANCIAL_BADGE_RE.search(part))
         resolved.append((part, cids, mids, psyms, has_fin, calc_ids, scen_ids))
 
-    # Step A: Forward-propagate ONLY 0-claim attribution lead-ins (e.g. "Theo [MEM:M1]," or "Theo [SCEN-1]:")
-    # onto the immediately following badge-less clause (never overwrite a [NEWS-n] clause).
+    # Step A: Forward-propagate ONLY 0-claim attribution lead-ins (e.g. "Theo [MEM:M1],", "Theo [SCEN-1]:",
+    # or "- **[NEWS-6] (2026-12-24):**") onto the immediately following badge-less clause.
     for i in range(len(resolved) - 1):
         txt, cids, mids, psyms, has_fin, calc_ids, scen_ids = resolved[i]
-        has_news_here = bool(_INLINE_NEWS_BADGE_RE.search(txt))
-        has_any_here = bool(cids or mids or psyms or has_fin or calc_ids or scen_ids or has_news_here)
-        if has_any_here and not has_news_here and not _extract_claims_from_text(txt):
+        news_here = [n.upper() for n in _INLINE_NEWS_BADGE_RE.findall(txt)]
+        has_any_here = bool(cids or mids or psyms or has_fin or calc_ids or scen_ids or news_here)
+        if has_any_here and not _extract_claims_from_text(txt):
             n_txt, n_cids, n_mids, n_psyms, n_fin, n_calcs, n_scens = resolved[i + 1]
             n_has_news = bool(_INLINE_NEWS_BADGE_RE.search(n_txt))
             if not (n_cids or n_mids or n_psyms or n_fin or n_calcs or n_scens or n_has_news):
-                if (mids or psyms) and not has_fin and not cids:
+                if news_here and not (cids or mids or psyms or has_fin or calc_ids or scen_ids):
+                    badges_suffix = " ".join(f"[{nid}]" for nid in news_here)
+                    resolved[i + 1] = (f"{n_txt} {badges_suffix}", [], [], [], False, [], [])
+                elif (mids or psyms) and not has_fin and not cids:
                     resolved[i + 1] = (n_txt, [], list(mids), list(psyms), False, [], [])
                 elif calc_ids or scen_ids or cids or has_fin:
                     resolved[i + 1] = (n_txt, list(cids), [], [], has_fin, list(calc_ids), list(scen_ids))
@@ -1856,10 +1866,34 @@ def verify_numeric_claims_against_evidence(
     seen_uncited_sentences: set[str] = set()
     seen_bad_trace_badges: set[str] = set()
 
+    # Build audit segments while skipping fenced code blocks (``` ... ```) and propagating a lead-in
+    # line's `[NEWS-n]` / `[C#]` badge (ending with `:`) onto an immediately following `>` blockquote line.
+    audit_lines: list[str] = []
+    in_code_fence = False
+    pending_quote_badges: list[str] = []
+    for raw_ln in text.splitlines():
+        st = raw_ln.strip()
+        if st.startswith("```"):
+            in_code_fence = not in_code_fence
+            pending_quote_badges = []
+            continue
+        if in_code_fence or not st:
+            continue
+        if st.startswith(">") and pending_quote_badges and not _ANY_EVIDENCE_BADGE_RE.search(st):
+            audit_lines.append(f"{st} {' '.join(pending_quote_badges)}")
+            continue
+        audit_lines.append(st)
+        if st.endswith(":"):
+            lead_news = [f"[{n.upper()}]" for n in _INLINE_NEWS_BADGE_RE.findall(st)]
+            lead_cids = [f"[{c}]" for c in _INLINE_CITATION_BADGE_RE.findall(st)]
+            pending_quote_badges = lead_news or lead_cids
+        else:
+            pending_quote_badges = []
+
     segments = [
         seg.strip()
-        for line in text.splitlines()
-        for seg in re.split(r"(?<=[.!?])\s+(?=[A-ZĐÀ-Ỹ0-9*-])", line.strip())
+        for line in audit_lines
+        for seg in re.split(r"(?<=[.!?])\s+(?=[A-ZĐÀ-Ỹ0-9*-])", line)
         if seg.strip()
     ]
 

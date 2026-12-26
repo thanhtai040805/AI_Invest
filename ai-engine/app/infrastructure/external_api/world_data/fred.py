@@ -20,6 +20,15 @@ logger = logging.getLogger(__name__)
 
 FRED_OBSERVATIONS_URL = "https://api.stlouisfed.org/fred/series/observations"
 
+# IMF soft-commodity FRED series published in US cents/lb -> divide by 100 to store canonical USD/lb
+_FRED_CENTS_TO_USD_SERIES: frozenset[str] = frozenset(
+    {
+        "PRUBBUSDM",
+        "PCOFFROBUSDM",
+        "PSUGAISAUSDM",
+    }
+)
+
 # FRED series_id -> (indicator_name in macro_indicators, unit)
 FRED_SERIES_SPEC: dict[str, tuple[str, str]] = {
     "DFF": ("fred_fed_funds_rate", "%"),
@@ -89,6 +98,8 @@ def fetch_fred_series(
                         fv = float(raw_val)
                     except (ValueError, TypeError):
                         continue
+                    if fred_id in _FRED_CENTS_TO_USD_SERIES:
+                        fv = round(fv / 100.0, 6)
                     rows.append(
                         {
                             "indicator_date": obs_date,

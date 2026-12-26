@@ -2588,12 +2588,12 @@ def build_research_tools() -> tuple[AgentTool, ...]:
 def _build_run_calc_method_guide() -> str:
     from sag_api.research.skill_catalog import SKILL_CATALOG
 
-    hints = "; ".join(f"{c.skill_code} ({c.method_id}): {c.index_hint}" for c in SKILL_CATALOG.values())
+    codes = ", ".join(f"{c.skill_code}({c.method_id})" for c in SKILL_CATALOG.values())
     return (
-        "Chạy batch tối đa 12 bước tính toán Python có kiểm nguồn (GroundedCodeMode v2). "
-        "Hỗ trợ `mode='fact'` (mặc định, trả `[CALC-n]`, chặn hằng số ngoài nguồn & mẫu số 0) và "
-        "`mode='scenario'` (bắt buộc khai báo `assumptions: [{name, value, rationale}]`, trả `[SCEN-n]` cho độ nhạy/kịch bản). "
-        f"Nguyên tắc kế toán nhanh: {hints}"
+        "Chạy tối đa 12 phép tính Python AST có kiểm nguồn. "
+        "`mode='fact'` (mặc định -> `[CALC-n]`, chặn hằng số ngoài nguồn & mẫu số 0); "
+        "`mode='scenario'` (bắt buộc `assumptions:[{name,value,rationale}]` -> `[SCEN-n]`). "
+        f"Chuẩn kế toán áp dụng: {codes}."
     )
 
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import os
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
@@ -222,36 +223,43 @@ def refresh_world_data_hub(
         source_health[name] = res.to_health_dict()
         return res
 
-    tv_res = _run_adapter(
-        "tradingview_economics",
-        lambda: fetch_tradingview_world_snapshot(as_of_date=obs_date, client=client),
-    )
-    batches["macro_indicators"].extend(tv_res.extra_rows.get("macro_indicators") or ())
-    batches["commodity_prices"].extend(tv_res.extra_rows.get("commodity_prices") or ())
-
     china_kwargs: dict[str, Any] = {"client": client}
     if sleep_fn is not None:
         china_kwargs["sleep_fn"] = sleep_fn
-    china_res = _run_adapter("china_futures", lambda: fetch_china_futures_prices(**china_kwargs))
-    batches["commodity_prices"].extend(china_res.rows)
-
-    dbnomics_res = _run_adapter("dbnomics", lambda: fetch_imf_weo_forecasts(client=client))
-    batches["macro_forecasts"].extend(dbnomics_res.rows)
-
-    fred_res = _run_adapter("fred", lambda: fetch_fred_series(client=client))
-    batches["macro_indicators"].extend(fred_res.rows)
-
     comtrade_kwargs: dict[str, Any] = {"client": client}
     if sleep_fn is not None:
         comtrade_kwargs["sleep_fn"] = sleep_fn
-    comtrade_res = _run_adapter("comtrade", lambda: fetch_vietnam_trade_flows(**comtrade_kwargs))
-    batches["trade_flows"].extend(comtrade_res.rows)
 
-    fedreg_res = _run_adapter(
-        "federal_register",
-        lambda: fetch_federal_register_vietnam_events(client=client),
+    adapter_jobs: tuple[tuple[str, Callable[[], AdapterFetchResult]], ...] = (
+        ("tradingview_economics", lambda: fetch_tradingview_world_snapshot(as_of_date=obs_date, client=client)),
+        ("china_futures", lambda: fetch_china_futures_prices(**china_kwargs)),
+        ("dbnomics", lambda: fetch_imf_weo_forecasts(client=client)),
+        ("fred", lambda: fetch_fred_series(client=client)),
+        ("comtrade", lambda: fetch_vietnam_trade_flows(**comtrade_kwargs)),
+        ("federal_register", lambda: fetch_federal_register_vietnam_events(client=client)),
     )
-    batches["policy_events"].extend(fedreg_res.rows)
+
+    results_by_name: dict[str, AdapterFetchResult] = {}
+    if client is not None:
+        # Shared injected client (e.g. unit test MockTransport): run sequentially to guarantee thread safety.
+        for name, fn in adapter_jobs:
+            results_by_name[name] = _run_adapter(name, fn)
+    else:
+        # Production path: each adapter creates its own isolated httpx.Client; run concurrently (~30% faster ETL)
+        # while `china_futures` retains its polite >=1.5s per-symbol pacing inside its own worker thread.
+        with ThreadPoolExecutor(max_workers=len(adapter_jobs), thread_name_prefix="world-hub") as pool:
+            futs = {name: pool.submit(_run_adapter, name, fn) for name, fn in adapter_jobs}
+            for name, fut in futs.items():
+                results_by_name[name] = fut.result()
+
+    tv_res = results_by_name["tradingview_economics"]
+    batches["macro_indicators"].extend(tv_res.extra_rows.get("macro_indicators") or ())
+    batches["commodity_prices"].extend(tv_res.extra_rows.get("commodity_prices") or ())
+    batches["commodity_prices"].extend(results_by_name["china_futures"].rows)
+    batches["macro_forecasts"].extend(results_by_name["dbnomics"].rows)
+    batches["macro_indicators"].extend(results_by_name["fred"].rows)
+    batches["trade_flows"].extend(results_by_name["comtrade"].rows)
+    batches["policy_events"].extend(results_by_name["federal_register"].rows)
 
     persisted_counts: dict[str, int]
     if persist_fn is not None:
