@@ -449,7 +449,7 @@ class _ScenarioFakeProvider:
                 tool_calls=(
                     ToolCall(
                         id="call_scen_1",
-                        name="run_grounded_calc",
+                        name="run_calc",
                         arguments={
                             "ticker": "AAA",
                             "mode": "scenario",

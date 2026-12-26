@@ -93,8 +93,10 @@ class CanonicalBlockRecord:
 _INLINE_CITATION_BADGE_RE = re.compile(r"\[(C\d+)\]")
 _INLINE_CALC_BADGE_STRICT_RE = re.compile(r"\[(CALC-\d+)\]")
 _INLINE_SCEN_BADGE_STRICT_RE = re.compile(r"\[(SCEN-\d+)\]")
+_INLINE_NEWS_BADGE_STRICT_RE = re.compile(r"\[(NEWS-\d+)\]")
 _INLINE_CALC_BADGE_RE = re.compile(r"\[(CALC-\d+)(?:\s+UNVERIFIED_CLAIM)?\]")
 _INLINE_SCEN_BADGE_RE = re.compile(r"\[(SCEN-\d+)(?:\s+UNVERIFIED_CLAIM)?\]")
+_INLINE_NEWS_BADGE_RE = re.compile(r"\[(NEWS-\d+)(?:\s+UNVERIFIED_CLAIM)?\]")
 _INLINE_MEM_BADGE_RE = re.compile(r"\[MEM:(M\d+)\]")
 _INLINE_PORT_BADGE_RE = re.compile(r"\[PORT:([A-Z0-9._-]{1,16})\]")
 _INLINE_SESS_BADGE_RE = re.compile(r"\[SESS:(S\d+)\]")
@@ -311,6 +313,7 @@ def verify_citations(
     valid_session_ids: set[str] | None = None,
     valid_calc_ids: set[str] | None = None,
     valid_scenario_ids: set[str] | None = None,
+    valid_news_ids: set[str] | None = None,
 ) -> QuoteVerificationResult:
     """Verify every citation against `quote_hash`, `canonical_blocks`, page/slot, and PIT date.
 
@@ -624,6 +627,30 @@ def verify_citations(
                     sanitized,
                 )
 
+        if valid_news_ids is not None:
+            allowed_news = {str(n).strip().upper() for n in valid_news_ids if str(n).strip()}
+            seen_bad_news: set[str] = set()
+            for news_id in _INLINE_NEWS_BADGE_STRICT_RE.findall(sanitized):
+                norm_nid = news_id.upper()
+                if norm_nid in allowed_news or norm_nid in seen_bad_news:
+                    continue
+                seen_bad_news.add(norm_nid)
+                blindspots.append(
+                    {
+                        "code": "HALLUCINATED_NEWS_ID",
+                        "reason": (
+                            f"External news badge [{norm_nid}] referenced in answer does not map to any "
+                            "retrieved news or policy event in this turn."
+                        ),
+                        "scope": norm_nid,
+                    }
+                )
+                sanitized = re.sub(
+                    rf"\[{re.escape(news_id)}\]",
+                    f"[{norm_nid} UNVERIFIED_CLAIM]",
+                    sanitized,
+                )
+
     total = len(all_out)
     rate = round(len(verified) / total, 4) if total > 0 else 1.0
     return QuoteVerificationResult(
@@ -640,7 +667,8 @@ def verify_citations(
 
 _ANY_EVIDENCE_BADGE_RE = re.compile(
     r"\[(?:C\d+(?:\s+UNVERIFIED_CLAIM)?|TBL:[^\]]+|CALC-\d+(?:\s+UNVERIFIED_CLAIM)?|"
-    r"SCEN-\d+(?:\s+UNVERIFIED_CLAIM)?|KG:[^\]]+|SCR:[^\]]+|DISC-\d+|"
+    r"SCEN-\d+(?:\s+UNVERIFIED_CLAIM)?|NEWS-\d+(?:\s+UNVERIFIED_CLAIM)?|"
+    r"KG:[^\]]+|SCR:[^\]]+|DISC-\d+|"
     r"MEM:M\d+(?:\s+UNVERIFIED_CLAIM)?|PORT:[A-Z0-9._-]+(?:\s+UNVERIFIED_CLAIM)?|"
     r"SESS:S\d+(?:\s+UNVERIFIED_CLAIM)?)\]"
 )
@@ -1117,6 +1145,20 @@ def _collect_scenario_pools_by_id(
     return pools, owners
 
 
+def _collect_news_pools_by_id(news_items: Sequence[Any]) -> dict[str, dict[str, list[float]]]:
+    """Build low-tier external news numeric pools per `[NEWS-n]` (NEVER merged into BCTC/CALC pools)."""
+    pools: dict[str, dict[str, list[float]]] = {}
+    for idx, item in enumerate(news_items or (), 1):
+        if isinstance(item, Mapping):
+            nid = str(item.get("news_id") or f"NEWS-{idx}").strip().upper()
+            blob = f"{item.get('title', '')} {item.get('snippet', '')}"
+        else:
+            nid = str(getattr(item, "news_id", None) or f"NEWS-{idx}").strip().upper()
+            blob = f"{getattr(item, 'title', '')} {getattr(item, 'snippet', '')}"
+        pools[nid] = _extract_typed_numbers_from_text(blob)
+    return pools
+
+
 def _collect_typed_calc_kg_and_screen_numbers(
     calculator_traces: Sequence[Any],
     graph_hops: Sequence[Any],
@@ -1552,6 +1594,7 @@ def verify_numeric_claims_against_evidence(
     hydrated_tables: Sequence[Any] = (),
     calculator_traces: Sequence[Any] = (),
     scenario_traces: Sequence[Any] = (),
+    news_items: Sequence[Any] = (),
     graph_hops: Sequence[Any] = (),
     screening_results: Sequence[Any] = (),
     recalled_memories: Mapping[str, Any] | Sequence[Any] = (),
@@ -1580,11 +1623,13 @@ def verify_numeric_claims_against_evidence(
         and not hydrated_tables
         and not calculator_traces
         and not scenario_traces
+        and not news_items
         and not graph_hops
         and not screening_results
         and not recalled_memories
         and not portfolio_snapshots
         and not _INLINE_SCEN_BADGE_RE.search(text)
+        and not _INLINE_NEWS_BADGE_RE.search(text)
     ):
         return NumericClaimVerificationResult()
 
@@ -1634,6 +1679,7 @@ def verify_numeric_claims_against_evidence(
 
     calc_pools_by_id, calc_owners_by_id = _collect_calc_pools_by_id(calculator_traces)
     scen_pools_by_id, scen_owners_by_id = _collect_scenario_pools_by_id(scenario_traces)
+    news_pools_by_id = _collect_news_pools_by_id(news_items)
     for owner in (*calc_owners_by_id.values(), *scen_owners_by_id.values()):
         if owner != "*":
             known_tickers.add(owner)
@@ -1817,9 +1863,10 @@ def verify_numeric_claims_against_evidence(
         if _ABSTENTION_PREFIX_RE.match(seg):
             continue
 
-        # Fail-closed check for nonexistent [SCEN-99] / [CALC-99] badges anywhere in the segment
+        # Fail-closed check for nonexistent [SCEN-99] / [CALC-99] / [NEWS-99] badges anywhere in the segment
         seg_scen_ids = [s.upper() for s in _INLINE_SCEN_BADGE_RE.findall(seg)]
         seg_calc_ids = [c.upper() for c in _INLINE_CALC_BADGE_RE.findall(seg)]
+        seg_news_ids = [n.upper() for n in _INLINE_NEWS_BADGE_RE.findall(seg)]
         for sid in seg_scen_ids:
             if sid not in scen_pools_by_id and sid not in seen_bad_trace_badges:
                 seen_bad_trace_badges.add(sid)
@@ -1844,6 +1891,19 @@ def verify_numeric_claims_against_evidence(
                                 f"Mã phép tính [{cid_badge}] trong câu trả lời không khớp với phép tính nào đã chạy."
                             ),
                             "scope": cid_badge,
+                        }
+                    )
+        for nid_badge in seg_news_ids:
+            if nid_badge not in news_pools_by_id and nid_badge not in seen_bad_trace_badges:
+                seen_bad_trace_badges.add(nid_badge)
+                if len(blindspots) < max_blindspots:
+                    blindspots.append(
+                        {
+                            "code": "HALLUCINATED_NEWS_ID",
+                            "reason": (
+                                f"Mã tin tức ngoài [{nid_badge}] trong câu trả lời không khớp với tin nào đã truy xuất."
+                            ),
+                            "scope": nid_badge,
                         }
                     )
 
@@ -1951,6 +2011,19 @@ def verify_numeric_claims_against_evidence(
                         port_syms=clause_psyms,
                         unit_class=uclass,
                     )
+                elif (
+                    _INLINE_NEWS_BADGE_RE.search(clause_text)
+                    and not clause_cids
+                    and not clause_calc_ids
+                    and not clause_scen_ids
+                    and not _NON_CALC_SCEN_STRUCT_BADGE_RE.search(clause_text)
+                ):
+                    # Low-tier external news clause: check STRICTLY against referenced [NEWS-n] snippets only
+                    active_pool = []
+                    for nid in _INLINE_NEWS_BADGE_RE.findall(clause_text):
+                        nb = news_pools_by_id.get(nid.upper())
+                        if nb is not None:
+                            active_pool.extend(_extract_bucket_values(nb, uclass))
                 else:
                     active_pool = _select_pool(
                         cited_cids=clause_cids,

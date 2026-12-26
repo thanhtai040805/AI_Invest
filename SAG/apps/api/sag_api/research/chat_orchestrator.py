@@ -3551,7 +3551,7 @@ def _prepend_verification_warning_banner(
     hallucinated_n = sum(1 for b in blindspots if b.code == "HALLUCINATED_CITATION_ID")
     hallucinated_mem_n = sum(1 for b in blindspots if b.code == "HALLUCINATED_MEMORY_ID")
     hallucinated_scen_n = sum(
-        1 for b in blindspots if b.code in ("HALLUCINATED_SCENARIO_ID", "HALLUCINATED_CALC_ID")
+        1 for b in blindspots if b.code in ("HALLUCINATED_SCENARIO_ID", "HALLUCINATED_CALC_ID", "HALLUCINATED_NEWS_ID")
     )
     scen_framing_n = sum(1 for b in blindspots if b.code == "SCENARIO_WITHOUT_CONDITIONAL_FRAMING")
     brief_fallback_n = sum(1 for b in blindspots if b.code == "BRIEF_FALLBACK_DEGRADED")
@@ -5024,6 +5024,7 @@ class ResearchChatOrchestrator:
                 valid_session_ids=set(evidence.linked_sessions.keys()),
                 valid_calc_ids={c.calc_id for c in calculator_traces},
                 valid_scenario_ids={s.scen_id for s in scenario_traces},
+                valid_news_ids={str(n.get("news_id") or "") for n in evidence.news_items if n.get("news_id")},
             )
             sanitized = v_res.sanitized_answer or text_to_verify
             n_res = None
@@ -5034,6 +5035,7 @@ class ResearchChatOrchestrator:
                     hydrated_tables=hydrated_tables,
                     calculator_traces=calculator_traces,
                     scenario_traces=scenario_traces,
+                    news_items=evidence.news_items,
                     graph_hops=graph_hops,
                     screening_results=screening_results,
                     recalled_memories=evidence.recalled_memories,
@@ -5047,7 +5049,8 @@ class ResearchChatOrchestrator:
         has_stage7_flags = bool(
             ver_res.rejected_citations
             or any(
-                b.get("code") in ("HALLUCINATED_SCENARIO_ID", "HALLUCINATED_CALC_ID", "HALLUCINATED_MEMORY_ID")
+                b.get("code")
+                in ("HALLUCINATED_SCENARIO_ID", "HALLUCINATED_CALC_ID", "HALLUCINATED_NEWS_ID", "HALLUCINATED_MEMORY_ID")
                 for b in ver_res.blindspots
             )
             or (num_ver is not None and (num_ver.unsupported_claims or num_ver.uncited_claims))

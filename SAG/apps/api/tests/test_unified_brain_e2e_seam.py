@@ -99,7 +99,7 @@ async def test_e2e_unified_adaptive_seam_post_stage7_delivery_and_eu_v1_persiste
                 (
                     ToolCall(
                         id="tc-calc-1",
-                        name="run_grounded_calc",
+                        name="run_calc",
                         arguments={
                             "ticker": "HPG",
                             "inputs": {
@@ -306,7 +306,7 @@ async def test_e2e_unified_adaptive_get_macro_context_tool_does_not_crash_stream
                 (
                     ToolCall(
                         id="tc-macro-1",
-                        name="get_macro_context",
+                        name="world_context",
                         arguments={"tickers": "KLB", "macro_factor": "vninbr_interbank_rate"},
                     ),
                 ),
@@ -335,13 +335,13 @@ async def test_e2e_unified_adaptive_get_macro_context_tool_does_not_crash_stream
     events_found = [ev async for ev in orch_found.stream_chat(req_found, principal=_principal())]
     assert not any(ev == "error" for ev, _ in events_found)
     done_found = next(p for ev, p in events_found if ev == "done")
-    tool_results = [p for ev, p in events_found if ev == "tool_result" and p.get("tool") == "get_macro_context"]
+    tool_results = [p for ev, p in events_found if ev == "tool_result" and p.get("tool") == "world_context"]
     assert len(tool_results) == 1
     assert tool_results[0]["status"] == "done"
     assert "bối cảnh vĩ mô" in tool_results[0]["summary"].lower()
     # Scalar "KLB" must NOT be character-split into ["K", "L", "B"]
     assert tool_results[0]["tickers"] == ["KLB"]
-    assert any(t.get("tool") == "get_macro_context" and t.get("tickers") == ["KLB"] for t in done_found["metadata"]["tool_traces"])
+    assert any(t.get("tool") == "world_context" and t.get("tickers") == ["KLB"] for t in done_found["metadata"]["tool_traces"])
     assert any(h.get("layer") == "MACRO" and "VCB" in str(h.get("dst_label")) for h in done_found["metadata"]["graph_hops"])
 
     # Case B: NOT_FOUND path (no core_reader / empty macro tape) must also complete cleanly without crashing
@@ -352,7 +352,7 @@ async def test_e2e_unified_adaptive_get_macro_context_tool_does_not_crash_stream
                 (
                     ToolCall(
                         id="tc-macro-2",
-                        name="get_macro_context",
+                        name="world_context",
                         arguments={"macro_factor": "vninbr_interbank_rate"},
                     ),
                 ),
@@ -370,7 +370,7 @@ async def test_e2e_unified_adaptive_get_macro_context_tool_does_not_crash_stream
     events_empty = [ev async for ev in orch_empty.stream_chat(req_found, principal=_principal())]
     assert any(ev == "done" for ev, _ in events_empty)
     assert not any(ev == "error" for ev, _ in events_empty)
-    empty_tool_results = [p for ev, p in events_empty if ev == "tool_result" and p.get("tool") == "get_macro_context"]
+    empty_tool_results = [p for ev, p in events_empty if ev == "tool_result" and p.get("tool") == "world_context"]
     assert len(empty_tool_results) == 1
     assert empty_tool_results[0]["status"] == "done"
     assert empty_tool_results[0].get("returned_count") == 0
@@ -384,7 +384,7 @@ def test_all_unified_brain_tools_start_and_outcome_formatters_and_malformed_args
     from sag_api.research.unified_brain import _build_natural_tool_outcome, _build_natural_tool_start
 
     all_tools = build_unified_brain_tools()
-    assert len(all_tools) >= 13
+    assert len(all_tools) == 8, f"Expected K4 <= 8 consolidated tools, got {len(all_tools)}"
 
     for tool in all_tools:
         name = tool.spec.name
@@ -417,7 +417,7 @@ def test_all_unified_brain_tools_start_and_outcome_formatters_and_malformed_args
         assert isinstance(s_label, str) and s_label
         assert isinstance(s_preview, str)
         assert s_tks == ["KLB"], f"{name} split scalar ticker into {s_tks}"
-        if name in {"search_corporate_filings", "hydrate_financial_tables"}:
+        if name in {"read_filings", "search_corporate_filings", "hydrate_financial_tables"}:
             assert s_slots == ["BCTN_CORE"], f"{name} split scalar slot into {s_slots}"
         else:
             assert all(len(s) > 1 for s in s_slots), f"{name} split scalar slot into {s_slots}"

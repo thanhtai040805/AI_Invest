@@ -336,22 +336,19 @@ class _ParallelAgentModelProvider:
                 tool_calls=(
                     ToolCall(
                         id="tc-1",
-                        name="search_corporate_filings",
+                        name="read_filings",
                         arguments={
                             "tickers": ["FPT"],
-                            "bm25_vas_queries": ["doanh thu thuần"],
-                            "dense_semantic_queries": ["Doanh thu thuần FPT năm 2025"],
+                            "vas_terms": ["doanh thu thuần"],
+                            "question": "Doanh thu thuần FPT năm 2025",
+                            "want_tables": True,
+                            "statement_kind": "IS",
                             "top_k": 4,
                         },
                     ),
                     ToolCall(
-                        id="tc-2",
-                        name="hydrate_financial_tables",
-                        arguments={"tickers": ["FPT"], "statement_kind": "IS"},
-                    ),
-                    ToolCall(
                         id="tc-3",
-                        name="run_grounded_calc",
+                        name="run_calc",
                         arguments={
                             "ticker": "FPT",
                             "inputs": {"rev_2025": 62849.0, "rev_2024": 52618.0},
@@ -515,13 +512,13 @@ async def test_unified_agent_parallel_tools_isolated_sessions_and_short_circuit_
     tool_call_events = [p for ev, p in events if ev == "tool_call"]
     tool_result_events = [p for ev, p in events if ev == "tool_result"]
     assert len(thought_events) >= 1
-    assert len(tool_call_events) == 3
-    assert len(tool_result_events) == 3
-    search_res = next(p for p in tool_result_events if p.get("tool") == "search_corporate_filings")
+    assert len(tool_call_events) == 2
+    assert len(tool_result_events) == 2
+    search_res = next(p for p in tool_result_events if p.get("tool") == "read_filings")
     assert search_res["status"] == "done"
     assert len(search_res.get("selected_documents") or []) >= 1
     assert search_res["selected_documents"][0]["citation_id"] == "C1"
-    assert len(meta.get("activity_log") or []) >= 4
+    assert len(meta.get("activity_log") or []) >= 3
 
     # 3. Stage 7 verified [C1], caught hallucinated [C99], and prepended inline warning banner (0 LLM repair calls)
     assert answer.startswith("> ⚠️ **Cảnh báo kiểm chứng tự động (Stage 7):**")
@@ -531,8 +528,8 @@ async def test_unified_agent_parallel_tools_isolated_sessions_and_short_circuit_
     assert len(meta["calculator_traces"]) == 1
     assert meta["calculator_traces"][0]["formatted"] == "19.44%"
     assert meta["telemetry"]["retrieval_mode"] == "UNIFIED_ADAPTIVE_BRAIN"
-    assert meta["telemetry"]["tool_calls_count"] == 3
-    assert len(meta["tool_traces"]) == 3
+    assert meta["telemetry"]["tool_calls_count"] == 2
+    assert len(meta["tool_traces"]) >= 2
 
     # 4. Verify Tier-0 short-circuit skips retriever completely (0 calls) and marks eval_eligible=False
     async def _fake_short_circuit(*args: Any, **kwargs: Any) -> dict[str, Any]:

@@ -766,11 +766,11 @@ async def test_r0_eighth_axis_and_orchestrator_shadow_vs_incognito_and_cached_co
                     tool_calls=(
                         ToolCall(
                             id="tc-1",
-                            name="search_corporate_filings",
+                            name="read_filings",
                             arguments={
                                 "tickers": ["FPT"],
-                                "bm25_vas_queries": ["doanh thu FPT"],
-                                "dense_semantic_queries": ["doanh thu thuần FPT"],
+                                "vas_terms": ["doanh thu FPT"],
+                                "question": "doanh thu thuần FPT",
                             },
                         ),
                     ),

@@ -123,8 +123,8 @@ async def test_d3_not_found_circuit_breaker_physically_strips_search_tool() -> N
                 (
                     ToolCall(
                         id="tc-s1",
-                        name="search_corporate_filings",
-                        arguments={"tickers": ["AAA"], "dense_semantic_queries": ["lợi nhuận liên doanh 2025"]},
+                        name="read_filings",
+                        arguments={"tickers": ["AAA"], "question": "lợi nhuận liên doanh 2025"},
                     ),
                 ),
             ),
@@ -155,11 +155,11 @@ async def test_d3_not_found_circuit_breaker_physically_strips_search_tool() -> N
         route_decision={"task_action": "deep_analysis", "reasoning_budget_tier": "standard_2_3_steps"},
         explicit_tickers=["AAA"],
     )
-    # Round 1 had search_corporate_filings; Round 2 MUST have search_corporate_filings physically stripped!
+    # Round 1 had read_filings; Round 2 MUST have read_filings physically stripped!
     r1_tool_names = [t["function"]["name"] for t in model.requests[0].tools]
     r2_tool_names = [t["function"]["name"] for t in model.requests[1].tools]
-    assert "search_corporate_filings" in r1_tool_names
-    assert "search_corporate_filings" not in r2_tool_names
+    assert "read_filings" in r1_tool_names
+    assert "read_filings" not in r2_tool_names
     assert any("STRIPPED_SEARCH_TOOLS" in ev for ev in res.circuit_breaker_events)
     assert "[HARNESS_CIRCUIT_BREAKER" in str(model.requests[1].messages[-1].content)
     # Invariant system prompt across rounds (0 mid-turn mutation!)

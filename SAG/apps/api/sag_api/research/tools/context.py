@@ -92,6 +92,8 @@ class ResearchEvidenceLedger:
     _graph_hop_keys: set[tuple[str, str, str, str]] = field(default_factory=set)
     calculator_traces: list[dict[str, Any]] = field(default_factory=list)
     scenario_traces: list[dict[str, Any]] = field(default_factory=list)
+    news_items: list[dict[str, Any]] = field(default_factory=list)
+    allowed_subsidiary_tickers: list[str] = field(default_factory=list)
     tool_traces: list[dict[str, Any]] = field(default_factory=list)
     crag_grades: list[str] = field(default_factory=list)
     reranker_provider: str | None = None
@@ -212,6 +214,34 @@ class ResearchEvidenceLedger:
             self.scenario_traces.append(item)
             return item
 
+    async def register_news_items(self, items: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        """Register external news / policy items with monotonic `[NEWS-n]` IDs (low-tier; never feeds `[CALC]`)."""
+        registered: list[dict[str, Any]] = []
+        async with self.lock:
+            seen_urls = {str(n.get("url") or "").strip() for n in self.news_items if n.get("url")}
+            for raw in items:
+                url = str(raw.get("url") or "").strip()
+                if url and url in seen_urls:
+                    existing = next((n for n in self.news_items if str(n.get("url") or "").strip() == url), None)
+                    if existing is not None:
+                        registered.append(existing)
+                    continue
+                news_id = f"NEWS-{len(self.news_items) + 1}"
+                entry = {**dict(raw), "news_id": news_id}
+                self.news_items.append(entry)
+                if url:
+                    seen_urls.add(url)
+                registered.append(entry)
+        return registered
+
+    async def register_allowed_subsidiaries(self, tickers: Sequence[str]) -> list[str]:
+        async with self.lock:
+            for tk in tickers:
+                sym = str(tk or "").strip().upper()
+                if sym and sym not in self.allowed_subsidiary_tickers:
+                    self.allowed_subsidiary_tickers.append(sym)
+            return list(self.allowed_subsidiary_tickers)
+
     async def record_tool_trace(self, entry: Mapping[str, Any]) -> None:
         async with self.lock:
             self.tool_traces.append(dict(entry))
@@ -307,6 +337,7 @@ class ResearchEvidenceLedger:
             or self.graph_hops
             or self.calculator_traces
             or self.scenario_traces
+            or self.news_items
         )
 
     def has_any_grounded_source(self) -> bool:

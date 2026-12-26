@@ -22,6 +22,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 from sag_agent.tools import ToolContext, ToolRegistry
@@ -56,7 +57,14 @@ MAX_LOADED_METHODS_PER_TURN = 2
 DEFAULT_UNIFIED_OVERALL_TIMEOUT_SECONDS = 120.0
 DEFAULT_TOOL_TIMEOUT_SECONDS = 25.0
 
-_SEARCH_TOOL_NAMES: frozenset[str] = frozenset({"search_corporate_filings", "search_disclosures", "read_filings"})
+_SEARCH_TOOL_NAMES: frozenset[str] = frozenset({"read_filings", "search_corporate_filings", "search_disclosures"})
+_DESK_MAX_CHARS = 20_000  # <= 6,000 token budget for initial 0-token desk
+
+_DOC_DEPENDENT_FOLLOWUP_RE = re.compile(
+    r"(?:thuyết\s+minh|file\s*pdf|\bpdf\b|\bbctn\b|báo\s+cáo\s+thường\s+niên|"
+    r"tài\s+liệu\s+đhđcđ|nghị\s+quyết\s+đhđcđ|chú\s+thích\s+bctc|bctc\s+kiểm\s+toán)",
+    re.IGNORECASE | re.UNICODE,
+)
 _ROUTER_MIN_POLICY_CONFIDENCE = 0.55
 
 # Pure router-tier policy table: reasoning_budget_tier -> (enable_thinking, thinking_budget, max_tool_rounds)
@@ -469,7 +477,7 @@ def _build_natural_tool_start(
     tk_phrase = f" của {', '.join(tks[:3])}" if tks else ""
     slots = coerce_str_list(arguments.get("sub_doc_slots"), upper=True)
 
-    if tool_name in {"search_corporate_filings", "search_disclosures"}:
+    if tool_name in {"read_filings", "search_corporate_filings", "search_disclosures"}:
         label = f"Đọc thuyết minh và báo cáo công bố{tk_phrase}"
         slot_names = [_SLOT_NATURAL_LABELS.get(s, s) for s in slots[:2]]
         qs = [str(q).strip() for q in arg_qs if str(q).strip()]
@@ -521,8 +529,9 @@ def _build_natural_tool_start(
         )
         return m_title, m_desc, tks, [], []
 
-    if tool_name == "run_grounded_calc":
-        label = f"Tính toán và kiểm chứng chỉ tiêu{tk_phrase}"
+    if tool_name in {"run_calc", "run_grounded_calc"}:
+        mode_lbl = "mô phỏng kịch bản" if str(arguments.get("mode") or "fact").lower() == "scenario" else "kiểm chứng chỉ tiêu"
+        label = f"Tính toán và {mode_lbl}{tk_phrase}"
         raw_steps = arguments.get("steps")
         steps_seq = raw_steps if isinstance(raw_steps, (list, tuple)) else ()
         descs = [
@@ -533,7 +542,7 @@ def _build_natural_tool_start(
         if descs:
             args_preview = f"Tính {', '.join(descs[:3])}" + ("…" if len(descs) > 3 else ".")
         else:
-            args_preview = "Kiểm chứng các tỷ lệ, biên lợi nhuận và mức biến động từ số liệu gốc."
+            args_preview = "Kiểm chứng các tỷ lệ, biên lợi nhuận và độ nhạy kịch bản từ số liệu gốc."
         return label, args_preview, tks, [], []
 
     if tool_name == "run_financial_calculator":
@@ -542,25 +551,41 @@ def _build_natural_tool_start(
         args_preview = f"Kiểm chứng {desc[:110]}." if desc else "Kiểm chứng phép tính từ số liệu báo cáo."
         return label, args_preview, tks, [], []
 
-    if tool_name == "get_macro_context":
+    if tool_name in {"world_context", "get_macro_context"}:
         mf = str(arguments.get("macro_factor") or "").strip()
-        label = f"Đối chiếu bối cảnh vĩ mô và dòng tiền thị trường{tk_phrase}"
+        label = f"Đối chiếu bối cảnh thế giới, hàng hóa và vĩ mô{tk_phrase}"
         args_preview = (
-            f"Kiểm tra tác động của yếu tố {mf} cùng bối cảnh lãi suất, tỷ giá và dòng tiền."
+            f"Kiểm tra tác động của yếu tố {mf} cùng giá hàng hóa, lãi suất, tỷ giá và dòng tiền."
             if mf
-            else "Đối chiếu lãi suất, tỷ giá, CPI, định giá lịch sử 5 năm và dòng tiền khối ngoại."
+            else "Đối chiếu giá hàng hóa theo ngành, vĩ mô, dự báo IMF WEO, thương mại và dòng tiền thị trường."
         )
         return label, args_preview, tks, ([mf] if mf else []), []
 
-    if tool_name == "query_knowledge_graph":
-        label = f"Đối chiếu chuỗi giá trị và ngành{tk_phrase}"
+    if tool_name == "external_news":
+        q_news = str(arguments.get("query") or "").strip()
+        label = f"Tra cứu tin tức chính sách và thị trường{tk_phrase}"
+        args_preview = f"Tìm sự kiện thuế quan và tin tức về {q_news[:100]}." if q_news else "Tra cứu tin tức nguồn ngoài khóa PIT."
+        return label, args_preview, tks, ([q_news] if q_news else []), []
+
+    if tool_name in {"entity_graph", "query_knowledge_graph"}:
+        label = f"Đối chiếu cấu trúc sở hữu và chuỗi giá trị{tk_phrase}"
         mf = str(arguments.get("macro_factor") or "").strip()
         args_preview = (
-            f"Xem xét độ nhạy với {mf} và mối liên hệ với doanh nghiệp cùng ngành."
+            f"Xem xét độ nhạy với {mf} và mối liên hệ với công ty con/đối thủ."
             if mf
-            else "Xem xét mối liên hệ cung ứng, khách hàng và doanh nghiệp cùng ngành."
+            else "Xem xét cây công ty con/liên kết, đối thủ cùng ngành và độ nhạy vĩ mô."
         )
         return label, args_preview, tks, ([mf] if mf else []), []
+
+    if tool_name == "company_financials":
+        views = coerce_str_list(arguments.get("views"))
+        label = f"Đối chiếu dữ liệu tài chính chuẩn hóa{tk_phrase}"
+        args_preview = (
+            f"Xem các góc nhìn: {', '.join(views[:4])}."
+            if views
+            else "Đối chiếu BCTC chuẩn hóa, KPI ngành, rủi ro và kế hoạch ĐHĐCĐ."
+        )
+        return label, args_preview, tks, [], []
 
     if tool_name == "screen_financial_universe":
         label = "Rà soát mặt bằng các doanh nghiệp trên sàn"
@@ -607,14 +632,19 @@ def _build_natural_tool_outcome(
     if st_label == "TOOL_ERROR" or error_msg:
         return "Không thể truy xuất dữ liệu cho bước này ở thời điểm hiện tại.", {"error": error_msg or "Tool error"}
 
-    if tool_name in {"search_corporate_filings", "search_disclosures"}:
+    if tool_name in {"read_filings", "search_corporate_filings", "search_disclosures"}:
         sel_docs = list(details.get("selected_documents") or ())[:10]
-        ret = int(details.get("returned_count") or len(sel_docs))
-        if st_label == "NOT_FOUND" or ret == 0:
+        tbls = list(details.get("hydrated_tables") or ())[:6]
+        ret = int(details.get("returned_count") or len(sel_docs) or len(tbls))
+        if st_label == "NOT_FOUND" or (ret == 0 and not tbls):
             summary = "Chưa có thuyết minh tách riêng nội dung này trong các báo cáo đã công bố."
+        elif tbls and sel_docs:
+            summary = f"Tìm thấy {len(sel_docs)} đoạn thuyết minh và {len(tbls)} bảng số liệu liên quan."
+        elif tbls:
+            summary = f"Đã mở {len(tbls)} bảng số liệu BCTC để đối chiếu."
         else:
             summary = f"Tìm thấy {ret} đoạn thuyết minh liên quan."
-        return summary, {"returned_count": ret, "selected_documents": sel_docs}
+        return summary, {"returned_count": ret, "selected_documents": sel_docs, "hydrated_tables": tbls}
 
     if tool_name == "hydrate_financial_tables":
         tbls = list(details.get("hydrated_tables") or ())[:6]
@@ -626,10 +656,7 @@ def _build_natural_tool_outcome(
         )
         return summary, {"returned_count": ret, "hydrated_tables": tbls}
 
-    if tool_name == "load_analysis_method":
-        return "", {}
-
-    if tool_name == "run_grounded_calc":
+    if tool_name in {"run_calc", "run_grounded_calc"}:
         raw_traces_in = details.get("traces")
         raw_traces = [
             t
@@ -638,16 +665,16 @@ def _build_natural_tool_outcome(
         ]
         calc_previews = [
             {
-                "calc_id": str(t.get("calc_id") or ""),
+                "calc_id": str(t.get("calc_id") or t.get("scen_id") or ""),
                 "formula": str(t.get("formula") or ""),
                 "description": str(t.get("description") or ""),
                 "formatted": str(t.get("formatted") or ""),
             }
             for t in raw_traces[:8]
-            if t.get("calc_id")
+            if t.get("calc_id") or t.get("scen_id")
         ]
         summary = (
-            f"Hoàn tất {len(calc_previews)} phép tính kiểm chứng từ số liệu báo cáo."
+            f"Hoàn tất {len(calc_previews)} phép tính kiểm chứng/kịch bản từ số liệu gốc."
             if calc_previews
             else "Chưa đủ đầu vào hợp lệ để hoàn tất phép tính."
         )
@@ -655,6 +682,26 @@ def _build_natural_tool_outcome(
             "calc_results": calc_previews,
             "calc_result": calc_previews[0] if calc_previews else None,
         }
+
+    if tool_name in {"world_context", "get_macro_context"}:
+        ret = int(details.get("returned_count") or 0) + int(details.get("series_count") or 0) + int(details.get("macro_indicators_count") or 0)
+        kg_hops = list(details.get("kg_hops") or ())[:6]
+        summary = (
+            "Đã tổng hợp bối cảnh vĩ mô, giá hàng hóa và tín hiệu thị trường PIT."
+            if st_label != "NOT_FOUND" and (ret > 0 or kg_hops)
+            else "Chưa có dữ liệu bối cảnh vĩ mô khả dụng tại thời điểm PIT."
+        )
+        return summary, {"returned_count": ret, "kg_hops": kg_hops}
+
+    if tool_name == "external_news":
+        news = list(details.get("news") or ())[:6]
+        ret = int(details.get("returned_count") or len(news))
+        summary = (
+            f"Thu thập {ret} tin tức/sự kiện chính sách hợp lệ trong cửa sổ PIT."
+            if ret > 0
+            else "Không tìm thấy tin tức/chính sách phù hợp trong cửa sổ PIT."
+        )
+        return summary, {"returned_count": ret}
 
     if tool_name == "run_financial_calculator":
         cid = str(details.get("calc_id") or "")
@@ -703,20 +750,17 @@ def _build_natural_tool_outcome(
         return summary, {}
 
     if tool_name in {
+        "company_financials",
+        "entity_graph",
         "get_financial_statements",
         "get_sector_kpis",
         "scan_financial_risks",
         "check_plan_vs_actual",
         "compare_peers",
-        "get_macro_context",
     }:
         cnt = int(details.get("returned_count") or 0)
         kg_h = details.get("kg_hops") or []
-        summary = (
-            f"Đã cập nhật bối cảnh vĩ mô và {cnt} chỉ tiêu thị trường."
-            if tool_name == "get_macro_context" and cnt > 0
-            else (f"Đã cập nhật {cnt} nhóm chỉ tiêu đối chiếu." if cnt > 0 else "Hoàn tất đối chiếu dữ liệu.")
-        )
+        summary = f"Đã cập nhật {cnt} nhóm chỉ tiêu đối chiếu." if cnt > 0 else "Hoàn tất đối chiếu dữ liệu."
         extra_d: dict[str, Any] = {"returned_count": cnt}
         if kg_h:
             extra_d["kg_hops"] = kg_h[:6]
@@ -734,9 +778,268 @@ _FOLLOW_UP_HEADING_FALLBACK_RE = re.compile(
     re.IGNORECASE | re.UNICODE,
 )
 _FOLLOW_UP_BADGE_STRIP_RE = re.compile(
-    r"`?\[(?:C\d+|CALC-\d+|TBL:[^\]]+|SCR:[^\]]+|KG:[^\]]+|MEM:[^\]]+|CORE|SESS:[^\]]+)\]`?",
+    r"`?\[(?:C\d+|CALC-\d+|SCEN-\d+|NEWS-\d+|TBL:[^\]]+|SCR:[^\]]+|KG:[^\]]+|MEM:[^\]]+|CORE|SESS:[^\]]+)\]`?",
     re.IGNORECASE,
 )
+
+
+def filter_follow_up_suggestions(
+    suggestions: Sequence[str],
+    *,
+    no_doc_tickers: set[str],
+    primary_ticker: str = "",
+) -> list[str]:
+    """Deterministically drop PDF/note-reading follow-ups when target ticker(s) have `NO_DOC_COVERAGE`."""
+    clean = [str(s).strip() for s in suggestions if str(s).strip()]
+    if not clean or not no_doc_tickers:
+        return clean
+    primary_up = str(primary_ticker or "").strip().upper()
+    primary_has_no_docs = bool(primary_up and primary_up in no_doc_tickers)
+    out: list[str] = []
+    for item in clean:
+        if not _DOC_DEPENDENT_FOLLOWUP_RE.search(item):
+            out.append(item)
+            continue
+        # If the suggestion asks to read filings/notes/PDFs, check if it targets a ticker with NO_DOC_COVERAGE
+        mentioned = {tok for tok in re.findall(r"\b([A-Z][A-Z0-9]{2,4})\b", item)}
+        if mentioned & no_doc_tickers:
+            continue
+        if not mentioned and primary_has_no_docs:
+            continue
+        out.append(item)
+    return out
+
+
+def _detect_no_doc_coverage_tickers(
+    ctx: ResearchToolContext,
+    scope_tickers: Sequence[str],
+) -> set[str]:
+    """Identify tickers in scope that have NO SAG documents at PIT (pure ledger/catalog check, 0 regex)."""
+    no_doc: set[str] = {str(t).strip().upper() for t in ctx.evidence.unknown_requested_tickers if str(t).strip()}
+    profile_docs_flag: dict[str, bool] = {}
+    for prof in ctx.catalog_profiles or ():
+        sym = str(prof.get("ticker") or "").strip().upper()
+        if sym and "has_sag_docs" in prof:
+            profile_docs_flag[sym] = bool(prof.get("has_sag_docs"))
+    for tk in scope_tickers:
+        sym = str(tk or "").strip().upper()
+        if not sym:
+            continue
+        if sym in profile_docs_flag and not profile_docs_flag[sym]:
+            no_doc.add(sym)
+        elif ctx.available_tickers and sym not in ctx.available_tickers:
+            no_doc.add(sym)
+    return no_doc
+
+
+def _enforce_desk_char_budget(sections: list[str], *, max_chars: int = _DESK_MAX_CHARS) -> list[str]:
+    """Enforce <= 6,000-token (~20,000-char) initial desk budget without breaking XML boundaries."""
+    total = sum(len(s) for s in sections)
+    if total <= max_chars:
+        return sections
+    trimmed = list(sections)
+    # Trim largest optional blocks first (`<STORY_SPINE_LEADS>`, `<MACRO_AND_MARKET_CONTEXT>`, `<CORE_FINANCIAL_SNAPSHOT>`)
+    for tag_prefix in ("<STORY_SPINE_LEADS>", "<MACRO_AND_MARKET_CONTEXT>", "<CORE_FINANCIAL_SNAPSHOT>"):
+        total = sum(len(s) for s in trimmed)
+        if total <= max_chars:
+            break
+        excess = total - max_chars
+        for idx, blk in enumerate(trimmed):
+            if blk.startswith(tag_prefix) and len(blk) > 1200:
+                close_tag = tag_prefix.replace("<", "</")
+                keep_len = max(900, len(blk) - excess - len(close_tag) - 32)
+                trimmed[idx] = blk[:keep_len].rstrip() + "\n... (rút gọn theo ngân sách bàn làm việc)\n" + close_tag
+                break
+    return trimmed
+
+
+async def _hydrate_entity_profile_and_ownership(
+    ctx: ResearchToolContext,
+    tickers: Sequence[str],
+    *,
+    fs: Any = None,
+) -> tuple[str, list[str], list[str]]:
+    """0-Token Entity Profile Hydrator: segment drivers, BS note breakdowns, and KG ownership tree.
+
+    - Re-wires `extract_segment_drivers` & `extract_balance_sheet_note_breakdowns` (`business_drivers.py`).
+    - Loads PIT `OWNS_SUBSIDIARY` / `ASSOCIATE_OF` edges from KG; registers listed subsidiaries
+      available in SAG so `read_filings` can read subsidiary filings automatically (e.g. GEX -> GEE, VGC).
+    """
+    clean_tks = [str(t).strip().upper() for t in tickers if str(t).strip()][:2]
+    if not clean_tks:
+        return "", [], []
+
+    profile_lines: list[str] = []
+    listed_subsidiaries: list[str] = []
+    executed_steps: list[str] = []
+
+    # 1) Ownership tree from KG (OWNS_SUBSIDIARY / ASSOCIATE_OF)
+    try:
+        kg_store = ctx.kg_store_override
+        own_edges: list[dict[str, Any]] = []
+        node_labels: dict[str, str] = {}
+        if kg_store is not None and hasattr(kg_store, "get_subgraph_for_ticker"):
+            for tk in clean_tks:
+                subg = await kg_store.get_subgraph_for_ticker(tk, ctx.as_of_date)
+                if isinstance(subg, Mapping):
+                    own_edges.extend(subg.get("edges") or ())
+                    for n in subg.get("nodes") or ():
+                        if isinstance(n, Mapping) and n.get("node_id"):
+                            node_labels[str(n["node_id"])] = str(n.get("label") or n["node_id"])
+        else:
+            async with ctx.session_factory() as db_session:
+                if db_session is not None and hasattr(db_session, "scalars"):
+                    from sag_api.research.kg_store import SQLAlchemyKGStore
+
+                    store = SQLAlchemyKGStore(db_session)
+                    for tk in clean_tks:
+                        subg = await store.get_subgraph_for_ticker(tk, ctx.as_of_date)
+                        if isinstance(subg, Mapping):
+                            own_edges.extend(subg.get("edges") or ())
+                            for n in subg.get("nodes") or ():
+                                if isinstance(n, Mapping) and n.get("node_id"):
+                                    node_labels[str(n["node_id"])] = str(n.get("label") or n["node_id"])
+
+        if own_edges:
+            registered_hops: list[dict[str, Any]] = []
+            allowed_acls = ctx.principal.allowed_project_ids
+            tree_items: list[str] = []
+            for h in own_edges:
+                src_id = str(h.get("src_node_id") or h.get("src_label") or "")
+                dst_id = str(h.get("dst_node_id") or h.get("dst_label") or "")
+                rel = str(h.get("relation_type") or "").upper()
+                if rel not in ("OWNS_SUBSIDIARY", "ASSOCIATE_OF"):
+                    continue
+                # Only outgoing ownership from our target ticker(s)
+                parent_match = next((tk for tk in clean_tks if f"TICKER:{tk}" in src_id.upper()), None)
+                if not parent_match:
+                    continue
+                ev = h.get("evidence_json") if isinstance(h.get("evidence_json"), Mapping) else {}
+                pct = h.get("ownership_pct") if h.get("ownership_pct") is not None else ev.get("ownership_pct")
+                entity_lbl = str(ev.get("entity_name") or node_labels.get(dst_id) or h.get("dst_label") or dst_id).strip()
+                pct_str = f" ({float(pct):.1f}%)" if isinstance(pct, (int, float)) else ""
+                rel_vi = "Công ty con" if rel == "OWNS_SUBSIDIARY" else "Liên kết"
+
+                m_sub = re.search(r"TICKER:([A-Z0-9]{2,10})", dst_id.upper())
+                if m_sub:
+                    sub_sym = m_sub.group(1)
+                    if sub_sym != parent_match and ("*" in allowed_acls or sub_sym in allowed_acls):
+                        if not ctx.available_tickers or sub_sym in ctx.available_tickers:
+                            if sub_sym not in listed_subsidiaries:
+                                listed_subsidiaries.append(sub_sym)
+                    tree_items.append(f"{parent_match} -> {sub_sym} [{rel_vi}{pct_str}]")
+                else:
+                    tree_items.append(f"{parent_match} -> {entity_lbl[:72]} [{rel_vi}{pct_str}]")
+
+                registered_hops.append(
+                    {
+                        "layer": "VALUE_CHAIN",
+                        "src_label": f"TICKER:{parent_match}",
+                        "relation_type": rel,
+                        "dst_label": dst_id if dst_id.startswith("TICKER:") else entity_lbl,
+                        "verification_tier": str(h.get("verification_tier") or "TABLE_VERIFIED"),
+                        "effective_from": str(h.get("effective_from") or ctx.as_of_date.isoformat()),
+                        "ownership_pct": float(pct) if isinstance(pct, (int, float)) else None,
+                    }
+                )
+            if registered_hops:
+                await ctx.evidence.register_graph_hops(registered_hops[:16])
+                executed_steps.append(f"ownership_tree:{len(registered_hops)}")
+            if listed_subsidiaries:
+                await ctx.evidence.register_allowed_subsidiaries(listed_subsidiaries)
+            if tree_items:
+                profile_lines.append("**Cây sở hữu Công ty con / Liên kết (KG PIT `[KG:VALUE_CHAIN|TABLE_VERIFIED]`):**")
+                profile_lines.extend(f"- {item}" for item in tree_items[:10])
+                if listed_subsidiaries:
+                    profile_lines.append(
+                        f"- Công ty con/liên kết niêm yết có báo cáo trong kho SAG (được phép dùng `read_filings` đọc trực tiếp): "
+                        f"**{', '.join(listed_subsidiaries)}**."
+                    )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Entity ownership tree hydration degraded (%s): %s", type(exc).__name__, exc)
+
+    # 2) Segment Drivers & BS Note Breakdowns from verified SAG tables (0 LLM)
+    try:
+        verified_tables: list[dict[str, Any]] = []
+        async with ctx.session_factory() as db_session:
+            if db_session is not None:
+                from sqlalchemy import select as sa_select
+
+                from sag_api.db.models.stock_research import SagExtractedTable
+
+                as_of_dt = datetime(ctx.as_of_date.year, ctx.as_of_date.month, ctx.as_of_date.day, 23, 59, 59, tzinfo=UTC)
+                stmt = (
+                    sa_select(SagExtractedTable)
+                    .where(
+                        SagExtractedTable.project_id.in_(clean_tks),
+                        SagExtractedTable.verification_status == "VERIFIED",
+                        SagExtractedTable.valid_from <= as_of_dt,
+                    )
+                    .order_by(SagExtractedTable.fiscal_year.desc(), SagExtractedTable.fiscal_quarter.desc())
+                    .limit(40)
+                )
+                rows = (await db_session.execute(stmt)).scalars().all()
+                for t in rows:
+                    verified_tables.append(
+                        {
+                            "table_id": str(t.table_id),
+                            "project_id": str(t.project_id),
+                            "fiscal_year": t.fiscal_year,
+                            "fiscal_quarter": t.fiscal_quarter,
+                            "title": str(t.table_title or ""),
+                            "table_title": str(t.table_title or ""),
+                            "section_path": str(t.section_path or ""),
+                            "page_from": int(t.page_from or 1),
+                            "unit_raw": str(t.unit_raw or ""),
+                            "unit_multiplier": float(t.unit_multiplier or 1.0),
+                            "headers": list(t.headers_json or ()),
+                            "rows": list(t.rows_json or ()),
+                            "verification_status": str(t.verification_status),
+                        }
+                    )
+
+        if verified_tables:
+            from sag_api.research.analytics.business_drivers import (
+                extract_balance_sheet_note_breakdowns,
+                extract_segment_drivers,
+            )
+
+            seg_lines: list[str] = []
+            note_lines: list[str] = []
+            for tk in clean_tks:
+                for drv in extract_segment_drivers(verified_tables, tk, fs=fs)[:4]:
+                    tr = drv.get("calc_trace")
+                    badge = ""
+                    if isinstance(tr, Mapping):
+                        saved = await ctx.evidence.register_calculator_trace(tr)
+                        badge = f" [{saved['calc_id']}]"
+                    summ = str(drv.get("summary_line") or "").strip()
+                    if summ:
+                        seg_lines.append(f"- {tk}: {summ}{badge}")
+                for brk in extract_balance_sheet_note_breakdowns(fs, verified_tables, tk)[:3]:
+                    tr = brk.get("calc_trace")
+                    badge = ""
+                    if isinstance(tr, Mapping):
+                        saved = await ctx.evidence.register_calculator_trace(tr)
+                        badge = f" [{saved['calc_id']}]"
+                    summ = str(brk.get("summary_line") or "").strip()
+                    if summ:
+                        note_lines.append(f"- {tk}: {summ}{badge}")
+            if seg_lines:
+                executed_steps.append(f"segment_drivers:{len(seg_lines)}")
+                profile_lines.append("**Cơ cấu mảng kinh doanh & biên mảng (Thuyết minh bộ phận VERIFIED):**")
+                profile_lines.extend(seg_lines)
+            if note_lines:
+                executed_steps.append(f"bs_note_breakdowns:{len(note_lines)}")
+                profile_lines.append("**Giải phẫu thuyết minh Bảng CĐKT (VERIFIED):**")
+                profile_lines.extend(note_lines)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Business driver hydration degraded (%s): %s", type(exc).__name__, exc)
+
+    if not profile_lines:
+        return "", executed_steps, listed_subsidiaries
+    block = "<ENTITY_PROFILE>\n" + "\n".join(profile_lines) + "\n</ENTITY_PROFILE>"
+    return block, executed_steps, listed_subsidiaries
 
 
 def extract_follow_up_suggestions(text: str, *, max_items: int = 3) -> tuple[str, list[str]]:
@@ -1142,7 +1445,7 @@ async def _hydrate_core_financial_desk(
         "Hãy dùng trực tiếp kèm đúng mã `[CALC-#]` tương ứng — KHÔNG đốt lượt để bấm tính lại các tỷ số cơ bản này.\n"
         "LƯU Ý BẮT BUỘC: Khối này CHỈ có số liệu tài chính, KHÔNG chứa câu chuyện vận hành (số cửa hàng, tiến độ từng chuỗi/nhà máy, "
         "kế hoạch ĐHĐCĐ, cơ cấu sở hữu liên doanh, động lực tăng trưởng thực địa). Khi phân tích doanh nghiệp, BẮT BUỘC gọi "
-        "`search_corporate_filings` đọc BCTN / ĐHĐCĐ / Thuyết minh quý TRƯỚC KHI viết câu chuyện — TUYỆT ĐỐI CẤM dùng trí nhớ "
+        "`read_filings` đọc BCTN / ĐHĐCĐ / Thuyết minh quý TRƯỚC KHI viết câu chuyện — TUYỆT ĐỐI CẤM dùng trí nhớ "
         "huấn luyện cũ để bịa mô hình kinh doanh hoặc viết mã `[C#]` khi chưa truy xuất tài liệu!\n\n"
         + "\n\n".join(sections)
         + "\n</CORE_FINANCIAL_SNAPSHOT>"
@@ -1267,7 +1570,7 @@ async def _hydrate_story_spine_leads(
                 "<STORY_SPINE_LEADS>",
                 "Các đỉnh câu chuyện cốt lõi & Hỏi–Đáp Ban lãnh đạo do đồ thị SAG rút tự động xuyên tài liệu "
                 "(0 LLM token, đã cấp mã `[C#]` kiểm chứng gốc — hãy đọc để phát hiện câu chuyện vận hành, rủi ro lãi suất/vốn, "
-                "cổ phiếu quỹ, thị phần, rồi dùng `search_corporate_filings` đào sâu thêm thuyết minh quý & bất thường):",
+                "cổ phiếu quỹ, thị phần, rồi dùng `read_filings` đào sâu thêm thuyết minh quý & bất thường):",
             ]
             for cid, sec in assigned:
                 fy = sec.fiscal_year
@@ -1453,8 +1756,36 @@ async def run_unified_adaptive_turn(
         light_mode=is_zero_tool,
     )
 
+    entity_profile_block = ""
+    sector_world_block = ""
     story_spine_block = ""
     macro_context_block = ""
+
+    if not is_zero_tool and scope_tickers:
+        cached_fs = next(iter(ctx.evidence.fact_sets.values()), None)
+        entity_profile_block, ep_steps, _listed_subs = await _hydrate_entity_profile_and_ownership(
+            ctx,
+            scope_tickers,
+            fs=cached_fs,
+        )
+        hydrated_steps.extend(ep_steps)
+
+        from sag_api.research.world.hub_reader import build_world_context_brief
+
+        raw_world_txt, world_meta = await build_world_context_brief(
+            ctx,
+            scope_tickers,
+            compact_desk=True,
+            max_desk_chars=600,
+        )
+        if raw_world_txt:
+            sector_world_block = (
+                "<SECTOR_PRESENT_CONTEXT>\n"
+                + raw_world_txt
+                + "\n</SECTOR_PRESENT_CONTEXT>"
+            )
+            hydrated_steps.append(f"world_context_desk:{world_meta.get('sector', 'UNKNOWN')}")
+
     if thinking_active and scope_tickers:
         story_spine_block, spine_cnt = await _hydrate_story_spine_leads(ctx, scope_tickers)
         if spine_cnt > 0:
@@ -1483,6 +1814,10 @@ async def run_unified_adaptive_turn(
         f'<ON_DESK_EVIDENCE ticker="{primary_tk or "*"}" as_of="{ctx.as_of_date.isoformat()}">',
         f"- {manifest_line}",
     ]
+    if entity_profile_block:
+        on_desk_sections.append(entity_profile_block)
+    if sector_world_block:
+        on_desk_sections.append(sector_world_block)
     if core_snapshot_block:
         on_desk_sections.append(core_snapshot_block)
     if macro_context_block:
@@ -1495,6 +1830,7 @@ async def run_unified_adaptive_turn(
         on_desk_sections.append(ctx.tier2_memory_prompt)
     on_desk_sections.append("</ON_DESK_EVIDENCE>")
     on_desk_sections.append(eu_block)
+    on_desk_sections = _enforce_desk_char_budget(on_desk_sections, max_chars=_DESK_MAX_CHARS)
 
     # ── Vertical Axis: Initialize LiveWorkingState (1 obligation = original query) ──
     lws = LiveWorkingState(
@@ -1535,7 +1871,6 @@ async def run_unified_adaptive_turn(
     search_calls_made = 0
     search_not_found_count = 0
     search_disabled = False
-    loaded_methods: set[str] = set()
     framing_emitted = False
     draft_answer = ""
     fallback_scope_tickers = list(scope_tickers)
@@ -1559,8 +1894,6 @@ async def run_unified_adaptive_turn(
         if allow_tools:
             for t in tools:
                 if t.spec.name in _SEARCH_TOOL_NAMES and search_disabled:
-                    continue
-                if t.spec.name == "load_analysis_method" and len(loaded_methods) >= MAX_LOADED_METHODS_PER_TURN:
                     continue
                 active_schemas.append(t.spec.to_model_schema())
 
@@ -1960,18 +2293,15 @@ async def run_unified_adaptive_turn(
                         origin="DATA_PIT",
                         source_refs=[f"C{len(ctx.evidence.sections)}"] if ctx.evidence.sections else (),
                     )
-            elif tc.name == "load_analysis_method" and st_label == "LOADED":
-                mid = str(tc.arguments.get("method_id") or "").strip()
-                if mid:
-                    loaded_methods.add(mid)
-            elif tc.name == "run_grounded_calc":
+            elif tc.name in {"run_calc", "run_grounded_calc"}:
                 raw_traces = details.get("traces")
                 for tr in (raw_traces if isinstance(raw_traces, (list, tuple)) else ())[:4]:
                     if isinstance(tr, Mapping):
+                        badge = str(tr.get("calc_id") or tr.get("scen_id") or "CALC")
                         lws.register_claim(
                             f"{tr.get('description', '')} = {tr.get('formatted', '')}",
                             origin="CALC",
-                            source_refs=[str(tr.get("calc_id") or "CALC")],
+                            source_refs=[badge],
                         )
 
             messages.append(
@@ -2044,7 +2374,13 @@ async def run_unified_adaptive_turn(
             circuit_breaker_events.append("RESCUE_SYNTHESIS_ERROR")
 
     # ── Extract structured `<FOLLOW_UPS>` into metadata BEFORE Stage 7 verification ──
-    final_answer, follow_up_suggestions = extract_follow_up_suggestions(draft_answer)
+    final_answer, raw_follow_ups = extract_follow_up_suggestions(draft_answer)
+    no_doc_tickers = _detect_no_doc_coverage_tickers(ctx, scope_tickers)
+    follow_up_suggestions = filter_follow_up_suggestions(
+        raw_follow_ups,
+        no_doc_tickers=no_doc_tickers,
+        primary_ticker=primary_tk,
+    )
 
     # ── Step 7: Verified Delivery & Memory Commit ──
     streamed = False

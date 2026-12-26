@@ -99,12 +99,12 @@ async def test_b2_parallel_tool_batch_and_live_working_state_injection() -> None
                 (
                     ToolCall(
                         id="tc-1",
-                        name="load_analysis_method",
-                        arguments={"method_id": "organic_vs_acquisition_bridge"},
+                        name="world_context",
+                        arguments={"tickers": ["RTL_B"]},
                     ),
                     ToolCall(
                         id="tc-2",
-                        name="run_grounded_calc",
+                        name="run_calc",
                         arguments={
                             "ticker": "RTL_B",
                             "inputs": {"rev_total_delta": 30.0, "rev_acquired": 38.0, "rev_prev": 120.0},
@@ -146,8 +146,8 @@ async def test_b2_parallel_tool_batch_and_live_working_state_injection() -> None
     assert model.requests[0].messages[0].content == model.requests[1].messages[0].content
     last_tool_msg = str(model.requests[1].messages[-1].content)
     assert "<WORKING_STATE>" in last_tool_msg
-    assert "R1:load_analysis_method" in last_tool_msg
-    assert "R1:run_grounded_calc" in last_tool_msg
+    assert "R1:world_context" in last_tool_msg
+    assert "R1:run_calc" in last_tool_msg
 
 
 @pytest.mark.asyncio

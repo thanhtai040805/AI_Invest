@@ -41,11 +41,16 @@ def _require_ctx(tool_ctx: ToolContext) -> ResearchToolContext:
 
 
 def _clamp_tickers(raw_tickers: Any, ctx: ResearchToolContext, *, max_count: int = 6) -> tuple[list[str], list[str]]:
-    """Intersect LLM-requested tickers with PIT-authorized `available_tickers` + principal ACL."""
+    """Intersect LLM-requested tickers with PIT-authorized `available_tickers` + listed subsidiaries + ACL."""
     normalized = coerce_str_list(raw_tickers, upper=True)
     if not normalized:
         return [], []
     allowed = ctx.principal.allowed_project_ids
+    authorized_scope = (
+        set(ctx.available_tickers) | set(ctx.evidence.allowed_subsidiary_tickers)
+        if ctx.available_tickers
+        else set()
+    )
     valid: list[str] = []
     unknown: list[str] = []
     seen: set[str] = set()
@@ -56,7 +61,7 @@ def _clamp_tickers(raw_tickers: Any, ctx: ResearchToolContext, *, max_count: int
         if "*" not in allowed and sym not in allowed:
             unknown.append(sym)
             continue
-        if ctx.available_tickers and sym not in ctx.available_tickers:
+        if authorized_scope and sym not in authorized_scope:
             unknown.append(sym)
             continue
         valid.append(sym)
@@ -2580,8 +2585,153 @@ def build_research_tools() -> tuple[AgentTool, ...]:
     )
 
 
-def build_unified_brain_tools() -> tuple[AgentTool, ...]:
-    """Return the `ARCH_U+` unified tool bus (filings/tables/KG/screener/memory + Core DB analyst tools + Group C skills + GroundedCodeMode v2)."""
+def _build_run_calc_method_guide() -> str:
+    from sag_api.research.skill_catalog import SKILL_CATALOG
+
+    hints = "; ".join(f"{c.skill_code} ({c.method_id}): {c.index_hint}" for c in SKILL_CATALOG.values())
+    return (
+        "Chạy batch tối đa 12 bước tính toán Python có kiểm nguồn (GroundedCodeMode v2). "
+        "Hỗ trợ `mode='fact'` (mặc định, trả `[CALC-n]`, chặn hằng số ngoài nguồn & mẫu số 0) và "
+        "`mode='scenario'` (bắt buộc khai báo `assumptions: [{name, value, rationale}]`, trả `[SCEN-n]` cho độ nhạy/kịch bản). "
+        f"Nguyên tắc kế toán nhanh: {hints}"
+    )
+
+
+@function_tool(
+    name="read_filings",
+    label="Đọc báo cáo doanh nghiệp & bảng thuyết minh (PIT)",
+    description=(
+        "Truy xuất đoạn văn bản `[C#]` từ BCTC, Thuyết minh quý, BCTN và tài liệu ĐHĐCĐ (khóa sổ PIT); "
+        "đặt `want_tables=true` (hoặc truyền `table_ids`) để nạp kèm bảng tài chính 2D `VERIFIED` (`[TBL:...]`). "
+        "Tự động hỗ trợ đọc cả báo cáo của các công ty con niêm yết đã phát hiện trên cây sở hữu."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "tickers": {"type": "array", "items": {"type": "string"}, "maxItems": 4},
+            "question": {"type": "string", "description": "Câu hỏi tìm kiếm ngữ nghĩa trong báo cáo."},
+            "vas_terms": {"type": "array", "items": {"type": "string"}, "maxItems": 5},
+            "sub_doc_slots": {
+                "type": "array",
+                "items": {
+                    "type": "string",
+                    "enum": ["BCTC_AUDITED", "QUARTER_NOTES", "BCTN_CORE", "BCTN_PR", "AGM_TARGETS"],
+                },
+            },
+            "fiscal_year": {"type": "integer"},
+            "fiscal_quarter": {"type": "integer", "minimum": 0, "maximum": 4},
+            "want_tables": {"type": "boolean", "default": False, "description": "True để nạp thêm bảng 2D VERIFIED liên quan."},
+            "table_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 4},
+            "statement_kind": {"type": "string", "enum": ["IS", "BS", "CF", "NOTES", "ALL"], "default": "ALL"},
+            "top_k": {"type": "integer", "minimum": 1, "maximum": 12, "default": 6},
+        },
+        "additionalProperties": False,
+    },
+    risk=ToolRisk.READ_ONLY,
+    execution_mode=ToolExecutionMode.PARALLEL,
+    timeout_seconds=25.0,
+)
+async def read_filings_tool(arguments: Mapping[str, Any], tool_ctx: ToolContext) -> ToolResult:
+    import asyncio as _asyncio
+
+    ctx = _require_ctx(tool_ctx)
+    want_tables = bool(arguments.get("want_tables")) or bool(arguments.get("table_ids"))
+    q_single = str(arguments.get("question") or "").strip()
+    dense_qs = [q_single] if q_single else []
+    vas_qs = coerce_str_list(arguments.get("vas_terms"))[:5]
+    slots = normalize_disclosure_slots(arguments.get("sub_doc_slots"))
+    fy = arguments.get("fiscal_year")
+    fq = arguments.get("fiscal_quarter")
+    years = [int(fy)] if is_strict_int(fy) else []
+    quarters = [int(fq)] if is_strict_int(fq) else []
+    top_k = max(3, min(12, safe_int(arguments.get("top_k"), 6)))
+
+    if not dense_qs and not vas_qs and not want_tables:
+        dense_qs = ["kết quả kinh doanh, thuyết minh doanh thu và kế hoạch"]
+
+    async def _run_search() -> ToolResult:
+        return await _execute_disclosure_search(
+            tool_name="read_filings",
+            ctx=ctx,
+            raw_tickers=arguments.get("tickers"),
+            dense_queries=dense_qs,
+            vas_terms=vas_qs,
+            slots_filter=slots,
+            years_filter=years,
+            quarters_filter=quarters,
+            include_cross_ref=False,
+            top_k=top_k,
+        )
+
+    if want_tables:
+        tbl_args: dict[str, Any] = {}
+        for k in ("tickers", "table_ids", "statement_kind", "fiscal_year"):
+            if arguments.get(k) is not None:
+                tbl_args[k] = arguments[k]
+        coros = [hydrate_financial_tables_tool.execute(tbl_args, tool_ctx)]
+        if dense_qs or vas_qs:
+            coros.insert(0, _run_search())
+        results = await _asyncio.gather(*coros, return_exceptions=True)
+        parts: list[str] = []
+        details: dict[str, Any] = {"want_tables": True}
+        for res in results:
+            if isinstance(res, BaseException):
+                continue
+            txt = str(res.content or "").strip()
+            if txt:
+                parts.append(txt)
+            if isinstance(res.details, Mapping):
+                for dk, dv in res.details.items():
+                    if dk == "returned_count" and isinstance(details.get(dk), int) and isinstance(dv, int):
+                        details[dk] = details[dk] + dv
+                    else:
+                        details[dk] = dv
+        return ToolResult(
+            content="\n\n".join(parts) or "STATUS=NOT_FOUND: Không tìm thấy đoạn văn bản hoặc bảng phù hợp.",
+            details=details,
+        )
+    return await _run_search()
+
+
+@function_tool(
+    name="company_financials",
+    label="BCTC chuẩn hóa, KPI ngành, rủi ro, kế hoạch ĐHĐCĐ & đối thủ",
+    description=(
+        "Tổng hợp dữ liệu tài chính tất định từ Core PG (khóa PIT, `[CALC-n]`): "
+        "chọn một hoặc nhiều góc nhìn trong `views` (`statements`, `kpis`, `risks`, `plan_vs_actual`, `peers`)."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "tickers": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 6},
+            "views": {
+                "type": "array",
+                "items": {
+                    "type": "string",
+                    "enum": ["statements", "kpis", "risks", "plan_vs_actual", "peers"],
+                },
+                "default": ["statements", "kpis"],
+            },
+            "statement_view": {
+                "type": "string",
+                "enum": ["recent_quarters", "annual_history", "ttm"],
+                "default": "recent_quarters",
+            },
+            "periods": {"type": "integer", "minimum": 1, "maximum": 8, "default": 5},
+            "fiscal_year": {"type": "integer"},
+            "items": {"type": "array", "items": {"type": "string"}},
+            "kpi_ids": {"type": "array", "items": {"type": "string"}},
+        },
+        "required": ["tickers"],
+        "additionalProperties": False,
+    },
+    risk=ToolRisk.READ_ONLY,
+    execution_mode=ToolExecutionMode.PARALLEL,
+    timeout_seconds=20.0,
+)
+async def company_financials_tool(arguments: Mapping[str, Any], tool_ctx: ToolContext) -> ToolResult:
+    import asyncio as _asyncio
+
     from sag_api.research.tools.analyst_tools import (
         check_plan_vs_actual_tool,
         compare_peers_tool,
@@ -2590,20 +2740,275 @@ def build_unified_brain_tools() -> tuple[AgentTool, ...]:
         scan_financial_risks_tool,
     )
 
+    tickers = coerce_str_list(arguments.get("tickers"), upper=True)
+    if not tickers:
+        raise ValueError("Cần ít nhất 1 mã cổ phiếu hợp lệ.")
+    raw_views = coerce_str_list(arguments.get("views"))
+    views = [v for v in raw_views if v in {"statements", "kpis", "risks", "plan_vs_actual", "peers"}] or [
+        "statements",
+        "kpis",
+    ]
+    tasks: list[tuple[str, Any]] = []
+    for v in dict.fromkeys(views):
+        if v == "statements":
+            a: dict[str, Any] = {
+                "tickers": tickers,
+                "view": str(arguments.get("statement_view") or "recent_quarters"),
+                "periods": safe_int(arguments.get("periods"), 5),
+            }
+            if arguments.get("items") is not None:
+                a["items"] = arguments["items"]
+            tasks.append((v, get_financial_statements_tool.execute(a, tool_ctx)))
+        elif v == "kpis":
+            a = {"tickers": tickers}
+            if arguments.get("fiscal_year") is not None:
+                a["fiscal_year"] = arguments["fiscal_year"]
+            if arguments.get("kpi_ids") is not None:
+                a["kpi_ids"] = arguments["kpi_ids"]
+            tasks.append((v, get_sector_kpis_tool.execute(a, tool_ctx)))
+        elif v == "risks":
+            tasks.append((v, scan_financial_risks_tool.execute({"tickers": tickers}, tool_ctx)))
+        elif v == "plan_vs_actual":
+            a = {"tickers": tickers}
+            if arguments.get("fiscal_year") is not None:
+                a["fiscal_year"] = arguments["fiscal_year"]
+            tasks.append((v, check_plan_vs_actual_tool.execute(a, tool_ctx)))
+        elif v == "peers" and len(tickers) >= 2:
+            a = {"tickers": tickers}
+            if arguments.get("fiscal_year") is not None:
+                a["fiscal_year"] = arguments["fiscal_year"]
+            tasks.append((v, compare_peers_tool.execute(a, tool_ctx)))
+
+    results = await _asyncio.gather(*(c for _, c in tasks), return_exceptions=True)
+    blocks: list[str] = []
+    executed_views: list[str] = []
+    for (v_name, _), out in zip(tasks, results, strict=True):
+        if isinstance(out, BaseException):
+            blocks.append(f"### [{v_name}] Lỗi: {out}")
+            continue
+        executed_views.append(v_name)
+        blocks.append(f"### [{v_name}]\n{out.content}")
+    return ToolResult(
+        content="\n\n".join(blocks) or "Không có dữ liệu tài chính khả dụng.",
+        details={"views": executed_views, "tickers": tickers},
+    )
+
+
+@function_tool(
+    name="entity_graph",
+    label="Đồ thị sở hữu công ty con/liên kết, đối thủ & độ nhạy vĩ mô",
+    description=(
+        "Truy vấn Đồ thị Tri thức 3 tầng (khóa PIT, `[KG:...]`): cây sở hữu công ty con/liên kết kèm % sở hữu, "
+        "nhóm đối thủ cùng ngành (TRUE_PEER) và độ nhạy vĩ mô."
+    ),
+    parameters=query_knowledge_graph_tool.spec.parameters,
+    risk=ToolRisk.READ_ONLY,
+    execution_mode=ToolExecutionMode.PARALLEL,
+    timeout_seconds=12.0,
+)
+async def entity_graph_tool(arguments: Mapping[str, Any], tool_ctx: ToolContext) -> ToolResult:
+    return await query_knowledge_graph_tool.execute(arguments, tool_ctx)
+
+
+@function_tool(
+    name="world_context",
+    label="Bối cảnh Vĩ mô, Giá hàng hóa, Thương mại & Chính sách (PIT)",
+    description=(
+        "Đọc Hub dữ liệu thế giới PIT (`<= as_of_date`) theo ngành của doanh nghiệp: giá hàng hóa (HRC, quặng sắt, "
+        "than cốc, dầu Brent, khí đốt, đồng, nông sản) kèm biến động 1T/3T/1N và spread ngành xấp xỉ, chỉ số vĩ mô VN/Mỹ, "
+        "dự báo IMF WEO, thương mại VN theo mã HS2, sự kiện thuế quan Federal Register, và tín hiệu thị trường 5 năm (`[CALC-n]`)."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "tickers": {"type": "array", "items": {"type": "string"}, "maxItems": 3},
+            "sector": {"type": "string", "description": "Tùy chọn: mã ngành (VD BASIC_RESOURCES, BANKS, AGRICULTURE)."},
+            "macro_factor": {"type": "string", "description": "Tùy chọn: tên yếu tố vĩ mô cần quét độ nhạy."},
+        },
+        "additionalProperties": False,
+    },
+    risk=ToolRisk.READ_ONLY,
+    execution_mode=ToolExecutionMode.PARALLEL,
+    timeout_seconds=15.0,
+)
+async def world_context_tool(arguments: Mapping[str, Any], tool_ctx: ToolContext) -> ToolResult:
+    import asyncio as _asyncio
+
+    from sag_api.research.world.hub_reader import build_world_context_brief
+
+    ctx = _require_ctx(tool_ctx)
+    started = time.perf_counter()
+    allowed = ctx.principal.allowed_project_ids
+    raw_tks = [
+        tk for tk in coerce_str_list(arguments.get("tickers"), upper=True) if "*" in allowed or tk in allowed
+    ][:3]
+    sector = str(arguments.get("sector") or "").strip() or None
+    macro_factor = str(arguments.get("macro_factor") or "").strip()
+
+    hub_res, tape_res = await _asyncio.gather(
+        build_world_context_brief(ctx, raw_tks, sector=sector, compact_desk=False),
+        build_macro_and_market_brief(ctx, raw_tks, macro_factor=macro_factor, include_company_signals=bool(raw_tks)),
+        return_exceptions=True,
+    )
+    parts: list[str] = []
+    meta_out: dict[str, Any] = {}
+    if not isinstance(hub_res, BaseException):
+        h_txt, h_meta = hub_res
+        if h_txt:
+            parts.append(h_txt)
+        meta_out.update(h_meta)
+    if not isinstance(tape_res, BaseException):
+        t_txt, t_meta = tape_res
+        if t_txt:
+            parts.append(t_txt)
+        meta_out.update(t_meta)
+
+    elapsed_ms = int((time.perf_counter() - started) * 1000)
+    await ctx.evidence.record_tool_trace(
+        {
+            "tool": "world_context",
+            "duration_ms": elapsed_ms,
+            "tickers": raw_tks,
+            "sector": meta_out.get("sector"),
+            "returned_count": int(meta_out.get("series_count") or 0) + int(meta_out.get("macro_indicators_count") or 0),
+        }
+    )
+    if not parts:
+        return ToolResult(
+            content=f"STATUS=NOT_FOUND: Chưa có dữ liệu bối cảnh thế giới/vĩ mô PIT khả dụng tại {ctx.as_of_date.isoformat()}.",
+            details={"status": "NOT_FOUND", "duration_ms": elapsed_ms},
+        )
+    return ToolResult(
+        content="\n\n".join(parts),
+        details={"status": "FOUND", "duration_ms": elapsed_ms, **meta_out},
+    )
+
+
+@function_tool(
+    name="external_news",
+    label="Tin tức chính sách, thuế quan & diễn biến thị trường (PIT)",
+    description=(
+        "Tìm sự kiện chính sách/thuế quan (Federal Register trong Core PG) và tin tức từ Google News RSS (VI/EN), "
+        "khóa chặt `pubDate <= as_of_date`. Trả tiêu đề, nguồn, ngày và đoạn ngắn gắn `[NEWS-n]` "
+        "(bằng chứng nguồn ngoài hạng thấp — KHÔNG dùng số trong tin làm đầu vào `[CALC]`)."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "query": {"type": "string", "description": "Từ khóa tìm kiếm tin tức / chính sách / thuế quan."},
+            "tickers": {"type": "array", "items": {"type": "string"}, "maxItems": 3},
+            "sector": {"type": "string"},
+            "lang": {"type": "string", "enum": ["vi", "en", "both"], "default": "vi"},
+            "max_items": {"type": "integer", "minimum": 1, "maximum": 8, "default": 5},
+        },
+        "required": ["query"],
+        "additionalProperties": False,
+    },
+    risk=ToolRisk.READ_ONLY,
+    execution_mode=ToolExecutionMode.PARALLEL,
+    timeout_seconds=12.0,
+)
+async def external_news_tool(arguments: Mapping[str, Any], tool_ctx: ToolContext) -> ToolResult:
+    from sag_api.research.world.external_news import fetch_google_news_rss
+    from sag_api.research.world.hub_reader import _resolve_sector_for_tickers
+
+    ctx = _require_ctx(tool_ctx)
+    started = time.perf_counter()
+    query = str(arguments.get("query") or "").strip()
+    tickers = coerce_str_list(arguments.get("tickers"), upper=True)[:3]
+    sector = str(arguments.get("sector") or "").strip() or None
+    raw_lang = str(arguments.get("lang") or "vi").strip().lower()
+    lang: Literal["vi", "en", "both"] = raw_lang if raw_lang in ("vi", "en", "both") else "vi"  # type: ignore[assignment]
+    max_items = max(1, min(8, safe_int(arguments.get("max_items"), 5)))
+
+    raw_items: list[dict[str, Any]] = []
+    # 1) Core PG policy_events (<= as_of_date)
+    if ctx.core_reader is not None and hasattr(ctx.core_reader, "fetch_pit_world_hub_snapshot"):
+        try:
+            spec = _resolve_sector_for_tickers(ctx, tickers, explicit_sector=sector)
+            hub = await ctx.core_reader.fetch_pit_world_hub_snapshot(
+                ctx.as_of_date,
+                hs_codes=spec.hs_codes,
+                max_policy_events=min(4, max_items),
+            )
+            for pe in hub.get("policy_events") or ():
+                pub_d = str(pe.get("published_at") or "")[:10]
+                if pub_d and pub_d <= ctx.as_of_date.isoformat():
+                    raw_items.append(
+                        {
+                            "title": str(pe.get("title") or ""),
+                            "source": str(pe.get("source") or "us_federal_register"),
+                            "published_date": pub_d,
+                            "snippet": f"[{pe.get('event_type', 'POLICY')}] HS={','.join(pe.get('hs_codes') or ())}",
+                            "url": str(pe.get("url") or ""),
+                            "origin": "core_policy_events",
+                        }
+                    )
+        except Exception as exc:  # noqa: BLE001
+            _logger.warning("external_news policy_events lookup degraded: %s", exc)
+
+    # 2) PIT-locked Google News RSS
+    remaining = max(0, max_items - len(raw_items))
+    if query and remaining > 0:
+        rss_items = await fetch_google_news_rss(
+            query,
+            as_of_date=ctx.as_of_date,
+            lang=lang,
+            max_items=remaining,
+        )
+        raw_items.extend(rss_items)
+
+    saved = await ctx.evidence.register_news_items(raw_items[:max_items])
+    elapsed_ms = int((time.perf_counter() - started) * 1000)
+    await ctx.evidence.record_tool_trace(
+        {
+            "tool": "external_news",
+            "duration_ms": elapsed_ms,
+            "query": query,
+            "returned_count": len(saved),
+        }
+    )
+    if not saved:
+        return ToolResult(
+            content=f"STATUS=NOT_FOUND: Không tìm thấy tin tức/chính sách hợp lệ <= {ctx.as_of_date.isoformat()}.",
+            details={"status": "NOT_FOUND", "returned_count": 0, "duration_ms": elapsed_ms},
+        )
+    lines = [
+        f"Tin tức & sự kiện chính sách nguồn ngoài (khóa PIT <= {ctx.as_of_date.isoformat()}, hạng thấp — không dùng làm đầu vào [CALC]):"
+    ]
+    for it in saved:
+        snip = f" — {it['snippet']}" if it.get("snippet") else ""
+        lines.append(f"- [{it['news_id']}] ({it['published_date']} | {it['source']}) {it['title']}{snip}")
+    return ToolResult(
+        content="\n".join(lines),
+        details={"status": "FOUND", "returned_count": len(saved), "duration_ms": elapsed_ms, "news": saved},
+    )
+
+
+@function_tool(
+    name="run_calc",
+    label="Tính toán kiểm chứng & mô phỏng kịch bản (Python AST)",
+    description=_build_run_calc_method_guide(),
+    parameters=run_grounded_calc_tool.spec.parameters,
+    risk=ToolRisk.READ_ONLY,
+    execution_mode=ToolExecutionMode.PARALLEL,
+    timeout_seconds=5.0,
+)
+async def run_calc_tool(arguments: Mapping[str, Any], tool_ctx: ToolContext) -> ToolResult:
+    return await run_grounded_calc_tool.execute(arguments, tool_ctx)
+
+
+def build_unified_brain_tools() -> tuple[AgentTool, ...]:
+    """Return the consolidated 8-tool unified brain bus (`K4 = 8 <= 8`, constant order for KV cache)."""
     return (
-        search_corporate_filings_tool,
-        hydrate_financial_tables_tool,
-        get_financial_statements_tool,
-        get_sector_kpis_tool,
-        scan_financial_risks_tool,
-        check_plan_vs_actual_tool,
-        compare_peers_tool,
-        get_macro_context_tool,
-        query_knowledge_graph_tool,
+        read_filings_tool,
+        company_financials_tool,
+        entity_graph_tool,
+        world_context_tool,
+        external_news_tool,
+        run_calc_tool,
         screen_financial_universe_tool,
         recall_session_memory_tool,
-        load_analysis_method_tool,
-        run_grounded_calc_tool,
     )
 
 

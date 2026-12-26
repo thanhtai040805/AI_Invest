@@ -369,8 +369,19 @@ async def test_no_mid_turn_escalation_and_invariant_system_prompt_across_rounds(
                     tool_calls=(
                         ToolCall(
                             id="tc-m1",
-                            name="load_analysis_method",
-                            arguments={"method_id": "mix_shift_margin"},
+                            name="run_calc",
+                            arguments={
+                                "ticker": "AAA",
+                                "inputs": {"gp": 20.0, "rev": 100.0},
+                                "steps": [
+                                    {
+                                        "var": "gpm",
+                                        "formula": "safe_div(gp, rev)",
+                                        "description": "Biên gộp",
+                                        "format_style": "percent",
+                                    }
+                                ],
+                            },
                         ),
                     ),
                     finish_reason="tool_calls",
@@ -632,7 +643,7 @@ async def test_macro_and_market_brief_hydrates_calc_traces_and_kg_macro_hops() -
         "unit": "bps",
     }
     assert len(ctx.evidence.graph_hops) == 1
-    assert any(t.spec.name == "get_macro_context" for t in build_unified_brain_tools())
+    assert any(t.spec.name == "world_context" for t in build_unified_brain_tools())
     assert resolve_initial_thinking_mode(
         route_decision={"task_action": "follow_up", "reasoning_budget_tier": "standard_2_3_steps"},
     ) == (True, "router:standard_2_3_steps")
