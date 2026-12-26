@@ -1,6 +1,6 @@
 # AIInvest Project Memory & Architecture Harness
-> **Version**: 2.3.0 (Living Architecture Memory)
-> **Last Updated**: 2026-12-13
+> **Version**: 2.4.0 (Living Architecture Memory)
+> **Last Updated**: 2026-12-26
 > **Purpose**: Source of truth for all AI agents and developers working on AIInvest. Eliminates hallucinations, establishes system boundaries, and documents core data pipelines.
 
 ---
@@ -1012,6 +1012,24 @@ AIInvest is an autonomous quantitative investment and stock-research organizatio
 - **Phase 4 — Market Replay Studio (`back-end/src/modules/replay/*`, `/replay`, `ReplayRulesModal.tsx`, `TradingViewChart.tsx`)**:
   - Built server-authoritative blind HOSE historical candlestick replay (`/api/v1/replay/{entitlements,active,session,session/:id/order,session/:id/sltp,session/:id/step,session/:id/forfeit,history,leaderboard}`) powered by AIInvest's native High-DPI `TradingViewChart` Canvas engine (`150` warmup bars, 287+ indicators, 68 drawing tools, canvas `▲ M` / `▼ B` execution markers & SL/TP price tags).
   - Strict anti-cheat & plan tiering synced with `billingService`: server slices candles strictly up to `currentIndex` (zero future candles leaked to client), single-use session lock (`409` on replay), page-refresh resume without double-charging quota, mid-game forfeit persisted as `FORFEIT` and excluded from `Top điểm cao`, HOSE T+2.5 + 0.15% fee + 0.10% sell tax + server-side auto SL/TP (`PRO`/`PREMIUM`), and `FREE` tier gates (3 games/day ICT, `RANDOM` 40P, 5-run history) vs `PRO`/`PREMIUM` unlimited.
+
+## 2026-12-26 — SAG Analyst Brain v2 (3-Horizon Reasoning, Free World-Data Hub, Single Brain & Cost Floor)
+
+- **Benchmark Integrity & Leak Elimination (`P0`–`P1`, `test_no_benchmark_leakage.py`, `tests/eval/heldout_questions.yaml`, `scripts/eval_heldout.py`, `scripts/sag_ops.py rebuild-foundation-graph`)**:
+  - Invalidated legacy `B1_FPT` / `B2_TCB` / `B3_FRT` "zero-hint" scores (formerly contaminated by company/brand literals in `epistemic_foundation.py` & `quote_verifier.py`). Replaced with 40 held-out questions across 10 sectors × 4 analytical horizons (`past_lookup`, `causal_attribution`, `present_context`, `future_outlook`) and an automated L1 leak guard (`K1 = 0`).
+  - Replaced hardcoded subsidiary brand regexes in `quote_verifier.py` with generic KG `OWNS_SUBSIDIARY`/`ASSOCIATE_OF` brand-owner resolution and added zero-OCR/zero-LLM `sag_ops.py rebuild-foundation-graph` for VPS graph refresh.
+- **Single Unified Brain Without Intent Regexes (`P2`, `unified_brain.py`, `brain_common.py`, `chat_orchestrator.py`, `config.py`)**:
+  - Deleted 6 parallel legacy brain modules (`brief.py`, `brief_executor.py`, `brief_synthesizer.py`, `agent_runner.py`, `playbooks.py`, `story_architect.py`) and removed `research_brain_mode` (`K3 = 1`).
+  - Stripped all intent/thinking regex gates, dig gate, mid-turn escalation, and Step-6 LLM audit/repair (`K2 = 0`); reasoning policy is driven strictly by `drex-max-v2` `reasoning_budget_tier` with a single invariant cache-friendly system prompt (`messages[0]` identical across turns/rounds) and 0-LLM deterministic Stage-7 clause pruning (`prune_stage7_flagged_lines`) that preserves warning banners and honest rejection telemetry.
+- **Scenario Sandbox `[SCEN-n]` & Provenance-Based Stage 7 (`P3`, `sag_codemode.py`, `quote_verifier.py`, `InspectorTablesCalcTab.tsx`, `MarkdownCitationView.tsx`, `sagResearchChat.service.ts`)**:
+  - Added `mode="scenario"` with mandatory `{name, value, rationale}` assumptions emitting `[SCEN-n]` traces (while continuing to block undeclared arbitrary constants and preventing scenario-to-fact laundering).
+  - Precomputed 5–8 recent quarters of corporate GPM/NPM/YoY and bank NIM proxy/CIR/credit cost (`[CALC-n]`, 0 LLM calls) on the desk; upgraded Stage 7 to per-badge provenance checking (`K9 = 0` false positives on derived/scenario series while keeping `K10 = 100%` adversarial detection) and wired `[SCEN-n]` cards with Assumptions tables in Front-end Evidence Inspector (0 DB migrations, JSONB metadata).
+- **100%-Free World-Data Hub (`P4`, `back-end/prisma/migrations/20261226000000_macro_world_hub/`, `ai-engine/app/infrastructure/external_api/world_data/`, `macro_service.py`, `daily_etl.py`, `SAG/.../world/sector_series_map.py`)**:
+  - Added 4 additive Core PG tables (`commodity_prices`, `macro_forecasts`, `trade_flows`, `policy_events`) populated by 6 `$0`-cost SSRF-allowlisted adapters (`dbnomics` IMF WEO, `fred` optional free key, `tradingview_economics`, `china_futures` Sina with `>= 1.5s` pacing + jitter retry, `comtrade` UN Comtrade HS2, `federal_register` US trade remedies) via `daily_etl.py:step_world_data_hub` (`ai-engine` -> Core PG only; `test_sag_runtime_separation.py` 100% green, Rule 06 preserved).
+  - Removed all silent `except Exception: pass` and `source='fallback'` writes from `macro_service.py` in favor of explicit `source_health` warnings; mapped all 18 canonical `stocks.sector` groups (+ `UNKNOWN`) to sector series and approximate industry spreads (`sector_series_map.py`).
+- **8 Consolidated Tools, Entity Profile Desk & Cost Floor (`P5`–`P6`, `research_tools.py`, `world/hub_reader.py`, `world/external_news.py`, `kg_entity_linker.py`, `token_usage.py`)**:
+  - Consolidated the unified brain bus from 13 to **8 tools** (`read_filings`, `company_financials`, `entity_graph`, `world_context`, `external_news`, `run_calc`, `screen_financial_universe`, `recall_session_memory`; `K4 = 8`), folding Group C method hints into `run_calc`.
+  - Cleaned KG table-header noise and inverted parent->subsidiary edges (`kg_entity_linker.py`), re-wired `business_drivers` + KG ownership tree onto the 0-token desk with automatic listed-subsidiary cross-read, added `<= 600`-char present sector context (`<= 6,000`-token desk budget), PIT-locked SSRF-safe `external_news` (`[NEWS-n]`), deterministic `NO_DOC_COVERAGE` `<FOLLOW_UPS>` filtering, hard `MAX_LLM_CALLS_PER_TURN = 4` (`K7 <= 4`), and per-round `cached_tokens` logging.
 
 
 

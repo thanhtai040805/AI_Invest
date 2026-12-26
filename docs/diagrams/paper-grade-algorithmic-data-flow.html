@@ -624,22 +624,25 @@
       <div class="header">
         <p class="eyebrow">NeurIPS / SIGMOD Scientific Methodology Format · AIInvest SAG v2 (Phase 1)</p>
         <h1>Paper-Grade Algorithmic &amp; Data Representation Flow</h1>
-        <p class="subtitle">SAG v2 Phase 1 Stock Research &amp; Enterprise Analysis AI Chat (Option A+ Unified Multi-Tenant
-          Knowledge Chamber + Layered Cross-Company Bridge): HOSE 4-branch bilingual triage (0 LLM), Dual-Rep 2D Table
-          Engine, Shared Qdrant 1024d + VN-Dot BM25 + mentioned_tickers (bypassing Leiden branch_local), Bi-Temporal
-          3-Layer KG, Dual-Channel PRIMARY + CROSS-REF Retrieval, Sandboxed Calculator, and SHA-256 quote_hash
-          Verification (Rule 06: 12 Agents &amp; GIL remain SAG_CLOSED).</p>
+        <p class="subtitle">SAG Analyst Brain v2 (Phase 1 Stock Research &amp; Enterprise Analysis AI Chat — Past × Present × Future):
+          HOSE 4-branch bilingual triage (0 LLM), Dual-Rep 2D Table Engine, Shared Qdrant 1024d + VN-Dot BM25 + 3-Layer KG,
+          100%-free ($0) World-Data Hub (ai-engine ETL → Core PG read-only via SAG_CORE_DATABASE_URL), Single 8-Tool Unified Brain
+          (0 intent/thinking regexes, &lt;=4 LLM calls/turn), [CALC-n] Fact &amp; [SCEN-n] Scenario Sandbox, and Provenance-Based
+          Stage-7 Verification + 0-LLM Pruner (Rule 06: 12 Decision Agents &amp; GIL remain SAG_CLOSED).</p>
       </div>
 
       <div class="diagram-container">
         <svg viewBox="0 0 1140 920" xmlns="http://www.w3.org/2000/svg" role="img"
           aria-labelledby="paper-flow-title paper-flow-desc">
-          <title id="paper-flow-title">SAG v2 Phase 1 Algorithmic and Data Representation Flow</title>
-          <desc id="paper-flow-desc">Scientific methodology diagram displaying dual-phase SAG v2 data transformations:
+          <title id="paper-flow-title">SAG Analyst Brain v2 (Phase 1) Algorithmic and Data Representation Flow</title>
+          <desc id="paper-flow-desc">Scientific methodology diagram displaying dual-phase SAG Analyst Brain v2 data transformations:
             Phase 1 offline HOSE input triage, 4 Natural Document Classes canonical sub-documents, Dual-Representation 2D financial tables + grouped table_card SearchUnits,
-            Qdrant 1024d + VN-Dot BM25 hybrid indexing with bi-temporal valid_to_ts, and Zero-Hardcode 3-Layer Knowledge Graph; Phase 2 online 7-stage
-            SSE Research Chat (GENERAL/MOAT) multi-hop retrieval, HippoRAG 2 + bridge Hop-2 + KG hops, sandboxed Python calculation, quote_hash verification,
-            and ChatGPT-style /research-chat Evidence Drawer Gate (12 Decision Agents and GIL remain closed under Rule 06).</desc>
+            Qdrant 1024d + VN-Dot BM25 hybrid indexing with bi-temporal valid_to_ts, Zero-Hardcode 3-Layer Knowledge Graph, and the 100%-free World-Data Hub
+            (ai-engine ETL writing commodity_prices, macro_forecasts, trade_flows, policy_events to Core PG for read-only SAG access);
+            Phase 2 online SSE Research Chat powered by a single 8-tool unified brain (&lt;=4 LLM calls/turn, zero intent/thinking regexes),
+            Entity Profile Desk with KG ownership &amp; listed-subsidiary auto cross-read, world_context &amp; SSRF-allowlisted external_news [NEWS-n],
+            sandboxed Python [CALC-n] fact and [SCEN-n] scenario engine, provenance-based quote_hash &amp; numeric audit with 0-LLM line pruner,
+            and /research-chat Evidence Drawer Gate (12 Decision Agents and GIL remain closed under Rule 06).</desc>
 
           <defs>
             <marker id="paper-flow-arrow" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto">
@@ -939,25 +942,64 @@
             </g>
           </g>
 
+          <!-- Node 4: Free World-Data Hub (ai-engine ETL -> Core PG, $0) (Step 3) -->
+          <g data-motion-item data-step="3" class="interactive-node" data-node-id="node-world-hub"
+            aria-label="Step 3C: Free World-Data Hub ETL in ai-engine writing to Core PG for read-only SAG access">
+            <a href="#inspect-node-world-hub" class="node-anchor" aria-label="Inspect Free World-Data Hub ETL and Core PG Tables">
+              <rect x="44" y="254" width="552" height="122" rx="6" fill="#ecfdf5" stroke="#059669" stroke-width="1.8" />
+              <path d="M44 260 A6 6 0 0 1 50 254 H590 A6 6 0 0 1 596 260 V278 H44 Z" fill="#d1fae5" />
+              <text x="320" y="270" fill="#065f46" font-size="10.5" font-weight="700" font-family="'Geist', sans-serif"
+                text-anchor="middle">Free World-Data Hub (ai-engine ETL ──▶ Core PG · $0 Forever)</text>
+              <rect x="54" y="285" width="76" height="13" rx="2" fill="#059669" />
+              <text x="92" y="295" fill="#ffffff" font-size="7" font-family="'Geist Mono', monospace" font-weight="700"
+                text-anchor="middle" letter-spacing="0.05em">SSRF ALLOW</text>
+              <rect x="136" y="285" width="72" height="13" rx="2" fill="#d1fae5" stroke="#10b981" stroke-width="0.8" />
+              <text x="172" y="295" fill="#065f46" font-size="7" font-family="'Geist Mono', monospace" font-weight="700"
+                text-anchor="middle" letter-spacing="0.04em">PIT &lt;= AS_OF</text>
+              <rect x="486" y="285" width="100" height="13" rx="2" fill="#fef3c7" stroke="#f59e0b" stroke-width="0.8" />
+              <text x="536" y="295" fill="#92400e" font-size="7" font-family="'Geist Mono', monospace" font-weight="700"
+                text-anchor="middle" letter-spacing="0.04em">RULE 06 ISOLATED</text>
+              <text x="320" y="317" fill="#0f172a" font-size="8" font-family="'Geist Mono', monospace" font-weight="600"
+                text-anchor="middle">6 Free Adapters: DBnomics IMF WEO · FRED · TradingView · Sina Futures · UN Comtrade · Fed Register</text>
+              <text x="320" y="335" fill="#047857" font-size="8" font-family="'Geist Mono', monospace" font-weight="700"
+                text-anchor="middle">Core PG Tables: commodity_prices · macro_forecasts · trade_flows · policy_events (No Fallback)</text>
+              <text x="320" y="353" fill="#475569" font-size="7.5" font-family="'Geist Mono', monospace"
+                text-anchor="middle">ai-engine writes Core PG daily_etl · SAG reads strictly read-only via SAG_CORE_DATABASE_URL</text>
+              <text x="320" y="368" fill="#065f46" font-size="7" font-family="'Geist Mono', monospace" font-weight="600"
+                text-anchor="middle">18 Canonical stocks.sector Mappings + Generic Industry Spread Formulas (0 Ticker Hardcode)</text>
+            </a>
+          </g>
+
           <!-- ════════════════════════════════════════════════════════════════ -->
           <!-- DUAL-PHASE INTERFACE SEPARATOR                                   -->
           <!-- ════════════════════════════════════════════════════════════════ -->
           <line x1="24" y1="424" x2="1116" y2="424" stroke="#94a3b8" stroke-width="1.4" />
           <rect x="330" y="413" width="480" height="22" rx="4" fill="#f1f5f9" stroke="#0284c7" stroke-width="1.2" />
           <text x="570" y="428" fill="#0369a1" font-size="9" font-family="'Geist Mono', monospace" font-weight="700"
-            text-anchor="middle" letter-spacing="0.11em">OFFLINE SAG v2 STORES ──▶ ONLINE RESEARCH CHAT (PHASE 1)</text>
+            text-anchor="middle" letter-spacing="0.11em">OFFLINE SAG v2 + WORLD HUB ──▶ ONLINE ANALYST BRAIN v2</text>
 
           <!-- ════════════════════════════════════════════════════════════════ -->
           <!-- PHASE 2: ONLINE RESEARCH CHAT ORCHESTRATION (Lower Half)         -->
           <!-- ════════════════════════════════════════════════════════════════ -->
           <rect x="24" y="444" width="1092" height="396" rx="8" fill="#fffaf5" stroke="#fb923c" stroke-width="1.3"
             stroke-dasharray="6,4" />
-          <rect x="40" y="452" width="560" height="20" rx="4" fill="#ffedd5" stroke="#fb923c" stroke-width="0.8" />
-          <text x="50" y="466" fill="#9a3412" font-size="8.5" font-family="'Geist Mono', monospace" font-weight="700"
-            letter-spacing="0.11em">PHASE 2: ONLINE SSE RESEARCH CHAT, PYTHON CALC &amp; QUOTE_HASH GATE</text>
+          <rect x="500" y="452" width="480" height="20" rx="4" fill="#ffedd5" stroke="#fb923c" stroke-width="0.8" />
+          <text x="740" y="466" fill="#9a3412" font-size="8.5" font-family="'Geist Mono', monospace" font-weight="700"
+            text-anchor="middle" letter-spacing="0.09em">PHASE 2: ANALYST BRAIN v2 (8 TOOLS, [SCEN-n], QUOTE_HASH GATE)</text>
 
           <!-- CONNECTORS: Phase 2 -->
           <g class="flow-step flow-step-4">
+            <path d="M280 376 V506" fill="none" stroke="rgba(5,150,105,0.22)" stroke-width="3" />
+            <path id="path-p1-world-ro" class="flow-active-emerald" d="M280 376 V506" fill="none" stroke="#059669"
+              stroke-width="2.2" marker-end="url(#paper-flow-arrow-emerald)" />
+            <rect x="224" y="455" width="112" height="14" rx="2" fill="#d1fae5" stroke="#10b981" stroke-width="0.8" />
+            <text x="280" y="465" fill="#065f46" font-size="7.2" font-family="'Geist Mono', monospace" font-weight="700"
+              text-anchor="middle" letter-spacing="0.04em">[WORLD HUB RO]</text>
+            <g class="traveling-arrow">
+              <polygon points="-5 -4, 4 0, -5 4" fill="#059669">
+                <animateMotion dur="1.3s" repeatCount="indefinite" path="M280 376 V506" rotate="auto" />
+              </polygon>
+            </g>
             <path d="M176 624 H200 Q208 624 208 616 V552 Q208 544 216 544 H236" fill="none" stroke="rgba(2,132,199,0.2)"
               stroke-width="3" />
             <path id="path-p2-fork1" class="flow-active-link"
@@ -1088,15 +1130,15 @@
           <g data-motion-item data-step="4"
             aria-label="Step 4B: Parallel Leiden/Qdrant PIT retrieval, HippoRAG 2 + 3-Layer KG hops, and Table Hydration/Calculator">
             <g class="interactive-node" data-node-id="node-dense-retrieval">
-              <a href="#inspect-node-dense-retrieval" class="node-anchor" aria-label="Inspect Branch 1: Leiden Beam and Qdrant PIT Search">
+              <a href="#inspect-node-dense-retrieval" class="node-anchor" aria-label="Inspect Branch 1: Unified 8-Tool Brain, Chamber and World Context">
                 <rect x="236" y="506" width="232" height="76" rx="6" fill="#e0f2fe" stroke="#38bdf8" stroke-width="1.8" />
                 <path d="M236 512 A6 6 0 0 1 242 506 H462 A6 6 0 0 1 468 512 V528 H236 Z" fill="#bae6fd" />
                 <text x="352" y="522" fill="#0369a1" font-size="10" font-weight="700" font-family="'Geist', sans-serif"
-                  text-anchor="middle">Branch 1: Dual-Channel Chamber</text>
+                  text-anchor="middle">Branch 1: 8-Tool Chamber &amp; Hub</text>
                 <text x="352" y="546" fill="#0c4a6e" font-size="8" font-family="'Geist Mono', monospace" font-weight="600"
-                  text-anchor="middle">PRIMARY + CROSS-REF (Bypass Leiden)</text>
+                  text-anchor="middle">read_filings · world_context · [NEWS-n]</text>
                 <text x="352" y="561" fill="#0284c7" font-size="7.5" font-family="'Geist Mono', monospace" font-weight="700"
-                  text-anchor="middle">1024d Cosine + VN-Dot BM25 · Open Univ</text>
+                  text-anchor="middle">Entity Desk (&lt;=20k) + Listed Subs + Cross-Ref</text>
                 <text x="352" y="574" fill="#475569" font-size="7" font-family="'Geist Mono', monospace"
                   text-anchor="middle">Bi-Temporal PIT: valid_from &lt;= as_of &lt; valid_to</text>
               </a>
@@ -1113,55 +1155,55 @@
                 <text x="352" y="657" fill="#7c3aed" font-size="7.5" font-family="'Geist Mono', monospace" font-weight="600"
                   text-anchor="middle">Macro HAC/FDR (CONFIRMED_BOTH) + Peer</text>
                 <text x="352" y="670" fill="#475569" font-size="7" font-family="'Geist Mono', monospace"
-                  text-anchor="middle">SUPPLIER / CUSTOMER / CREDITOR / TM-Bridge</text>
+                  text-anchor="middle">SUPPLIER / CUSTOMER / OWNS_SUBSIDIARY</text>
               </a>
             </g>
 
             <g class="interactive-node" data-node-id="node-forensic-guard">
-              <a href="#inspect-node-forensic-guard" class="node-anchor" aria-label="Inspect Branch 3: Full-Table Hydration, Calculator and Discrepancy">
+              <a href="#inspect-node-forensic-guard" class="node-anchor" aria-label="Inspect Branch 3: Full-Table Hydration, Fact Calculator and Scenario Sandbox">
                 <rect x="236" y="698" width="232" height="76" rx="6" fill="#ffe4e6" stroke="#fb7185" stroke-width="1.8" />
                 <path d="M236 704 A6 6 0 0 1 242 698 H462 A6 6 0 0 1 468 704 V720 H236 Z" fill="#fecdd3" />
                 <text x="352" y="714" fill="#9f1239" font-size="10" font-weight="700" font-family="'Geist', sans-serif"
-                  text-anchor="middle">Branch 3: Hydration &amp; Calculator</text>
+                  text-anchor="middle">Branch 3: Calc &amp; [SCEN-n] Sandbox</text>
                 <text x="352" y="738" fill="#881337" font-size="8" font-family="'Geist Mono', monospace" font-weight="700"
-                  text-anchor="middle">Full-Table 2D Hydration (VERIFIED only)</text>
+                  text-anchor="middle">Full-Table 2D + 5-8Q Derived Series (0 LLM)</text>
                 <text x="352" y="753" fill="#e11d48" font-size="7.5" font-family="'Geist Mono', monospace" font-weight="700"
-                  text-anchor="middle">AST Python Calculator (Zero eval / Zero Math)</text>
+                  text-anchor="middle">run_calc: Fact [CALC-n] · Scenario [SCEN-n]</text>
                 <text x="352" y="766" fill="#475569" font-size="7" font-family="'Geist Mono', monospace"
-                  text-anchor="middle">0-LLM PR-vs-Audit Discrepancy Detector</text>
+                  text-anchor="middle">Zero Mental Math · Discrepancy Detector</text>
               </a>
             </g>
           </g>
 
-          <!-- Node 7: Table-Safe MMR, A7 Quality & DeepSeek-V4 Synthesis (FOCAL 1 - Step 5) -->
+          <!-- Node 7: Table-Safe MMR, Single Unified Brain & DeepSeek-V4 Synthesis (FOCAL 1 - Step 5) -->
           <g data-motion-item data-step="5" class="interactive-node" data-node-id="node-fusion"
-            aria-label="Step 5: Table-Safe Jaccard MMR, A7 Quality Gate, 3-Layer Abstention and DeepSeek-V4-Flash Synthesis">
-            <a href="#inspect-node-fusion" class="node-anchor" aria-label="Inspect Table-Safe MMR and DeepSeek Synthesis">
+            aria-label="Step 5: Single Unified Brain, Cost Floor, Table-Safe MMR and DeepSeek-V4-Flash Synthesis">
+            <a href="#inspect-node-fusion" class="node-anchor" aria-label="Inspect Single Unified Brain and DeepSeek Synthesis">
               <rect x="536" y="570" width="292" height="140" rx="8" fill="#ffedd5" stroke="#ea580c" stroke-width="2.2"
                 class="pulse-focal" />
               <path d="M536 578 A8 8 0 0 1 544 570 H820 A8 8 0 0 1 828 578 V596 H536 Z" fill="#fed7aa" />
               <text x="682" y="589" fill="#9a3412" font-size="11.5" font-weight="700" font-family="'Geist', sans-serif"
-                text-anchor="middle">Table-Safe MMR &amp; Synthesis (FOCAL 1)</text>
+                text-anchor="middle">Unified Brain &amp; Synthesis (FOCAL 1)</text>
               <rect x="646" y="604" width="174" height="16" rx="3" fill="#ea580c" />
               <text x="733" y="616" fill="#ffffff" font-size="7.5" font-family="'Geist Mono', monospace"
                 text-anchor="middle" font-weight="700" letter-spacing="0.04em">DEEPSEEK-V4-FLASH SSE</text>
               <text x="682" y="634" fill="#7c2d12" font-size="8" font-family="'Geist Mono', monospace" font-weight="600"
-                text-anchor="middle">Table-Safe MMR: (period, slot, table_id) diff guard</text>
+                text-anchor="middle">Single Brain: &lt;=4 LLM calls · 0 Intent Regex</text>
               <text x="682" y="650" fill="#7c2d12" font-size="8" font-family="'Geist Mono', monospace" font-weight="600"
-                text-anchor="middle">A7 Quality: half_life = 365 / 180 / 90 days</text>
+                text-anchor="middle">Invariant System Prompt · Per-Round Cache Log</text>
               <text x="682" y="666" fill="#0284c7" font-size="8" font-family="'Geist Mono', monospace" font-weight="600"
-                text-anchor="middle">3-Layer Abstention -&gt; declared_blindspots[]</text>
+                text-anchor="middle">Table-Safe MMR + 3-Layer Abstention Guard</text>
               <text x="682" y="682" fill="#ea580c" font-size="8" font-family="'Geist Mono', monospace" font-weight="700"
-                text-anchor="middle">Grounded Prompt: CalcTrace + Discrepancy + KG</text>
+                text-anchor="middle">Past (BCTC) × Present (Hub) × Future ([SCEN])</text>
               <text x="682" y="697" fill="#475569" font-size="7.5" font-family="'Geist Mono', monospace"
                 text-anchor="middle">DeepInfra OpenAI-Compatible · token_usage.py</text>
             </a>
           </g>
 
-          <!-- Node 8: quote_hash Post-Verifier & /research-chat Gate (FOCAL 2 - Step 6) -->
+          <!-- Node 8: Provenance Verifier & /research-chat Gate (FOCAL 2 - Step 6) -->
           <g data-motion-item data-step="6" class="interactive-node" data-node-id="node-verified-evidence"
-            aria-label="Step 6: SHA-256 quote_hash Post-Verifier and ChatGPT-Style Research Chat Exit Gate G1 to G5">
-            <a href="#inspect-node-verified-evidence" class="node-anchor" aria-label="Inspect quote_hash Verifier and Research Chat Gate">
+            aria-label="Step 6: Provenance-Based Stage-7 Verifier, 0-LLM Pruner and Research Chat Exit Gate G1 to G5">
+            <a href="#inspect-node-verified-evidence" class="node-anchor" aria-label="Inspect Provenance Stage-7 Verifier and Research Chat Gate">
               <rect x="884" y="570" width="220" height="140" rx="8" fill="#dcfce7" stroke="#16a34a" stroke-width="2.2"
                 class="pulse-focal" />
               <path d="M884 578 A8 8 0 0 1 892 570 H1096 A8 8 0 0 1 1104 578 V596 H884 Z" fill="#bbf7d0" />
@@ -1171,13 +1213,13 @@
                 fill="#ffffff" stroke="#16a34a" stroke-width="1.3" />
               <path d="M1081 616 L1083 618 L1087 613" fill="none" stroke="#16a34a" stroke-width="1.4" />
               <text x="994" y="622" fill="#15803d" font-size="8" font-family="'Geist Mono', monospace" font-weight="700"
-                text-anchor="middle">quote_hash + Numeric Claim Audit</text>
+                text-anchor="middle">quote_hash + [CALC]/[SCEN]/[NEWS]</text>
               <text x="994" y="638" fill="#0f172a" font-size="8" font-family="'Geist Mono', monospace" font-weight="700"
-                text-anchor="middle">ChatGPT UI + Slide-Over Evidence Drawer</text>
+                text-anchor="middle">0-LLM Pruner + Scenario Cards UI</text>
               <text x="994" y="655" fill="#334155" font-size="7.5" font-family="'Geist Mono', monospace" font-weight="600"
                 text-anchor="middle">Core PG: sag_chat_eval_feedback</text>
               <text x="994" y="671" fill="#0284c7" font-size="7.5" font-family="'Geist Mono', monospace" font-weight="700"
-                text-anchor="middle">Exit Gate: G1-G5 (&gt;=40 Sessions)</text>
+                text-anchor="middle">Exit Gate: G1-G5 + K1-K14 Held-Out</text>
               <text x="994" y="688" fill="#e11d48" font-size="7.5" font-family="'Geist Mono', monospace" font-weight="700"
                 text-anchor="middle">Rule 06: 12 Agents &amp; GIL CLOSED</text>
             </a>
@@ -1487,34 +1529,68 @@ BFF Proxy: SagResearchChatService (timeout=60000ms, org_id=SAG_RESEARCH_ORG_ID |
         </div>
       </aside>
 
-      <aside id="inspect-node-dense-retrieval" class="inspector-drawer" role="dialog" aria-labelledby="title-node-dense-retrieval">
+      <aside id="inspect-node-world-hub" class="inspector-drawer" role="dialog" aria-labelledby="title-node-world-hub">
         <div class="drawer-header">
           <div>
-            <span class="drawer-badge">Parallel Branch 1 · Step 4</span>
-            <h3 id="title-node-dense-retrieval" class="drawer-title">Branch 1: Option A+ Dual-Channel Chamber (`PRIMARY` + `CROSS-REF`)</h3>
+            <span class="drawer-badge">Free World-Data Hub · Step 3C</span>
+            <h3 id="title-node-world-hub" class="drawer-title">100%-Free ($0) World-Data Hub (`ai-engine` ETL → Core PG)</h3>
           </div>
           <a href="#!" class="drawer-close" aria-label="Đóng bảng chi tiết">✕</a>
         </div>
         <div class="drawer-body">
           <div class="drawer-section">
-            <label class="drawer-label">Thuật toán Truy hồi 1 Buồng Kiến Thức Chung Có Phân Lớp</label>
-            <pre class="drawer-code"><code>Tier-0 Gate: DeepInfra drex-max short-circuit -&gt; Brief-Centric Brain (ResearchBrief + 0-token PIT/ACL Validator)
-Candidate &amp; Quant: 0-Token FactSet Locator (anchor/net-cash) + Premise Check + Parallel Claim Cards
-Push-Down Search: search_disclosures -&gt; 1 Qdrant /points/query/batch + Compact Doc Mini-Reader
-Synthesis &amp; Audit: Verdict-Card Synthesis + Stage 7 Audit + 1-Pass Surgical Flagged-Line Repair
+            <label class="drawer-label">6 Nguồn Miễn Phí Vĩnh Viễn &amp; 4 Bảng Core PG</label>
+            <pre class="drawer-code"><code>Adapters (SSRF allowlist, HTTPS-only, follow_redirects=False):
+  1) DBnomics IMF WEO (GDP/CPI/CA)    2) FRED (FEDFUNDS, DGS10, DXY, Brent, Copper, Gold)
+  3) TradingView (VN macro + metals)  4) Sina China Futures (HRC, Rebar, Coal, Ore, >=1.5s pacing)
+  5) UN Comtrade (HS2 VN trade flows) 6) US Federal Register (tariffs/AD/CVD notices)
+Core PG Additive Tables (Prisma 20261226000000_macro_world_hub):
+  commodity_prices · macro_forecasts · trade_flows · policy_events</code></pre>
+          </div>
+          <div class="drawer-section">
+            <label class="drawer-label">Ranh giới Rule 06 &amp; Không Fallback Ảo</label>
+            <div class="drawer-text">`ai-engine` chạy `step_world_data_hub` trong `daily_etl.py` và ghi trực tiếp vào Core PG (`macro_service.py` đã xóa sạch `except Exception: pass` và cấm ghi `source='fallback'`). `SAG` **tuyệt đối không kết nối ngược `ai-engine`** mà chỉ đọc Core PG chế độ chỉ-đọc qua `SAG_CORE_DATABASE_URL` với lọc PIT nghiêm ngặt (`obs_date/published_at &lt;= as_of_date`). Ánh xạ 18 nhóm `stocks.sector` chính tắc (0% hardcode mã).</div>
+          </div>
+          <div class="drawer-section">
+            <label class="drawer-label">Hình thái Dữ liệu (I/O Morphology)</label>
+            <div class="drawer-text">Public Macro/Commodity/Trade/Policy Feeds → PIT Core PG Snapshot → `world_context` &amp; `&lt;SECTOR_PRESENT_CONTEXT&gt;`</div>
+          </div>
+          <div class="drawer-section">
+            <label class="drawer-label">Liên kết Mã nguồn gốc</label>
+            <div class="drawer-code-link">📄 <code>ai-engine/app/infrastructure/external_api/world_data/</code> &amp; <code>SAG/apps/api/sag_api/research/world/</code></div>
+          </div>
+        </div>
+      </aside>
+
+      <aside id="inspect-node-dense-retrieval" class="inspector-drawer" role="dialog" aria-labelledby="title-node-dense-retrieval">
+        <div class="drawer-header">
+          <div>
+            <span class="drawer-badge">Parallel Branch 1 · Step 4</span>
+            <h3 id="title-node-dense-retrieval" class="drawer-title">Branch 1: SAG Analyst Brain v2 (8-Tool Unified Brain + Chamber)</h3>
+          </div>
+          <a href="#!" class="drawer-close" aria-label="Đóng bảng chi tiết">✕</a>
+        </div>
+        <div class="drawer-body">
+          <div class="drawer-section">
+            <label class="drawer-label">8 Công Cụ Hợp Nhất &amp; Entity Profile Desk (&lt;=20k ký tự)</label>
+            <pre class="drawer-code"><code>Unified 8 Tools (K4 = 8, zero intent/thinking regexes):
+  read_filings · company_financials · entity_graph · world_context
+  external_news ([NEWS-n], SSRF allowlist, pubDate &lt;= as_of_date)
+  run_calc (mode="fact" | "scenario") · screen_financial_universe · recall_session_memory
+Pre-Hydrated Desk: Core PG 5Y/8Q + business_drivers + KG Ownership + Listed Subs + &lt;SECTOR_PRESENT_CONTEXT&gt;
 CROSS-REF: mentioned_tickers CONTAINS target AND project_id != target + PIT KG partners</code></pre>
           </div>
           <div class="drawer-section">
             <label class="drawer-label">Ngưỡng tham số &amp; Điều kiện biên</label>
-            <div class="drawer-text">Bỏ cổng Leiden `branch_local` trên luồng Research Chat (tránh cắt hash UUIDv5 / rò rỉ `dense_medoid` tương lai). Truy hồi lai Dense `1024d` (`Qwen3-Embedding-0.6B`) + Sparse `bm25_sparse` (VN-Dot `P4`) dưới lọc PIT nghiêm ngặt `valid_from_ts &lt;= as_of_ts &lt; valid_to_ts`. Dữ liệu `[CROSS-REF]` tuyệt đối không được nạp vào bảng kiểm toán hay Python Calculator của mã chính.</div>
+            <div class="drawer-text">Hợp nhất thành **1 bộ não duy nhất** (`unified_brain.py`), xóa toàn bộ nhánh song song cũ (`brief.py`, `agent_runner.py`, `playbooks.py`, `story_architect.py`) và toàn bộ regex ép intent/thinking. Trần cứng `MAX_LLM_CALLS_PER_TURN = 4` (`&lt;=3` vòng gọi tool + 1 synthesis), `messages[0]` bất biến để tối ưu prefix cache (`record_round_cache_metrics`). Dữ liệu `[CROSS-REF]` và `[NEWS-n]` tuyệt đối không được nạp vào Python Calculator hay tẩy trắng số liệu BCTC.</div>
           </div>
           <div class="drawer-section">
             <label class="drawer-label">Hình thái Dữ liệu (I/O Morphology)</label>
-            <div class="drawer-text">Query Vector + Sparse Terms + PIT Mask → Seed `SearchUnit`s &amp; `table_id`s</div>
+            <div class="drawer-text">Entity Profile Desk + 8 Tool Calls (PIT-Filtered) → Grounded Evidence Ledger (`[C#]`, `[TBL]`, `[NEWS]`, `[KG]`)</div>
           </div>
           <div class="drawer-section">
             <label class="drawer-label">Liên kết Mã nguồn gốc</label>
-            <div class="drawer-code-link">📄 <code>SAG/apps/api/sag_api/services/query_routing_service.py</code> &amp; <code>search_unit_retrieval_service.py</code></div>
+            <div class="drawer-code-link">📄 <code>SAG/apps/api/sag_api/research/unified_brain.py</code> &amp; <code>tools/research_tools.py</code></div>
           </div>
         </div>
       </aside>
@@ -1555,29 +1631,30 @@ Inter-Ticker KG Hop (effective_from &lt;= as_of_date &lt; valid_to):
         <div class="drawer-header">
           <div>
             <span class="drawer-badge">Parallel Branch 3 · Step 4</span>
-            <h3 id="title-node-forensic-guard" class="drawer-title">Branch 3: Table Hydration, Sandboxed Calc &amp; Discrepancy</h3>
+            <h3 id="title-node-forensic-guard" class="drawer-title">Branch 3: Hydration, Fact `[CALC-n]` &amp; Scenario `[SCEN-n]` Sandbox</h3>
           </div>
           <a href="#!" class="drawer-close" aria-label="Đóng bảng chi tiết">✕</a>
         </div>
         <div class="drawer-body">
           <div class="drawer-section">
-            <label class="drawer-label">Thuật toán Tính toán An toàn &amp; Đối chất (`0 LLM`)</label>
-            <pre class="drawer-code"><code>Hydration: SQL push-down (year, quarter, sub_doc_slot) on sag_extracted_tables
-Analyst Tools: 5 Deterministic Engines (FactSet, KPIs, Risk, Peer, AGM) -&gt; [CALC-*]
-Calculator: ast.parse(expr, mode="eval") over SAFE_FUNCTIONS (fail-closed TOOL_FAILED)
-Discrepancy: Period-aligned (ticker, year, quarter) PR vs VERIFIED BCTC (excl. AGM)</code></pre>
+            <label class="drawer-label">Thuật toán Tính toán An toàn, Series 5–8 Quý &amp; Kịch bản Tương lai</label>
+            <pre class="drawer-code"><code>Hydration: SQL push-down (year, quarter, slot) + 0-LLM 5-8Q Derived Series (GPM/NPM/NIM/CIR/YoY)
+run_calc(mode="fact"): Grounded BCTC/Table variables only -&gt; [CALC-n]
+run_calc(mode="scenario", assumptions=[{name, value, rationale}]):
+  Binds explicit assumptions + blocks undeclared constants (REJECTED_UNGROUNDED_CONSTANT) -&gt; [SCEN-n]
+Isolation: Scenario outputs NEVER enter fact namespace or fact evidence pools</code></pre>
           </div>
           <div class="drawer-section">
             <label class="drawer-label">Ngưỡng tham số &amp; Điều kiện biên</label>
-            <div class="drawer-text">Cấm tuyệt đối LLM tự nhẩm phép tính (`Zero Mental Math`). Bảng `TABLE_UNVERIFIED` bị gắn cờ cảnh báo đỏ và bị chặn khỏi Python Calculator (`UnverifiedTableInputError`). Mâu thuẫn biên gộp/lợi nhuận/kế hoạch tạo `DiscrepancyAlert` tự động.</div>
+            <div class="drawer-text">Cấm tuyệt đối LLM tự nhẩm phép tính (`Zero Mental Math`). Bảng `TABLE_UNVERIFIED` và `[NEWS-n]` bị chặn khỏi `run_calc`. Chế độ `scenario` cho phép phân tích độ nhạy/dự phóng tương lai minh bạch mọi giả định (`Biến`, `Giá trị`, `Cơ sở / Lý do`) nhưng vẫn chặn hằng số không khai báo và không bao giờ cho phép "rửa" số kịch bản thành số thực tế.</div>
           </div>
           <div class="drawer-section">
             <label class="drawer-label">Hình thái Dữ liệu (I/O Morphology)</label>
-            <div class="drawer-text">`table_id[]` + Core DB → `hydrated_tables[]`, `calculator_traces[]`, `discrepancy_alerts[]`</div>
+            <div class="drawer-text">`table_id[]` + Core DB + Explicit Assumptions → `hydrated_tables[]`, `calculator_traces[]`, `scenario_traces[]`, `discrepancy_alerts[]`</div>
           </div>
           <div class="drawer-section">
             <label class="drawer-label">Liên kết Mã nguồn gốc</label>
-            <div class="drawer-code-link">📄 <code>SAG/apps/api/sag_api/research/calculator.py</code> &amp; <code>discrepancy_detector.py</code></div>
+            <div class="drawer-code-link">📄 <code>SAG/apps/api/sag_api/research/sag_codemode.py</code> &amp; <code>discrepancy_detector.py</code></div>
           </div>
         </div>
       </aside>
@@ -1617,31 +1694,32 @@ Synthesis: deepseek-ai/DeepSeek-V4-Flash-0731 (DeepInfra) + 3-Layer Abstention</
         <div class="drawer-header">
           <div>
             <span class="drawer-badge">Verification &amp; Exit Gate · Step 6</span>
-            <h3 id="title-node-verified-evidence" class="drawer-title">`quote_hash` Post-Verifier &amp; Phase 1 Exit Gate</h3>
+            <h3 id="title-node-verified-evidence" class="drawer-title">Provenance Stage-7 Verifier, 0-LLM Pruner &amp; Exit Gate</h3>
           </div>
           <a href="#!" class="drawer-close" aria-label="Đóng bảng chi tiết">✕</a>
         </div>
         <div class="drawer-body">
           <div class="drawer-section">
-            <label class="drawer-label">Thuật toán Kiểm chứng &amp; Tiêu chí G1–G5</label>
-            <pre class="drawer-code"><code>Verify(c): sha256(normalize_ws(quote)) == c.quote_hash
-  AND normalize_ws(quote) in canonical_blocks[c.doc_ver_id] (page &amp; slot match)
-  AND claim_aligned(answer_sentence, section[c]) (else CITATION_CONTENT_MISMATCH)
-  AND partitioned_numeric_audit(owner_ticker, unit_class in {PERCENT,MULTIPLE,MONETARY,RAW})
-  AND c.published_date &lt;= as_of_date  (else [UNVERIFIED_CLAIM] + Inline Warning Banner)
-Exit Gate: G1&gt;=98% · G2&gt;=98% · G3=100% (excl. short-circuits) · G4=0% PIT leak (incl. SCR) · G5&gt;=90% PASS</code></pre>
+            <label class="drawer-label">Kiểm chứng Theo Nguồn Gốc (`[CALC]` / `[SCEN]` / `[NEWS]`) &amp; G1–G5 / K1–K14</label>
+            <pre class="drawer-code"><code>Verify(c): sha256(normalize_ws(quote)) == c.quote_hash AND c.published_date &lt;= as_of_date
+  [CALC-n]: numbers checked strictly against trace[n].result + trace[n].inputs (K9=0 FP)
+  [SCEN-n]: requires conditional framing ("giả định"|"kịch bản"|"nếu"|"độ nhạy"|"mô phỏng")
+            + checked strictly against scenario[n].result/inputs/assumptions (0 fact laundering)
+  [NEWS-n]: checked strictly against referenced RSS/FedReg snippet (never merges into BCTC/CALC)
+  Repair: 0-LLM deterministic prune_stage7_flagged_lines (no extra LLM repair call)
+Exit Gate: G1&gt;=98% · G2&gt;=98% · G3=100% · G4=0% PIT · G5&gt;=90% · K1=0 · K2=0 · K4&lt;=8 · K9=0 · K10=100%</code></pre>
           </div>
           <div class="drawer-section">
             <label class="drawer-label">Ngưỡng tham số &amp; Ranh giới Rule 06</label>
-            <div class="drawer-text">Hiển thị trên UI phong cách ChatGPT `/research-chat` (thanh lịch sử trái thu gọn + luồng chat trung tâm tự do + Ngăn Bằng chứng trượt phải mở theo `[C#]`/`[TBL]`/`[CALC]`/`[KG]` + `sag_chat_eval_feedback` trên Core PG). Theo Rule 06 thu hẹp, **12 Decision Agents (`ai-engine`) và GIL vẫn đóng (`SAG_CLOSED`)** cho tới khi vượt đủ 5 tiêu chí G1–G5 mới mở Pha 2.</div>
+            <div class="drawer-text">Hiển thị trên `/research-chat` với các pill bấm được `[C#]` / `[TBL]` / `[CALC]` / `[SCEN]` / `[NEWS]` / `[KG]` và thẻ Scenario hiển thị đầy đủ bảng giả định trong Evidence Drawer (`scenario_traces` JSONB trên Core PG). Theo Rule 06, **12 Decision Agents (`ai-engine`) và GIL vẫn đóng (`SAG_CLOSED`)** và `ai-engine` không kết nối tới `SAG`.</div>
           </div>
           <div class="drawer-section">
             <label class="drawer-label">Hình thái Dữ liệu (I/O Morphology)</label>
-            <div class="drawer-text">Verified Answer + `ResearchChatMetadata` JSONB → `/research-chat` Audit UI</div>
+            <div class="drawer-text">Verified Answer + `ResearchChatMetadata` JSONB (incl. `scenario_traces`, `round_cache_metrics`) → `/research-chat` Audit UI</div>
           </div>
           <div class="drawer-section">
             <label class="drawer-label">Liên kết Mã nguồn gốc</label>
-            <div class="drawer-code-link">📄 <code>SAG/apps/api/sag_api/research/quote_verifier.py</code> &amp; <code>front-end/src/components/research-chat/</code></div>
+            <div class="drawer-code-link">📄 <code>SAG/apps/api/sag_api/research/quote_verifier.py</code>, <code>brain_common.py</code> &amp; <code>front-end/src/components/research-chat/</code></div>
           </div>
         </div>
       </aside>
