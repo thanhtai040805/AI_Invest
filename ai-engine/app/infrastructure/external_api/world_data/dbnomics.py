@@ -43,10 +43,33 @@ WEO_INDICATORS: dict[str, str] = {
 }
 
 _WEO_CODE_RE = re.compile(r"^WEO:(\d{4})-(\d{2})$")
+_WEO_CODE_IN_LOCATION_RE = re.compile(r"(WEO:\d{4}-\d{2})")
 
 
 def _discover_latest_weo_dataset(client: httpx.Client) -> str:
-    """Discover the latest `WEO:YYYY-MM` dataset code from DBnomics IMF catalog."""
+    """Discover the latest `WEO:YYYY-MM` dataset code safely with `follow_redirects=False`.
+
+    1) Probes `/v22/series/IMF/WEO:latest?limit=1` and reads the `Location` header
+       (DBnomics returns HTTP 302 -> `/v22/series/IMF/WEO:YYYY-MM?...`) without auto-following redirects.
+    2) Falls back to `/v22/datasets/IMF` scanning for `WEO:YYYY-MM` codes.
+    """
+    latest_url = assert_allowed_url(f"{DBNOMICS_SERIES_BASE}/WEO:latest")
+    try:
+        probe = client.get(latest_url, params={"limit": "1"})
+        if probe.status_code in (301, 302, 303, 307, 308):
+            loc = probe.headers.get("location") or ""
+            m_loc = _WEO_CODE_IN_LOCATION_RE.search(loc)
+            if m_loc:
+                return m_loc.group(1)
+        elif probe.status_code == 200:
+            docs = (probe.json().get("series") or {}).get("docs") or []
+            for d in docs:
+                ds = str(d.get("dataset_code") or "").strip()
+                if _WEO_CODE_RE.match(ds):
+                    return ds
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("world_data.dbnomics WEO:latest probe fallback: %s", exc)
+
     url = assert_allowed_url(DBNOMICS_DATASETS_URL)
     resp = client.get(url)
     resp.raise_for_status()

@@ -241,7 +241,10 @@ def refresh_world_data_hub(
     fred_res = _run_adapter("fred", lambda: fetch_fred_series(client=client))
     batches["macro_indicators"].extend(fred_res.rows)
 
-    comtrade_res = _run_adapter("comtrade", lambda: fetch_vietnam_trade_flows(client=client))
+    comtrade_kwargs: dict[str, Any] = {"client": client}
+    if sleep_fn is not None:
+        comtrade_kwargs["sleep_fn"] = sleep_fn
+    comtrade_res = _run_adapter("comtrade", lambda: fetch_vietnam_trade_flows(**comtrade_kwargs))
     batches["trade_flows"].extend(comtrade_res.rows)
 
     fedreg_res = _run_adapter(

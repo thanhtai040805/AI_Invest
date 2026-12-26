@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Sequence
+import random
+import time
+from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from typing import Any
 
@@ -61,6 +63,9 @@ def fetch_vietnam_trade_flows(
     periods: Sequence[str] | None = None,
     api_key: str | None = None,
     client: httpx.Client | None = None,
+    min_delay_seconds: float = 1.6,
+    max_retries: int = 2,
+    sleep_fn: Callable[[float], None] = time.sleep,
 ) -> AdapterFetchResult:
     """Fetch Vietnam (704) export/import trade flows by HS2 chapter -> rows for `trade_flows`.
 
@@ -76,7 +81,9 @@ def fetch_vietnam_trade_flows(
 
     cur_year = datetime.now(timezone.utc).year
     eff_periods = list(periods) if periods else (
-        [str(cur_year - 2), str(cur_year - 1)] if eff_freq == "A" else [f"{cur_year - 1}12", f"{cur_year}01"]
+        [str(cur_year - 3), str(cur_year - 2), str(cur_year - 1)]
+        if eff_freq == "A"
+        else [f"{cur_year - 1}12", f"{cur_year}01"]
     )
 
     headers: dict[str, str] = {}
@@ -84,15 +91,21 @@ def fetch_vietnam_trade_flows(
         headers["Ocp-Apim-Subscription-Key"] = resolved_key
 
     owns_client = client is None
-    http = client or build_http_client(timeout=20.0)
+    http = client or build_http_client(timeout=25.0)
     try:
-        # Query in chunks of 5 HS codes to respect Comtrade preview 500-row cap per call
+        # Full-tier allows up to 100k rows/call -> single batched request avoids 429 rate-limit bursts.
+        # Preview-tier caps at 500 rows/call -> chunk by 5 HS codes with polite >=1.6s pacing.
         rows: list[dict[str, Any]] = []
         failed_chunks: list[str] = []
         hs_list = [str(h).strip() for h in hs_codes if str(h).strip()]
-        chunk_size = 5
-        for i in range(0, len(hs_list), chunk_size):
-            chunk = hs_list[i : i + chunk_size]
+        chunk_size = len(hs_list) if (using_full and hs_list) else 5
+        chunk_index = 0
+        for i in range(0, len(hs_list), max(1, chunk_size)):
+            chunk = hs_list[i : i + max(1, chunk_size)]
+            if chunk_index > 0 and min_delay_seconds > 0:
+                sleep_fn(min_delay_seconds)
+            chunk_index += 1
+
             params = {
                 "reporterCode": VIETNAM_REPORTER_CODE,
                 "period": ",".join(eff_periods),
@@ -103,39 +116,58 @@ def fetch_vietnam_trade_flows(
                 "customsCode": "C00",
                 "motCode": "0",
             }
-            try:
-                resp = http.get(url, params=params, headers=headers)
-                resp.raise_for_status()
-                items = resp.json().get("data") or []
-                for item in items:
-                    period_s = str(item.get("period") or item.get("refYear") or "").strip()
-                    cmd = str(item.get("cmdCode") or "").strip()
-                    flow = str(item.get("flowCode") or "").strip().upper()
-                    partner_num = str(item.get("partnerCode") if item.get("partnerCode") is not None else "").strip()
-                    partner_lbl = PARTNER_CODE_MAP.get(partner_num) or str(item.get("partnerISO") or partner_num).upper()
-                    val = item.get("primaryValue")
-                    if val is None:
-                        val = item.get("fobvalue") if flow == "X" else item.get("cifvalue")
-                    if not period_s or not cmd or flow not in ("X", "M") or val is None:
+            last_exc: Exception | None = None
+            items: list[dict[str, Any]] | None = None
+            for attempt in range(max_retries + 1):
+                try:
+                    resp = http.get(url, params=params, headers=headers)
+                    if resp.status_code in (429, 503) and attempt < max_retries:
+                        retry_hdr = resp.headers.get("Retry-After")
+                        wait_s = float(retry_hdr) if (retry_hdr and retry_hdr.isdigit()) else (
+                            max(1.5, min_delay_seconds) * (attempt + 1) + random.uniform(0.2, 0.7)
+                        )
+                        sleep_fn(min(wait_s, 10.0))
                         continue
-                    try:
-                        fv = float(val)
-                    except (ValueError, TypeError):
-                        continue
-                    rows.append(
-                        {
-                            "period": period_s,
-                            "reporter": "VNM",
-                            "partner": partner_lbl,
-                            "hs_code": cmd,
-                            "flow": flow,
-                            "value_usd": fv,
-                            "source": "un_comtrade_v1_full" if using_full else "un_comtrade_v1_preview",
-                        }
-                    )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("world_data.comtrade chunk %s failed: %s", ",".join(chunk), exc)
+                    resp.raise_for_status()
+                    items = resp.json().get("data") or []
+                    last_exc = None
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    last_exc = exc
+                    if attempt < max_retries:
+                        sleep_fn(max(1.0, min_delay_seconds) * (attempt + 1))
+
+            if last_exc is not None or items is None:
+                logger.warning("world_data.comtrade chunk %s failed: %s", ",".join(chunk), last_exc)
                 failed_chunks.append(",".join(chunk))
+                continue
+
+            for item in items:
+                period_s = str(item.get("period") or item.get("refYear") or "").strip()
+                cmd = str(item.get("cmdCode") or "").strip()
+                flow = str(item.get("flowCode") or "").strip().upper()
+                partner_num = str(item.get("partnerCode") if item.get("partnerCode") is not None else "").strip()
+                partner_lbl = PARTNER_CODE_MAP.get(partner_num) or str(item.get("partnerISO") or partner_num).upper()
+                val = item.get("primaryValue")
+                if val is None:
+                    val = item.get("fobvalue") if flow == "X" else item.get("cifvalue")
+                if not period_s or not cmd or flow not in ("X", "M") or val is None:
+                    continue
+                try:
+                    fv = float(val)
+                except (ValueError, TypeError):
+                    continue
+                rows.append(
+                    {
+                        "period": period_s,
+                        "reporter": "VNM",
+                        "partner": partner_lbl,
+                        "hs_code": cmd,
+                        "flow": flow,
+                        "value_usd": fv,
+                        "source": "un_comtrade_v1_full" if using_full else "un_comtrade_v1_preview",
+                    }
+                )
 
         if not rows and failed_chunks:
             return AdapterFetchResult(

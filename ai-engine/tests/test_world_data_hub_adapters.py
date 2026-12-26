@@ -53,18 +53,10 @@ def test_l2_dbnomics_weo_wire_boundary_and_parse() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen_requests.append(request)
-        if request.url.path.endswith("/v22/datasets/IMF"):
+        if request.url.path.endswith("/v22/series/IMF/WEO:latest"):
             return httpx.Response(
-                200,
-                json={
-                    "datasets": {
-                        "docs": [
-                            {"code": "WEO:2025-10"},
-                            {"code": "WEO:2026-04"},
-                            {"code": "IFS"},
-                        ]
-                    }
-                },
+                302,
+                headers={"Location": "/v22/series/IMF/WEO:2026-04?limit=1"},
             )
         assert request.url.path.endswith("/v22/series/IMF/WEO:2026-04")
         assert request.url.params["observations"] == "1"
@@ -230,13 +222,18 @@ def test_l2_comtrade_enforces_zero_duplication_params_and_key_tier() -> None:
         )
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
-        preview = fetch_vietnam_trade_flows(hs_codes=("72",), periods=("2025",), api_key="", client=client)
-        full = fetch_vietnam_trade_flows(hs_codes=("72",), periods=("2025",), api_key="sub-key-123", client=client)
+        preview = fetch_vietnam_trade_flows(
+            hs_codes=("72",), periods=("2025",), api_key="", client=client, sleep_fn=lambda _s: None
+        )
+        full = fetch_vietnam_trade_flows(
+            hs_codes=("72", "85"), periods=("2025",), api_key="sub-key-123", client=client, sleep_fn=lambda _s: None
+        )
 
     assert "/public/v1/preview/C/A/HS" in str(seen[0].url)
     assert "Ocp-Apim-Subscription-Key" not in seen[0].headers
     assert "/data/v1/get/C/A/HS" in str(seen[1].url)
     assert seen[1].headers["Ocp-Apim-Subscription-Key"] == "sub-key-123"
+    assert seen[1].url.params["cmdCode"] == "72,85"
     assert preview.status == "OK" and preview.rows[0]["partner"] == "USA"
     assert full.rows[0]["source"] == "un_comtrade_v1_full"
 
@@ -262,6 +259,13 @@ def test_l2_federal_register_classifies_event_and_hs_codes() -> None:
                         "publication_date": "2026-11-10",
                         "html_url": "https://www.federalregister.gov/d/2026-24012",
                         "abstract": "Imports of frozen shrimp...",
+                    },
+                    {
+                        "document_number": "2026-24013",
+                        "title": "Truck Tires From Thailand: Preliminary Results",
+                        "publication_date": "2026-11-09",
+                        "html_url": "https://www.federalregister.gov/d/2026-24013",
+                        "abstract": "Commerce examines imports from Thailand.",
                     },
                 ]
             },

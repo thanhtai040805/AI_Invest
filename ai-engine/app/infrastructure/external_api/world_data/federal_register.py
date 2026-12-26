@@ -18,7 +18,12 @@ logger = logging.getLogger(__name__)
 
 FEDERAL_REGISTER_URL = "https://www.federalregister.gov/api/v1/documents.json"
 
-DEFAULT_SEARCH_TERM = 'Vietnam (antidumping OR countervailing OR safeguard OR "section 232" OR "section 301")'
+DEFAULT_SEARCH_TERM = "Vietnam"
+TRADE_REMEDY_AGENCIES: tuple[str, ...] = (
+    "international-trade-administration",
+    "international-trade-commission",
+    "trade-representative-office-of-united-states",
+)
 
 # Deterministic product-keyword -> HS2 chapter mapping for sector filtering
 _PRODUCT_TO_HS2: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
@@ -64,7 +69,7 @@ def _infer_hs_codes(text: str) -> list[str]:
 def fetch_federal_register_vietnam_events(
     *,
     term: str = DEFAULT_SEARCH_TERM,
-    per_page: int = 40,
+    per_page: int = 50,
     client: httpx.Client | None = None,
 ) -> AdapterFetchResult:
     """Fetch recent US Federal Register trade-remedy actions mentioning Vietnam -> `policy_events`."""
@@ -72,19 +77,19 @@ def fetch_federal_register_vietnam_events(
     owns_client = client is None
     http = client or build_http_client(timeout=15.0)
     try:
-        resp = http.get(
-            url,
-            params=[
-                ("conditions[term]", term),
-                ("per_page", str(max(1, min(100, int(per_page))))),
-                ("order", "newest"),
-                ("fields[]", "document_number"),
-                ("fields[]", "title"),
-                ("fields[]", "publication_date"),
-                ("fields[]", "html_url"),
-                ("fields[]", "abstract"),
-            ],
-        )
+        query_params: list[tuple[str, str]] = [
+            ("conditions[term]", term),
+            ("per_page", str(max(1, min(100, int(per_page))))),
+            ("order", "newest"),
+            ("fields[]", "document_number"),
+            ("fields[]", "title"),
+            ("fields[]", "publication_date"),
+            ("fields[]", "html_url"),
+            ("fields[]", "abstract"),
+        ]
+        for ag in TRADE_REMEDY_AGENCIES:
+            query_params.append(("conditions[agencies][]", ag))
+        resp = http.get(url, params=query_params)
         resp.raise_for_status()
         results = resp.json().get("results") or []
         rows: list[dict[str, Any]] = []
@@ -96,11 +101,13 @@ def fetch_federal_register_vietnam_events(
             abstract = str(item.get("abstract") or "").strip()
             if not doc_num or not title or not pub_raw:
                 continue
+            blob = f"{title} {abstract}"
+            if "vietnam" not in blob.lower():
+                continue
             try:
                 pub_dt = datetime.fromisoformat(f"{pub_raw[:10]}T00:00:00+00:00").astimezone(timezone.utc)
             except ValueError:
                 continue
-            blob = f"{title} {abstract}"
             rows.append(
                 {
                     "id": f"fedreg:{doc_num}",
