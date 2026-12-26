@@ -144,14 +144,23 @@ def get_macro_snapshot(
     return result
 
 
-def refresh_macro(target_date: Optional[date] = None) -> Dict[str, Any]:
-    """Force-refresh macro data from sources and persist to DB."""
+def refresh_macro_with_health(target_date: Optional[date] = None) -> Dict[str, Any]:
+    """Force-refresh macro data from sources, persist to DB, and return explicit `source_health`."""
     global _read_cache, _read_cache_ts
-    fresh = _fetch_all_macro()
-    _persist_macro(fresh, target_date=target_date)
+    fresh, source_health = _fetch_all_macro_with_health()
+    persisted = _persist_macro(fresh, target_date=target_date)
     _read_cache = fresh
     _read_cache_ts = datetime.now(TZ_UTC)
-    return dict(fresh)
+    return {
+        "indicators": dict(fresh),
+        "persisted_count": persisted,
+        "source_health": source_health,
+    }
+
+
+def refresh_macro(target_date: Optional[date] = None) -> Dict[str, Any]:
+    """Force-refresh macro data from sources and persist to DB."""
+    return refresh_macro_with_health(target_date=target_date)["indicators"]
 
 
 def get_macro_history(
@@ -224,47 +233,50 @@ def _fetch_latest_from_db(
 
 # ── Internal: Fetch from public APIs ─────────────────────────────────────
 
-def _fetch_all_macro() -> Dict[str, Any]:
-    """Fetch all macro indicators from public APIs.
-
-    Returns flat dict like {indicator_name: value, ...}
-    with _unit and _source suffixes for metadata.
-    """
+def _fetch_all_macro_with_health() -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]]]:
+    """Fetch all macro indicators from public APIs with explicit per-source health reporting (no silent pass)."""
     res: Dict[str, Any] = {}
+    health: Dict[str, Dict[str, Any]] = {}
 
     # ── 1. yfinance global ──────────────────────────────────────────
-    _fetch_yfinance(res)
+    _fetch_yfinance(res, health)
 
     # ── 1b. TradingView VNINTR ──────────────────────────────────────
-    _fetch_tradingview(res)
+    _fetch_tradingview(res, health)
 
     # ── 2. VietFin VNINDEX returns ──────────────────────────────────
-    _fetch_vnindex_returns(res)
+    _fetch_vnindex_returns(res, health)
 
     # ── 3. CPI from vi.money ────────────────────────────────────────
-    _fetch_cpi(res)
+    _fetch_cpi(res, health)
 
     # ── 4. SBV policy rates ─────────────────────────────────────────
-    _fetch_sbv_rates(res)
+    _fetch_sbv_rates(res, health)
 
     # ── 4b. Interbank rates ─────────────────────────────────────────
-    _fetch_interbank_rates(res)
+    _fetch_interbank_rates(res, health)
     if "vninbr_interbank_rate" not in res and "interbank_on" in res:
         res["vninbr_interbank_rate"] = float(res["interbank_on"])
 
     # ── 4c. OMO & Bills ─────────────────────────────────────────────
-    _fetch_omo_bills(res)
+    _fetch_omo_bills(res, health)
 
     # ── 5. CafeF deposit rates (replaces hardcode) ───────────────────
-    _fetch_cafef_deposit_rates(res)
+    _fetch_cafef_deposit_rates(res, health)
 
     # ── 6. Vimo MCP lending rates (optional) ─────────────────────────
-    _fetch_vimo_lending(res)
+    _fetch_vimo_lending(res, health)
 
+    return res, health
+
+
+def _fetch_all_macro() -> Dict[str, Any]:
+    """Fetch all macro indicators from public APIs."""
+    res, _ = _fetch_all_macro_with_health()
     return res
 
 
-def _fetch_yfinance(res: Dict[str, Any]):
+def _fetch_yfinance(res: Dict[str, Any], health: Optional[Dict[str, Dict[str, Any]]] = None):
     tickers = {
         "oil_price_brent": "BZ=F",
         "usd_index": "DX-Y.NYB",
@@ -272,18 +284,29 @@ def _fetch_yfinance(res: Dict[str, Any]):
         "vix": "^VIX",
         "usd_vnd_exchange": "VND=X",
     }
+    ok_count = 0
+    errors: List[str] = []
     for k, ticker in tickers.items():
         try:
             obj = yf.Ticker(ticker)
             hist = obj.history(period="5d")
             if not hist.empty:
                 res[k] = float(hist["Close"].iloc[-1])
-        except Exception:
-            pass
+                ok_count += 1
+        except Exception as exc:
+            logger.warning("macro_service.yfinance failed for %s (%s): %s", k, ticker, exc)
+            errors.append(f"{ticker}: {exc}")
+    if health is not None:
+        health["yfinance"] = {
+            "status": "OK" if not errors else ("DEGRADED" if ok_count else "ERROR"),
+            "fetched": ok_count,
+            **({"errors": errors} if errors else {}),
+        }
 
 
-def _fetch_tradingview(res: Dict[str, Any]):
+def _fetch_tradingview(res: Dict[str, Any], health: Optional[Dict[str, Dict[str, Any]]] = None):
     """Fetch Vietnam Interest Rate (VNINTR) & Interbank Rate (VNINBR) via TradingView Scanner REST API (with optional tvDatafeed fallback)."""
+    tv_errors: List[str] = []
     try:
         resp = httpx.post(
             "https://scanner.tradingview.com/global/scan",
@@ -303,8 +326,13 @@ def _fetch_tradingview(res: Dict[str, Any]):
                         res["vninbr_interbank_rate"] = float(vals[0])
                     elif symbol == "ECONOMICS:VNINTR":
                         res["vnintr_interest_rate"] = float(vals[0])
+        else:
+            msg = f"HTTP {resp.status_code}"
+            logger.warning("macro_service.tradingview returned %s", msg)
+            tv_errors.append(msg)
     except Exception as e:
-        logger.warning(f"Failed to fetch TradingView Scanner REST: {e}")
+        logger.warning("macro_service.tradingview failed: %s", e)
+        tv_errors.append(str(e))
 
     if "vninbr_interbank_rate" not in res or "vnintr_interest_rate" not in res:
         try:
@@ -319,20 +347,29 @@ def _fetch_tradingview(res: Dict[str, Any]):
                 if df_inbr is not None and not df_inbr.empty:
                     res["vninbr_interbank_rate"] = float(df_inbr['close'].iloc[-1])
         except Exception as e:
-            logger.debug(f"tvDatafeed fallback unavailable: {e}")
+            logger.debug("macro_service.tvDatafeed fallback unavailable: %s", e)
 
     try:
         gold = yf.Ticker("GC=F")
         gold_hist = gold.history(period="5d")
-        if not gold_hist.empty:
-            usd_vnd = res.get("usd_vnd_exchange", 25450.0)
+        if not gold_hist.empty and "usd_vnd_exchange" in res:
+            usd_vnd = float(res["usd_vnd_exchange"])
             gold_usd = float(gold_hist["Close"].iloc[-1])
             res["gold_price_vnd"] = gold_usd * usd_vnd * 1.21528
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("macro_service.yfinance_gold failed: %s", exc)
+        tv_errors.append(f"GC=F: {exc}")
+
+    if health is not None:
+        got_tv = int("vninbr_interbank_rate" in res) + int("vnintr_interest_rate" in res)
+        health["tradingview"] = {
+            "status": "OK" if got_tv == 2 and not tv_errors else ("DEGRADED" if got_tv else "ERROR"),
+            "fetched": got_tv,
+            **({"errors": tv_errors} if tv_errors else {}),
+        }
 
 
-def _fetch_vnindex_returns(res: Dict[str, Any]):
+def _fetch_vnindex_returns(res: Dict[str, Any], health: Optional[Dict[str, Dict[str, Any]]] = None):
     try:
         from vietfin import vf
 
@@ -357,11 +394,17 @@ def _fetch_vnindex_returns(res: Dict[str, Any]):
             if len(closes) >= 252:
                 res["vnindex_return_1y"] = round((closes[-1] / closes[-252] - 1) * 100, 2)
             res["vnindex_last_close"] = float(closes[-1])
-    except Exception:
-        pass
+            if health is not None:
+                health["vietfin_vnindex"] = {"status": "OK", "fetched": 1}
+        elif health is not None:
+            health["vietfin_vnindex"] = {"status": "ERROR", "error": "EMPTY_VNINDEX_HISTORY"}
+    except Exception as exc:
+        logger.warning("macro_service.vietfin_vnindex failed: %s", exc)
+        if health is not None:
+            health["vietfin_vnindex"] = {"status": "ERROR", "error": str(exc)}
 
 
-def _fetch_cpi(res: Dict[str, Any]):
+def _fetch_cpi(res: Dict[str, Any], health: Optional[Dict[str, Dict[str, Any]]] = None):
     try:
         resp = httpx.get(
             "https://vi.money/api/v1/data/cpi",
@@ -372,16 +415,27 @@ def _fetch_cpi(res: Dict[str, Any]):
             data = resp.json().get("data", [])
             if data:
                 latest = data[-1]
-                res["cpi"] = float(latest.get("yoyChangePct", 3.45))
-                res["cpi_headline_index"] = float(latest.get("headlineIndex", 0))
-                res["cpi_mom_pct"] = float(latest.get("momChangePct", 0))
+                if latest.get("yoyChangePct") is not None:
+                    res["cpi"] = float(latest["yoyChangePct"])
+                if latest.get("headlineIndex") is not None:
+                    res["cpi_headline_index"] = float(latest["headlineIndex"])
+                if latest.get("momChangePct") is not None:
+                    res["cpi_mom_pct"] = float(latest["momChangePct"])
                 res["cpi_year"] = int(latest.get("year", 0))
                 res["cpi_month"] = int(latest.get("month", 0))
-    except Exception:
-        pass
+                if health is not None:
+                    health["vi_money_cpi"] = {"status": "OK", "fetched": int("cpi" in res)}
+                return
+        logger.warning("macro_service.vi_money_cpi failed: HTTP %s", resp.status_code)
+        if health is not None:
+            health["vi_money_cpi"] = {"status": "ERROR", "error": f"HTTP {resp.status_code}"}
+    except Exception as exc:
+        logger.warning("macro_service.vi_money_cpi failed: %s", exc)
+        if health is not None:
+            health["vi_money_cpi"] = {"status": "ERROR", "error": str(exc)}
 
 
-def _fetch_sbv_rates(res: Dict[str, Any]):
+def _fetch_sbv_rates(res: Dict[str, Any], health: Optional[Dict[str, Dict[str, Any]]] = None):
     try:
         resp = httpx.get(
             "https://sbv.gov.vn/vi/l%C3%A3i-su%E1%BA%A5t1",
@@ -407,11 +461,20 @@ def _fetch_sbv_rates(res: Dict[str, Any]):
             )
             if disc:
                 res["discount_rate"] = float(disc.group(1).replace(",", "."))
-    except Exception:
-        pass
+            got = int("refinancing_rate" in res) + int("discount_rate" in res)
+            if health is not None:
+                health["sbv_policy_rates"] = {"status": "OK" if got else "DEGRADED", "fetched": got}
+        else:
+            logger.warning("macro_service.sbv_policy_rates failed: HTTP %s", resp.status_code)
+            if health is not None:
+                health["sbv_policy_rates"] = {"status": "ERROR", "error": f"HTTP {resp.status_code}"}
+    except Exception as exc:
+        logger.warning("macro_service.sbv_policy_rates failed: %s", exc)
+        if health is not None:
+            health["sbv_policy_rates"] = {"status": "ERROR", "error": str(exc)}
 
 
-def _fetch_interbank_rates(res: Dict[str, Any]):
+def _fetch_interbank_rates(res: Dict[str, Any], health: Optional[Dict[str, Dict[str, Any]]] = None):
     """Fetch interbank interest rates from SBV."""
     try:
         resp = httpx.get(
@@ -423,22 +486,28 @@ def _fetch_interbank_rates(res: Dict[str, Any]):
         )
         if resp.status_code == 200:
             html = resp.text
-            # Regex for ON (Overnight) rate
             on_rate = re.search(r"Qua\s*đêm\s*</td>\s*<td[^>]*>\s*([\d,]+)\s*%", html, re.IGNORECASE | re.DOTALL)
             if on_rate:
                 res["interbank_on"] = float(on_rate.group(1).replace(",", "."))
-            # 1W rate
             w1_rate = re.search(r"1\s*tuần\s*</td>\s*<td[^>]*>\s*([\d,]+)\s*%", html, re.IGNORECASE | re.DOTALL)
             if w1_rate:
                 res["interbank_1w"] = float(w1_rate.group(1).replace(",", "."))
-    except Exception:
-        pass
+            got = int("interbank_on" in res) + int("interbank_1w" in res)
+            if health is not None:
+                health["sbv_interbank"] = {"status": "OK" if got else "DEGRADED", "fetched": got}
+        else:
+            logger.warning("macro_service.sbv_interbank failed: HTTP %s", resp.status_code)
+            if health is not None:
+                health["sbv_interbank"] = {"status": "ERROR", "error": f"HTTP {resp.status_code}"}
+    except Exception as exc:
+        logger.warning("macro_service.sbv_interbank failed: %s", exc)
+        if health is not None:
+            health["sbv_interbank"] = {"status": "ERROR", "error": str(exc)}
 
 
-def _fetch_omo_bills(res: Dict[str, Any]):
+def _fetch_omo_bills(res: Dict[str, Any], health: Optional[Dict[str, Dict[str, Any]]] = None):
     """Fetch OMO (Open Market Operations) and SBV Bill data."""
     try:
-        # SBV portal for OMO/Bills
         resp = httpx.get(
             "https://sbv.gov.vn/webcenter/portal/vi/menu/trangchu/tk/ttomobill",
             headers={"User-Agent": "Mozilla/5.0"},
@@ -446,25 +515,27 @@ def _fetch_omo_bills(res: Dict[str, Any]):
         )
         if resp.status_code == 200:
             html = resp.text
-            # Look for Bill matched volume (Khối lượng trúng thầu Tín phiếu)
-            # Pattern is often in a table row
             bill_vol = re.search(r"Tín\s*phiếu\s*NHNN.*?([\d\.,]+)\s*tỷ\s*đồng", html, re.IGNORECASE | re.DOTALL)
             if bill_vol:
                 res["sbv_bill_volume"] = float(bill_vol.group(1).replace(".", "").replace(",", "."))
-            
-            # Look for OMO matched volume (Khối lượng trúng thầu OMO)
             omo_vol = re.search(r"Mua\s*kỳ\s*hạn.*?([\d\.,]+)\s*tỷ\s*đồng", html, re.IGNORECASE | re.DOTALL)
             if omo_vol:
                 res["sbv_omo_volume"] = float(omo_vol.group(1).replace(".", "").replace(",", "."))
-    except Exception:
-        pass
+            got = int("sbv_bill_volume" in res) + int("sbv_omo_volume" in res)
+            if health is not None:
+                health["sbv_omo_bills"] = {"status": "OK" if got else "DEGRADED", "fetched": got}
+        else:
+            logger.warning("macro_service.sbv_omo_bills failed: HTTP %s", resp.status_code)
+            if health is not None:
+                health["sbv_omo_bills"] = {"status": "ERROR", "error": f"HTTP {resp.status_code}"}
+    except Exception as exc:
+        logger.warning("macro_service.sbv_omo_bills failed: %s", exc)
+        if health is not None:
+            health["sbv_omo_bills"] = {"status": "ERROR", "error": str(exc)}
 
 
-def _fetch_cafef_deposit_rates(res: Dict[str, Any]):
-    """Scrape CafeF bank interest rate table for deposit rates.
-
-    Falls back silently — rates change slowly so hardcode fallback is OK.
-    """
+def _fetch_cafef_deposit_rates(res: Dict[str, Any], health: Optional[Dict[str, Dict[str, Any]]] = None):
+    """Scrape CafeF bank interest rate table for deposit rates (explicit warning on failure; no silent pass)."""
     try:
         resp = httpx.get(
             "https://cafef.vn/du-lieu/lai-suat-ngan-hang.chn",
@@ -476,48 +547,36 @@ def _fetch_cafef_deposit_rates(res: Dict[str, Any]):
             timeout=15,
         )
         if resp.status_code != 200:
+            logger.warning("macro_service.cafef_deposit failed: HTTP %s", resp.status_code)
+            if health is not None:
+                health["cafef_deposit"] = {"status": "ERROR", "error": f"HTTP {resp.status_code}"}
             return
 
-        from bs4 import BeautifulSoup
-        soup = BeautifulSoup(resp.text, "html.parser")
-
-        # Look for the deposit rate table — usually a <table> with rate data
-        # CafeF structure: each row is a bank, columns are terms (1M, 3M, 6M, 12M, etc.)
-        tables = soup.find_all("table")
-        for table in tables:
-            rows = table.find_all("tr")
-            for row in rows:
-                cells = row.find_all("td")
-                if len(cells) >= 6:
-                    header_text = row.get_text(" ", strip=True).lower()
-                    if "kỳ hạn" in header_text or "ky han" in header_text:
-                        continue
-                    # Try to extract Big4 average rates from first data row
-                    texts = [c.get_text(strip=True) for c in cells]
-                    # Look for rows containing known bank names
-                    row_text = " ".join(texts).lower()
-                    if any(b in row_text for b in ["agribank", "vietcombank", "bidv", "vietinbank"]):
-                        continue  # Skip header-like rows
-        # If we got here without structured data, try regex from the article text
-        # Pattern: "kỳ hạn X tháng là Y%/năm"
-        import re
         patterns = {
             "deposit_1m":  r"kỳ\s*hạn\s*1\s*tháng[^0-9]*([\d,]+)\s*%",
             "deposit_3m":  r"kỳ\s*hạn\s*3\s*tháng[^0-9]*([\d,]+)\s*%",
             "deposit_6m":  r"kỳ\s*hạn\s*6\s*tháng[^0-9]*([\d,]+)\s*%",
             "deposit_12m": r"kỳ\s*hạn\s*12\s*tháng[^0-9]*([\d,]+)\s*%",
         }
+        got = 0
         for key, pat in patterns.items():
             m = re.search(pat, resp.text, re.IGNORECASE | re.DOTALL)
             if m:
                 res[key] = float(m.group(1).replace(",", "."))
-    except Exception:
-        pass
+                got += 1
+        if health is not None:
+            health["cafef_deposit"] = {"status": "OK" if got else "DEGRADED", "fetched": got}
+    except Exception as exc:
+        logger.warning("macro_service.cafef_deposit failed: %s", exc)
+        if health is not None:
+            health["cafef_deposit"] = {"status": "ERROR", "error": str(exc)}
 
 
-def _fetch_vimo_lending(res: Dict[str, Any]):
-    vimo_key = os.environ.get("VIMO_API_KEY", "")
+def _fetch_vimo_lending(res: Dict[str, Any], health: Optional[Dict[str, Dict[str, Any]]] = None):
+    vimo_key = os.environ.get("VIMO_API_KEY", "").strip()
     if not vimo_key:
+        if health is not None:
+            health["vimo_lending"] = {"status": "SKIPPED", "error": "MISSING_VIMO_API_KEY"}
         return
     try:
         resp = httpx.get(
@@ -527,12 +586,23 @@ def _fetch_vimo_lending(res: Dict[str, Any]):
         )
         if resp.status_code == 200:
             data = resp.json()
+            got = 0
             if "lending_rate_12m_big4" in data:
                 res["lending_rate_12m_big4"] = float(data["lending_rate_12m_big4"])
+                got += 1
             if "lending_rate_12m_commercial" in data:
                 res["lending_rate_12m_commercial"] = float(data["lending_rate_12m_commercial"])
-    except Exception:
-        pass
+                got += 1
+            if health is not None:
+                health["vimo_lending"] = {"status": "OK" if got else "DEGRADED", "fetched": got}
+        else:
+            logger.warning("macro_service.vimo_lending failed: HTTP %s", resp.status_code)
+            if health is not None:
+                health["vimo_lending"] = {"status": "ERROR", "error": f"HTTP {resp.status_code}"}
+    except Exception as exc:
+        logger.warning("macro_service.vimo_lending failed: %s", exc)
+        if health is not None:
+            health["vimo_lending"] = {"status": "ERROR", "error": str(exc)}
 
 
 _UNITS: Dict[str, str] = {
@@ -560,6 +630,14 @@ _UNITS: Dict[str, str] = {
     "unemployment_rate": "%",
     "vnintr_interest_rate": "%",
     "vninbr_interbank_rate": "%",
+    "interbank_on": "%",
+    "interbank_1w": "%",
+    "sbv_bill_volume": "VND bn",
+    "sbv_omo_volume": "VND bn",
+    "deposit_1m": "%",
+    "deposit_3m": "%",
+    "deposit_6m": "%",
+    "deposit_12m": "%",
 }
 
 _SOURCES: Dict[str, str] = {
@@ -578,6 +656,14 @@ _SOURCES: Dict[str, str] = {
     "cpi_month": "vi.money (GSO)",
     "refinancing_rate": "SBV web",
     "discount_rate": "SBV web",
+    "interbank_on": "SBV web",
+    "interbank_1w": "SBV web",
+    "sbv_bill_volume": "SBV web",
+    "sbv_omo_volume": "SBV web",
+    "deposit_1m": "CafeF web",
+    "deposit_3m": "CafeF web",
+    "deposit_6m": "CafeF web",
+    "deposit_12m": "CafeF web",
     "lending_rate_12m_big4": "Vimo MCP",
     "lending_rate_12m_commercial": "Vimo MCP",
     "vnindex_return_1d": "VietFin (DNSE)",
@@ -591,11 +677,8 @@ _READ_ONLY_KEYS = {"cpi_year", "cpi_month"}
 
 # ── Internal: Persist to DB ──────────────────────────────────────────────
 
-def _persist_macro(data: Dict[str, Any], target_date: Optional[date] = None):
-    """Upsert all scalar indicators into macro_indicators table.
-
-    Non-scalar keys (ending in _fetched_at, _unit, _source) are skipped.
-    """
+def _persist_macro(data: Dict[str, Any], target_date: Optional[date] = None) -> int:
+    """Upsert verified scalar indicators into macro_indicators table (NEVER writes `source='fallback'`)."""
     today = target_date or datetime.now(TZ_VN).date()
     rows: List[Tuple[date, str, float, str, str]] = []
     for k, v in data.items():
@@ -603,14 +686,17 @@ def _persist_macro(data: Dict[str, Any], target_date: Optional[date] = None):
             continue
         if k in _READ_ONLY_KEYS:
             continue
-        if not isinstance(v, (int, float)):
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            continue
+        source = _SOURCES.get(k)
+        if not source or source == "fallback":
+            logger.warning("macro_service: skipping indicator %r without verified source mapping", k)
             continue
         unit = _UNITS.get(k, "")
-        source = _SOURCES.get(k, "fallback")
         rows.append((today, k, float(v), unit, source))
 
     if not rows:
-        return
+        return 0
 
     try:
         with _get_cursor() as cur:
@@ -625,8 +711,10 @@ def _persist_macro(data: Dict[str, Any], target_date: Optional[date] = None):
                 rows,
             )
         logger.info("macro_service: persisted %d indicators for %s", len(rows), today)
+        return len(rows)
     except Exception as e:
         logger.warning("macro_service: persist failed: %s", e)
+        return 0
 
 
 # ── Clear cache (call after manual refresh) ──────────────────────────────

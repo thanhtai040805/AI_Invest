@@ -113,6 +113,7 @@ class DailyETLPipeline:
                 ("corporate_documents", self.step_corporate_documents),
                 ("factor_scores", self.step_factor_scores),
                 ("macro_indicators", self.step_macro_indicators),
+                ("world_data_hub", self.step_world_data_hub),
             ]
 
             if include_news:
@@ -514,17 +515,42 @@ class DailyETLPipeline:
         logger.info("ETL: macro_indicators — fetching from public APIs...")
 
         try:
-            from app.domain.rules.market.macro_service import refresh_macro, clear_cache
+            from app.domain.rules.market.macro_service import refresh_macro_with_health, clear_cache
             clear_cache()
-            data = await asyncio.to_thread(refresh_macro, self.trade_date)
-            logger.info("ETL: macro_indicators persisted %d indicators", len(data))
+            outcome = await asyncio.to_thread(refresh_macro_with_health, self.trade_date)
+            data = outcome.get("indicators") or {}
+            source_health = outcome.get("source_health") or {}
+            logger.info(
+                "ETL: macro_indicators persisted %d/%d indicators (health=%s)",
+                outcome.get("persisted_count", 0),
+                len(data),
+                {k: v.get("status") for k, v in source_health.items()},
+            )
             return {
-                "status": "success",
+                "status": "success" if data else "degraded",
                 "indicators_count": len(data),
+                "persisted_count": int(outcome.get("persisted_count", 0)),
+                "source_health": source_health,
                 "trade_date": str(self.trade_date),
             }
         except Exception as e:
             logger.error("ETL: macro_indicators failed: %s", e)
+            return {"status": "failed", "error": str(e)}
+
+    # ── Step: Free World-Data Hub (Commodities, WEO Forecasts, Trade, Policy) ─
+
+    async def step_world_data_hub(self) -> Dict[str, Any]:
+        """Refresh 100%-free World-Data Hub tables in Core PG (DBnomics, FRED, TradingView, Sina, Comtrade, Federal Register)."""
+        logger.info("ETL: world_data_hub — refreshing free macro/commodity/trade/policy hub...")
+        try:
+            from app.infrastructure.external_api.world_data.world_data_hub_service import (
+                refresh_world_data_hub,
+            )
+
+            result = await asyncio.to_thread(refresh_world_data_hub, target_date=self.trade_date)
+            return result
+        except Exception as e:
+            logger.error("ETL: world_data_hub failed: %s", e)
             return {"status": "failed", "error": str(e)}
 
 

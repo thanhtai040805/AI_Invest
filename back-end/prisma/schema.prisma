@@ -716,6 +716,62 @@ model macro_indicators {
   @@id([indicator_date, indicator_name])
 }
 
+model commodity_prices {
+  price_date DateTime  @db.Date
+  symbol     String
+  value      Float
+  unit       String?
+  source     String?
+  created_at DateTime? @default(now()) @db.Timestamptz(6)
+
+  @@id([price_date, symbol])
+  @@index([symbol, price_date(sort: Desc)], map: "idx_commodity_prices_symbol_date")
+}
+
+model macro_forecasts {
+  vintage      String
+  country      String
+  indicator    String
+  target_year  Int
+  value        Float
+  unit         String?
+  source       String?
+  published_at DateTime? @db.Timestamptz(6)
+  created_at   DateTime? @default(now()) @db.Timestamptz(6)
+
+  @@id([vintage, country, indicator, target_year])
+  @@index([country, indicator, target_year], map: "idx_macro_forecasts_country_ind_year")
+}
+
+model trade_flows {
+  period     String
+  reporter   String
+  partner    String
+  hs_code    String
+  flow       String
+  value_usd  Float
+  source     String?
+  created_at DateTime? @default(now()) @db.Timestamptz(6)
+
+  @@id([period, reporter, partner, hs_code, flow])
+  @@index([reporter, hs_code, period(sort: Desc)], map: "idx_trade_flows_rep_hs_period")
+}
+
+model policy_events {
+  id           String    @id
+  published_at DateTime  @db.Timestamptz(6)
+  source       String
+  title        String
+  url          String
+  countries    String[]
+  hs_codes     String[]
+  event_type   String
+  created_at   DateTime? @default(now()) @db.Timestamptz(6)
+
+  @@index([published_at(sort: Desc)], map: "idx_policy_events_published_at")
+  @@index([event_type, published_at(sort: Desc)], map: "idx_policy_events_type_published")
+}
+
 model market_data_daily {
   ticker               String
   date                 DateTime  @db.Date
