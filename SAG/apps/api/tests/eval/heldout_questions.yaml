@@ -1,0 +1,525 @@
+# Held-out Evaluation Suite (40 brand-new questions across 10 sectors x 4 time/reasoning dimensions)
+# RULES:
+# - Never add reference answers or target facts here (criteria only).
+# - Never tune prompts, regexes, or production logic on these specific questions.
+# - Avoids legacy benchmark tickers (FPT, TCB, FRT, MWG, HPG, ACB) and recent live-trace tickers (GEX, MSN, KLB, ABB).
+
+version: 1
+created_at: "2026-12-26"
+sectors: 10
+dimensions:
+  - past_lookup
+  - causal_attribution
+  - present_context
+  - future_outlook
+
+questions:
+  # ---------------------------------------------------------------------------
+  # 1. BANKING (Ngan hang)
+  # ---------------------------------------------------------------------------
+  - id: HO_BANK_01_PAST
+    sector: BANKING
+    dimension: past_lookup
+    ticker: VCB
+    mode: GENERAL
+    query: "Thống kê diễn biến tỷ lệ nợ xấu (NPL), tỷ lệ bao phủ nợ xấu (LLR) và thu nhập lãi thuần của VCB trong 4 quý gần nhất có dữ liệu."
+    grading_criteria:
+      - cites_verified_financial_tables_or_filings
+      - reports_quarterly_npl_llr_nii_with_calc_or_table_badges
+      - zero_unsupported_numeric_claims
+      - no_required_clause_deferred_to_followups
+
+  - id: HO_BANK_02_CAUSAL
+    sector: BANKING
+    dimension: causal_attribution
+    ticker: MBB
+    mode: GENERAL
+    query: "Vì sao biên lãi thuần (NIM) và chi phí dự phòng rủi ro tín dụng của MBB biến động mạnh trong 2 năm gần đây? Tách rõ nguyên nhân từ phía huy động (CASA) và chất lượng tài sản."
+    grading_criteria:
+      - separates_funding_casa_driver_from_asset_quality_driver
+      - uses_filings_or_financial_history_for_causal_chain
+      - zero_unsupported_numeric_claims
+      - no_required_clause_deferred_to_followups
+
+  - id: HO_BANK_03_PRESENT
+    sector: BANKING
+    dimension: present_context
+    ticker: CTG
+    mode: GENERAL
+    query: "Trong bối cảnh mặt bằng lãi suất huy động, lợi suất trái phiếu chính phủ VN 10Y và tăng trưởng tín dụng toàn ngành hiện tại, vị thế biên lợi nhuận và định giá P/B của CTG đang ở đâu?"
+    grading_criteria:
+      - includes_present_macro_rates_and_bond_yield_context
+      - connects_present_macro_to_ctg_margin_and_valuation
+      - zero_unsupported_numeric_claims
+      - no_required_clause_deferred_to_followups
+
+  - id: HO_BANK_04_FUTURE
+    sector: BANKING
+    dimension: future_outlook
+    ticker: BID
+    mode: MOAT
+    query: "Đánh giá triển vọng tăng trưởng lợi nhuận của BID giai đoạn 2027-2029 nếu lãi suất điều hành và mặt bằng lãi suất huy động biến động ±100 bps, kèm kịch bản cơ sở và thận trọng."
+    grading_criteria:
+      - includes_scenario_with_explicit_assumptions
+      - uses_scen_badge_for_forward_sensitivity
+      - distinguishes_facts_from_forward_assumptions
+      - no_required_clause_deferred_to_followups
+
+  # ---------------------------------------------------------------------------
+  # 2. FINANCIAL_SERVICES (Chung khoan)
+  # ---------------------------------------------------------------------------
+  - id: HO_SEC_01_PAST
+    sector: FINANCIAL_SERVICES
+    dimension: past_lookup
+    ticker: SSI
+    mode: GENERAL
+    query: "Cơ cấu doanh thu hoạt động của SSI giữa môi giới, cho vay margin và tự doanh (FVTPL) thay đổi như thế nào qua các kỳ báo cáo gần nhất?"
+    grading_criteria:
+      - breaks_down_brokerage_margin_fvtpl_revenue_mix
+      - cites_verified_financial_tables_or_filings
+      - zero_unsupported_numeric_claims
+      - no_required_clause_deferred_to_followups
+
+  - id: HO_SEC_02_CAUSAL
+    sector: FINANCIAL_SERVICES
+    dimension: causal_attribution
+    ticker: VCI
+    mode: GENERAL
+    query: "Động lực chính giúp lợi nhuận của VCI phân hóa so với nhóm công ty chứng khoán bán lẻ là gì? Đánh giá vai trò của mảng ngân hàng đầu tư (IB) và danh mục AFS/FVTPL."
+    grading_criteria:
+      - analyzes_ib_and_proprietary_book_contribution
+      - supports_causal_claims_with_filings_or_financials
+      - zero_unsupported_numeric_claims
+      - no_required_clause_deferred_to_followups
+
+  - id: HO_SEC_03_PRESENT
+    sector: FINANCIAL_SERVICES
+    dimension: present_context
+    ticker: HCM
+    mode: GENERAL
+    query: "Với thanh khoản thị trường, mặt bằng lãi suất USD/VND và chu kỳ chính sách tiền tệ hiện tại, dư địa tăng trưởng dư nợ margin và định giá của HCM đang có thuận lợi hay rủi ro gì?"
+    grading_criteria:
+      - includes_present_macro_liquidity_and_rate_context
+      - links_present_environment_to_margin_capacity_and_valuation
+      - zero_unsupported_numeric_claims
+      - no_required_clause_deferred_to_followups
+
+  - id: HO_SEC_04_FUTURE
+    sector: FINANCIAL_SERVICES
+    dimension: future_outlook
+    ticker: VND
+    mode: MOAT
+    query: "Xây dựng kịch bản phục hồi ROE của VND trong 2-3 năm tới dưới hai giả định: thanh khoản thị trường tăng mạnh nhờ nâng hạng và kịch bản thanh khoản trầm lắng kéo dài."
+    grading_criteria:
+      - includes_scenario_with_explicit_assumptions
+      - uses_scen_badge_for_roe_scenarios
+      - compares_base_and_stress_paths_transparently
+      - no_required_clause_deferred_to_followups
+
+  # ---------------------------------------------------------------------------
+  # 3. BASIC_RESOURCES (Thep)
+  # ---------------------------------------------------------------------------
+  - id: HO_STEEL_01_PAST
+    sector: BASIC_RESOURCES
+    dimension: past_lookup
+    ticker: HSG
+    mode: GENERAL
+    query: "Biên lợi nhuận gộp, vòng quay hàng tồn kho và tỷ lệ nợ vay ròng/vốn chủ sở hữu của HSG đã biến động ra sao trong 6 quý gần nhất?"
+    grading_criteria:
+      - reports_quarterly_gpm_inventory_and_leverage
+      - cites_verified_tables_or_calc_traces
+      - zero_unsupported_numeric_claims
+      - no_required_clause_deferred_to_followups
+
+  - id: HO_STEEL_02_CAUSAL
+    sector: BASIC_RESOURCES
+    dimension: causal_attribution
+    ticker: NKG
+    mode: GENERAL
+    query: "Tại sao biên lợi nhuận của NKG biến động mạnh theo chu kỳ giá HRC và tỷ trọng xuất khẩu? Phân tích cơ chế truyền dẫn tồn kho giá cao/thấp trong các giai đoạn trước."
+    grading_criteria:
+      - explains_hrc_inventory_lag_and_export_mix_mechanism
+      - grounds_historical_episodes_in_financial_data
+      - zero_unsupported_numeric_claims
+      - no_required_clause_deferred_to_followups
+
+  - id: HO_STEEL_03_PRESENT
+    sector: BASIC_RESOURCES
+    dimension: present_context
+    ticker: HSG
+    mode: GENERAL
+    query: "Diễn biến giá thép cuộn cán nóng (HRC), quặng sắt và các biện pháp phòng vệ thương mại/thuế chống bán phá giá hiện tại đang tác động ra sao tới xuất khẩu và biên gộp của HSG?"
+    grading_criteria:
+      - includes_present_hrc_iron_ore_and_trade_policy_context
+      - connects_spread_and_tariff_environment_to_hsg_margins
+      - zero_unsupported_numeric_claims
+      - no_required_clause_deferred_to_followups
+
+  - id: HO_STEEL_04_FUTURE
+    sector: BASIC_RESOURCES
+    dimension: future_outlook
+    ticker: NKG
+    mode: MOAT
+    query: "Đánh giá triển vọng 2027-2029 của NKG khi mở rộng công suất tôn mạ trong bối cảnh rào cản thuế quan xuất khẩu từ Mỹ và EU; mô phỏng độ nhạy lợi nhuận theo biên gộp."
+    grading_criteria:
+      - includes_scenario_with_explicit_assumptions
+      - uses_scen_badge_for_margin_sensitivity
+      - incorporates_external_trade_barrier_risks
+      - no_required_clause_deferred_to_followups
+
+  # ---------------------------------------------------------------------------
+  # 4. RETAIL (Ban le)
+  # ---------------------------------------------------------------------------
+  - id: HO_RETAIL_01_PAST
+    sector: RETAIL
+    dimension: past_lookup
+    ticker: PNJ
+    mode: GENERAL
+    query: "Doanh thu mảng bán lẻ trang sức, bán sỉ và vàng 24K của PNJ cùng biên lợi nhuận gộp từng giai đoạn gần đây diễn biến thế nào?"
+    grading_criteria:
+      - reports_segment_revenue_mix_and_gross_margin
+      - cites_verified_filings_or_financial_tables
+      - zero_unsupported_numeric_claims
+      - no_required_clause_deferred_to_followups
+
+  - id: HO_RETAIL_02_CAUSAL
+    sector: RETAIL
+    dimension: causal_attribution
+    ticker: DGW
+    mode: GENERAL
+    query: "Nguyên nhân nào làm biên lợi nhuận và tăng trưởng doanh thu của DGW thay đổi khi mở rộng từ phân phối ICT sang thiết bị gia dụng và hàng tiêu dùng?"
+    grading_criteria:
+      - explains_product_mix_shift_and_margin_impact
+      - cites_filings_or_historical_financials
+      - zero_unsupported_numeric_claims
+      - no_required_clause_deferred_to_followups
+
+  - id: HO_RETAIL_03_PRESENT
+    sector: RETAIL
+    dimension: present_context
+    ticker: PNJ
+    mode: GENERAL
+    query: "Giá vàng quốc tế, tăng trưởng bán lẻ hàng hóa trong nước và sức mua tiêu dùng hiện tại đang ảnh hưởng như thế nào tới nguồn nguyên liệu và biên gộp của PNJ?"
+    grading_criteria:
+      - includes_present_gold_price_and_vn_retail_sales_context
+      - links_present_input_costs_to_pnj_margin_and_demand
+      - zero_unsupported_numeric_claims
+      - no_required_clause_deferred_to_followups
+
+  - id: HO_RETAIL_04_FUTURE
+    sector: RETAIL
+    dimension: future_outlook
+    ticker: DGW
+    mode: MOAT
+    query: "Ước tính kịch bản tăng trưởng doanh thu và lợi nhuận sau thuế 2027-2029 của DGW dưới hai giả định chu kỳ nâng cấp thiết bị ICT và sức mua tiêu dùng nội địa."
+    grading_criteria:
+      - includes_scenario_with_explicit_assumptions
+      - uses_scen_badge_for_forward_earnings
+      - avoids_fabricating_unlabeled_constants
+      - no_required_clause_deferred_to_followups
+
+  # ---------------------------------------------------------------------------
+  # 5. CHEMICALS (Hoa chat - Phan bon)
+  # ---------------------------------------------------------------------------
+  - id: HO_CHEM_01_PAST
+    sector: CHEMICALS
+    dimension: past_lookup
+    ticker: DGC
+    mode: GENERAL
+    query: "Tổng hợp doanh thu, biên lợi nhuận gộp, lượng tiền mặt ròng và cổ tức của DGC trong các năm tài chính và quý gần nhất."
+    grading_criteria:
+      - reports_revenue_gpm_net_cash_and_dividends
+      - cites_verified_tables_or_calc_traces
+      - zero_unsupported_numeric_claims
+      - no_required_clause_deferred_to_followups
+
+  - id: HO_CHEM_02_CAUSAL
+    sector: CHEMICALS
+    dimension: causal_attribution
+    ticker: DCM
+    mode: GENERAL
+    query: "Chi phí khí đầu vào, khấu hao nhà máy đạm và giá bán urê đã đóng góp như thế nào vào biến động lợi nhuận của DCM qua các năm gần đây?"
+    grading_criteria:
+      - separates_gas_cost_depreciation_and_urea_price_drivers
+      - grounds_explanation_in_filings_or_financials
+      - zero_unsupported_numeric_claims
+      - no_required_clause_deferred_to_followups
+
+  - id: HO_CHEM_03_PRESENT
+    sector: CHEMICALS
+    dimension: present_context
+    ticker: DPM
+    mode: GENERAL
+    query: "Mặt bằng giá urê Trung Quốc, giá dầu/khí tự nhiên và chính sách thuế VAT phân bón hiện tại đang tác động ra sao tới biên lợi nhuận của DPM?"
+    grading_criteria:
+      - includes_present_urea_energy_and_policy_context
+      - connects_present_spread_to_dpm_profitability
+      - zero_unsupported_numeric_claims
+      - no_required_clause_deferred_to_followups
+
+  - id: HO_CHEM_04_FUTURE
+    sector: CHEMICALS
+    dimension: future_outlook
+    ticker: DGC
+    mode: MOAT
+    query: "Phân tích triển vọng 2027-2029 của DGC dựa trên chu kỳ phốt pho vàng phục vụ bán dẫn và tiến độ các dự án hóa chất mới, kèm kịch bản lợi nhuận có giả định rõ ràng."
+    grading_criteria:
+      - includes_scenario_with_explicit_assumptions
+      - uses_scen_badge_for_project_and_price_scenarios
+      - notes_execution_and_regulatory_risks
+      - no_required_clause_deferred_to_followups
+
+  # ---------------------------------------------------------------------------
+  # 6. AGRICULTURE (Thuy san - Chan nuoi)
+  # ---------------------------------------------------------------------------
+  - id: HO_AGRI_01_PAST
+    sector: AGRICULTURE
+    dimension: past_lookup
+    ticker: VHC
+    mode: GENERAL
+    query: "Diễn biến doanh thu xuất khẩu, biên lợi nhuận gộp và tỷ trọng thị trường Mỹ/Châu Âu/Trung Quốc của VHC trong các kỳ báo cáo gần nhất như thế nào?"
+    grading_criteria:
+      - reports_export_revenue_gpm_and_market_breakdown
+      - cites_verified_filings_or_financial_tables
+      - zero_unsupported_numeric_claims
+      - no_required_clause_deferred_to_followups
+
+  - id: HO_AGRI_02_CAUSAL
+    sector: AGRICULTURE
+    dimension: causal_attribution
+    ticker: DBC
+    mode: GENERAL
+    query: "Vì sao lợi nhuận của DBC biến động rất mạnh giữa các chu kỳ? Phân tích tác động kết hợp của giá heo hơi, chi phí thức ăn chăn nuôi (ngô, đậu tương) và đòn bẩy tài chính."
+    grading_criteria:
+      - links_hog_price_feed_cost_and_leverage_causally
+      - cites_historical_financial_evidence
+      - zero_unsupported_numeric_claims
+      - no_required_clause_deferred_to_followups
+
+  - id: HO_AGRI_03_PRESENT
+    sector: AGRICULTURE
+    dimension: present_context
+    ticker: VHC
+    mode: GENERAL
+    query: "Bối cảnh giá ngũ cốc thức ăn, tỷ giá USD/VND, thuế quan/chống bán phá giá tại Mỹ và luồng xuất khẩu thủy sản HS03 hiện tại ảnh hưởng thế nào tới VHC?"
+    grading_criteria:
+      - includes_present_feed_fx_trade_flow_and_tariff_context
+      - ties_external_signals_to_vhc_competitiveness
+      - zero_unsupported_numeric_claims
+      - no_required_clause_deferred_to_followups
+
+  - id: HO_AGRI_04_FUTURE
+    sector: AGRICULTURE
+    dimension: future_outlook
+    ticker: DBC
+    mode: MOAT
+    query: "Xây dựng kịch bản lợi nhuận 2027-2029 của DBC theo hai biến giả định chính là mặt bằng giá heo hơi và chi phí nguyên liệu thức ăn chăn nuôi."
+    grading_criteria:
+      - includes_scenario_with_explicit_assumptions
+      - uses_scen_badge_for_earnings_sensitivity
+      - distinguishes_fact_baseline_from_assumptions
+      - no_required_clause_deferred_to_followups
+
+  # ---------------------------------------------------------------------------
+  # 7. INDUSTRIAL_SERVICES (Cang - Van tai)
+  # ---------------------------------------------------------------------------
+  - id: HO_LOGI_01_PAST
+    sector: INDUSTRIAL_SERVICES
+    dimension: past_lookup
+    ticker: GMD
+    mode: GENERAL
+    query: "Tổng hợp diễn biến doanh thu khai thác cảng, lợi nhuận từ công ty liên doanh liên kết và biên EBITDA/biên gộp của GMD trong 2 năm gần nhất."
+    grading_criteria:
+      - reports_port_revenue_jv_profit_and_margins
+      - cites_verified_tables_or_filings
+      - zero_unsupported_numeric_claims
+      - no_required_clause_deferred_to_followups
+
+  - id: HO_LOGI_02_CAUSAL
+    sector: INDUSTRIAL_SERVICES
+    dimension: causal_attribution
+    ticker: HAH
+    mode: GENERAL
+    query: "Vì sao biên lợi nhuận của HAH thay đổi mạnh giữa giai đoạn cước vận tải biển tăng nóng và giai đoạn hạ nhiệt? Phân tích cơ cấu tàu tự khai thác so với tàu cho thuê định hạn."
+    grading_criteria:
+      - explains_freight_rate_cycle_and_fleet_charter_structure
+      - grounds_analysis_in_filings_or_financial_data
+      - zero_unsupported_numeric_claims
+      - no_required_clause_deferred_to_followups
+
+  - id: HO_LOGI_03_PRESENT
+    sector: INDUSTRIAL_SERVICES
+    dimension: present_context
+    ticker: GMD
+    mode: GENERAL
+    query: "Tăng trưởng kim ngạch xuất nhập khẩu Việt Nam, giá nhiên liệu và bối cảnh thuế quan thương mại toàn cầu hiện tại đang tạo ra cơ hội hay rủi ro gì cho sản lượng cảng của GMD?"
+    grading_criteria:
+      - includes_present_vn_trade_energy_and_tariff_context
+      - connects_trade_volume_trends_to_gmd_throughput
+      - zero_unsupported_numeric_claims
+      - no_required_clause_deferred_to_followups
+
+  - id: HO_LOGI_04_FUTURE
+    sector: INDUSTRIAL_SERVICES
+    dimension: future_outlook
+    ticker: PVT
+    mode: MOAT
+    query: "Đánh giá triển vọng tăng trưởng lợi nhuận 2027-2029 của PVT dựa trên chiến lược trẻ hóa đội tàu và hai kịch bản giá cước vận tải dầu khí."
+    grading_criteria:
+      - includes_scenario_with_explicit_assumptions
+      - uses_scen_badge_for_fleet_and_charter_scenarios
+      - clearly_states_capex_and_debt_tradeoffs
+      - no_required_clause_deferred_to_followups
+
+  # ---------------------------------------------------------------------------
+  # 8. UTILITIES (Dien)
+  # ---------------------------------------------------------------------------
+  - id: HO_UTIL_01_PAST
+    sector: UTILITIES
+    dimension: past_lookup
+    ticker: REE
+    mode: GENERAL
+    query: "Phân tích cơ cấu đóng góp doanh thu và lợi nhuận giữa mảng năng lượng, cơ điện lạnh (M&E) và cho thuê văn phòng của REE qua các kỳ gần nhất."
+    grading_criteria:
+      - breaks_down_energy_me_office_segments
+      - cites_verified_filings_or_tables
+      - zero_unsupported_numeric_claims
+      - no_required_clause_deferred_to_followups
+
+  - id: HO_UTIL_02_CAUSAL
+    sector: UTILITIES
+    dimension: causal_attribution
+    ticker: POW
+    mode: GENERAL
+    query: "Nguyên nhân chính khiến biên lợi nhuận và dòng tiền của POW chịu áp lực trong các kỳ gần đây là gì? Phân tích vai trò của nguồn cung khí, tỷ giá và công tác bảo dưỡng nhà máy."
+    grading_criteria:
+      - separates_gas_supply_fx_and_maintenance_causes
+      - cites_verified_evidence_from_filings_or_financials
+      - zero_unsupported_numeric_claims
+      - no_required_clause_deferred_to_followups
+
+  - id: HO_UTIL_03_PRESENT
+    sector: UTILITIES
+    dimension: present_context
+    ticker: NT2
+    mode: GENERAL
+    query: "Mặt bằng giá khí tự nhiên, lợi suất trái phiếu, nhu cầu sản xuất công nghiệp Việt Nam và tỷ giá hiện tại đang ảnh hưởng ra sao tới lợi thế huy động của điện khí như NT2?"
+    grading_criteria:
+      - includes_present_natural_gas_industrial_output_and_fx_context
+      - connects_present_macro_to_nt2_dispatch_and_spread
+      - zero_unsupported_numeric_claims
+      - no_required_clause_deferred_to_followups
+
+  - id: HO_UTIL_04_FUTURE
+    sector: UTILITIES
+    dimension: future_outlook
+    ticker: PC1
+    mode: MOAT
+    query: "Đánh giá triển vọng 2027-2029 của PC1 khi kết hợp mảng xây lắp điện, năng lượng tái tạo và bất động sản KCN, kèm kịch bản độ nhạy chi phí lãi vay."
+    grading_criteria:
+      - includes_scenario_with_explicit_assumptions
+      - uses_scen_badge_for_interest_and_growth_sensitivity
+      - covers_multi_segment_conglomerate_structure
+      - no_required_clause_deferred_to_followups
+
+  # ---------------------------------------------------------------------------
+  # 9. REAL_ESTATE (BDS KCN)
+  # ---------------------------------------------------------------------------
+  - id: HO_IP_01_PAST
+    sector: REAL_ESTATE
+    dimension: past_lookup
+    ticker: IDC
+    mode: GENERAL
+    query: "Thống kê doanh thu cho thuê đất KCN, doanh thu chưa thực hiện (người mua trả tiền trước/doanh thu chưa thực hiện dài hạn) và biên gộp của IDC trong các kỳ gần nhất."
+    grading_criteria:
+      - reports_ip_lease_revenue_unearned_revenue_and_gpm
+      - cites_verified_financial_tables_or_filings
+      - zero_unsupported_numeric_claims
+      - no_required_clause_deferred_to_followups
+
+  - id: HO_IP_02_CAUSAL
+    sector: REAL_ESTATE
+    dimension: causal_attribution
+    ticker: KBC
+    mode: GENERAL
+    query: "Tại sao doanh thu và lợi nhuận ghi nhận của KBC thường biến động lớn giữa các quý? Giải thích mối liên hệ giữa tiến độ pháp lý, thời điểm bàn giao đất và phương pháp ghi nhận doanh thu."
+    grading_criteria:
+      - explains_handover_timing_legal_bottlenecks_and_revenue_recognition
+      - grounds_in_filings_or_financial_history
+      - zero_unsupported_numeric_claims
+      - no_required_clause_deferred_to_followups
+
+  - id: HO_IP_03_PRESENT
+    sector: REAL_ESTATE
+    dimension: present_context
+    ticker: SZC
+    mode: GENERAL
+    query: "Dòng vốn FDI vào Việt Nam, chính sách thuế quan Mỹ-Việt và mặt bằng lãi suất hiện tại đang tác động thế nào tới nhu cầu thuê đất KCN và triển vọng ngắn hạn của SZC?"
+    grading_criteria:
+      - includes_present_fdi_tariff_and_interest_rate_context
+      - links_fdi_and_tariff_dynamics_to_szc_demand
+      - zero_unsupported_numeric_claims
+      - no_required_clause_deferred_to_followups
+
+  - id: HO_IP_04_FUTURE
+    sector: REAL_ESTATE
+    dimension: future_outlook
+    ticker: BCM
+    mode: MOAT
+    query: "Phân tích triển vọng 2027-2029 của BCM với vai trò doanh nghiệp đầu ngành KCN và hệ sinh thái công ty liên doanh/liên kết, kèm kịch bản lợi nhuận theo diện tích bàn giao và lãi suất."
+    grading_criteria:
+      - includes_scenario_with_explicit_assumptions
+      - uses_scen_badge_for_handover_and_rate_sensitivity
+      - accounts_for_jv_associate_structure
+      - no_required_clause_deferred_to_followups
+
+  # ---------------------------------------------------------------------------
+  # 10. TECHNOLOGY (Cong nghe)
+  # ---------------------------------------------------------------------------
+  - id: HO_TECH_01_PAST
+    sector: TECHNOLOGY
+    dimension: past_lookup
+    ticker: CMG
+    mode: GENERAL
+    query: "Tổng hợp tăng trưởng doanh thu, biên lợi nhuận gộp và cơ cấu các khối kinh doanh (hạ tầng số, công nghệ giải pháp, kinh doanh quốc tế) của CMG trong các kỳ báo cáo gần nhất."
+    grading_criteria:
+      - reports_revenue_gpm_and_segment_breakdown
+      - cites_verified_filings_or_financial_tables
+      - zero_unsupported_numeric_claims
+      - no_required_clause_deferred_to_followups
+
+  - id: HO_TECH_02_CAUSAL
+    sector: TECHNOLOGY
+    dimension: causal_attribution
+    ticker: CTR
+    mode: GENERAL
+    query: "Động lực nào giúp CTR duy trì tăng trưởng lợi nhuận ổn định hơn so với nhiều doanh nghiệp xây lắp thuần túy? Tách riêng vai trò của mảng vận hành khai thác và hạ tầng cho thuê (TowerCo)."
+    grading_criteria:
+      - distinguishes_recurring_operations_and_towerco_economics
+      - cites_verified_filings_or_financial_data
+      - zero_unsupported_numeric_claims
+      - no_required_clause_deferred_to_followups
+
+  - id: HO_TECH_03_PRESENT
+    sector: TECHNOLOGY
+    dimension: present_context
+    ticker: CMG
+    mode: GENERAL
+    query: "Trong bối cảnh tăng trưởng GDP toàn cầu, chu kỳ chi tiêu CNTT/AI quốc tế và lãi suất hiện tại, mảng hạ tầng số (Data Center) và mở rộng quốc tế của CMG đang đứng trước cơ hội và áp lực vốn nào?"
+    grading_criteria:
+      - includes_present_global_macro_and_rate_context
+      - connects_present_capex_funding_and_it_demand_to_cmg
+      - zero_unsupported_numeric_claims
+      - no_required_clause_deferred_to_followups
+
+  - id: HO_TECH_04_FUTURE
+    sector: TECHNOLOGY
+    dimension: future_outlook
+    ticker: CTR
+    mode: MOAT
+    query: "Xây dựng kịch bản tăng trưởng EBITDA và lợi nhuận sau thuế 2027-2029 của CTR theo hai giả định số lượng trạm BTS mới/năm và tỷ lệ dùng chung (tenancy ratio)."
+    grading_criteria:
+      - includes_scenario_with_explicit_assumptions
+      - uses_scen_badge_for_towerco_growth_scenarios
+      - avoids_unlabeled_assumed_constants
+      - no_required_clause_deferred_to_followups
