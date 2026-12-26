@@ -604,3 +604,19 @@ test('Inspector calc helpers pivot fact_sheet inputs into chronological billion-
 
 
 
+
+test('classifyAuditBadge and badgeToInspectorFocus handle [SCEN-n] and unverified [SCEN-99 UNVERIFIED_CLAIM]', () => {
+  const scen = classifyAuditBadge('SCEN-2');
+  assert.deepEqual(
+    { kind: scen.kind, refId: scen.refId, index: scen.index, verified: scen.verified },
+    { kind: 'scenario', refId: 'SCEN-2', index: 2, verified: true },
+  );
+  const focus = badgeToInspectorFocus(scen, 7);
+  assert.deepEqual(focus, { tab: 'tables', scenIndex: 2, scenId: 'SCEN-2', nonce: 7 });
+
+  const badScen = classifyAuditBadge('SCEN-99 UNVERIFIED_CLAIM');
+  assert.deepEqual(
+    { kind: badScen.kind, refId: badScen.refId, verified: badScen.verified },
+    { kind: 'unverified', refId: 'SCEN-99', verified: false },
+  );
+});

@@ -91,6 +91,7 @@ class ResearchEvidenceLedger:
     graph_hops: list[dict[str, Any]] = field(default_factory=list)
     _graph_hop_keys: set[tuple[str, str, str, str]] = field(default_factory=set)
     calculator_traces: list[dict[str, Any]] = field(default_factory=list)
+    scenario_traces: list[dict[str, Any]] = field(default_factory=list)
     tool_traces: list[dict[str, Any]] = field(default_factory=list)
     crag_grades: list[str] = field(default_factory=list)
     reranker_provider: str | None = None
@@ -203,6 +204,14 @@ class ResearchEvidenceLedger:
             self.calculator_traces.append(item)
             return item
 
+    async def register_scenario_trace(self, trace: Mapping[str, Any]) -> dict[str, Any]:
+        async with self.lock:
+            scen_id = f"SCEN-{len(self.scenario_traces) + 1}"
+            item = {**dict(trace), "scen_id": scen_id}
+            item.pop("calc_id", None)
+            self.scenario_traces.append(item)
+            return item
+
     async def record_tool_trace(self, entry: Mapping[str, Any]) -> None:
         async with self.lock:
             self.tool_traces.append(dict(entry))
@@ -297,6 +306,7 @@ class ResearchEvidenceLedger:
             or self.screening_rows
             or self.graph_hops
             or self.calculator_traces
+            or self.scenario_traces
         )
 
     def has_any_grounded_source(self) -> bool:

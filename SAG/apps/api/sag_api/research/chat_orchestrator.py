@@ -55,6 +55,8 @@ from sag_api.schemas.research_chat import (
     ResearchChatMetadata,
     ResearchChatStreamRequest,
     ResearchTelemetry,
+    ScenarioAssumptionItem,
+    ScenarioTraceItem,
 )
 
 log = get_logger("research_chat")
@@ -3548,8 +3550,20 @@ def _prepend_verification_warning_banner(
     mismatch_n = sum(1 for b in blindspots if b.code == "CITATION_CONTENT_MISMATCH")
     hallucinated_n = sum(1 for b in blindspots if b.code == "HALLUCINATED_CITATION_ID")
     hallucinated_mem_n = sum(1 for b in blindspots if b.code == "HALLUCINATED_MEMORY_ID")
+    hallucinated_scen_n = sum(
+        1 for b in blindspots if b.code in ("HALLUCINATED_SCENARIO_ID", "HALLUCINATED_CALC_ID")
+    )
+    scen_framing_n = sum(1 for b in blindspots if b.code == "SCENARIO_WITHOUT_CONDITIONAL_FRAMING")
     brief_fallback_n = sum(1 for b in blindspots if b.code == "BRIEF_FALLBACK_DEGRADED")
-    if not (unsupported_n or mismatch_n or hallucinated_n or hallucinated_mem_n or brief_fallback_n):
+    if not (
+        unsupported_n
+        or mismatch_n
+        or hallucinated_n
+        or hallucinated_mem_n
+        or hallucinated_scen_n
+        or scen_framing_n
+        or brief_fallback_n
+    ):
         return answer
     parts: list[str] = []
     if brief_fallback_n:
@@ -3562,6 +3576,10 @@ def _prepend_verification_warning_banner(
         parts.append(f"{hallucinated_n} mã trích dẫn [C#] không tồn tại")
     if hallucinated_mem_n:
         parts.append(f"{hallucinated_mem_n} mã ký ức/danh mục [MEM]/[PORT]/[SESS] không tồn tại")
+    if hallucinated_scen_n:
+        parts.append(f"{hallucinated_scen_n} mã phép tính/kịch bản [CALC]/[SCEN] không tồn tại")
+    if scen_framing_n:
+        parts.append(f"{scen_framing_n} số liệu kịch bản [SCEN] thiếu diễn đạt giả định/điều kiện")
     banner = (
         f"> ⚠️ **Cảnh báo kiểm chứng tự động (Stage 7):** Phát hiện {'; '.join(parts)}. "
         "Vui lòng mở **Evidence Inspector** để đối chiếu trực tiếp trước khi sử dụng.\n\n"
@@ -4893,6 +4911,28 @@ class ResearchChatOrchestrator:
             )
             for idx, c in enumerate(evidence.calculator_traces, 1)
         ]
+        scenario_traces = [
+            ScenarioTraceItem(
+                scen_id=str(s.get("scen_id") or f"SCEN-{idx}"),
+                ticker=str(s.get("ticker") or "") or None,
+                formula=str(s.get("formula") or ""),
+                description=str(s.get("description") or ""),
+                inputs=dict(s.get("inputs") or {}),
+                assumptions=[
+                    ScenarioAssumptionItem(
+                        name=str(a.get("name") or ""),
+                        value=float(a.get("value") or 0.0),
+                        rationale=str(a.get("rationale") or ""),
+                    )
+                    for a in (s.get("assumptions") or ())
+                    if isinstance(a, Mapping)
+                ],
+                result=s.get("result"),
+                formatted=str(s.get("formatted") or ""),
+                format_style=str(s.get("format_style") or "") or None,
+            )
+            for idx, s in enumerate(evidence.scenario_traces, 1)
+        ]
         screening_results = list(evidence.screening_rows)
         tool_traces = list(evidence.tool_traces)
         discrepancy_alerts = _run_discrepancy_check(
@@ -4982,6 +5022,8 @@ class ResearchChatOrchestrator:
                 valid_memory_ids=set(evidence.recalled_memories.keys()),
                 valid_portfolio_symbols=set(evidence.portfolio_snapshots.keys()),
                 valid_session_ids=set(evidence.linked_sessions.keys()),
+                valid_calc_ids={c.calc_id for c in calculator_traces},
+                valid_scenario_ids={s.scen_id for s in scenario_traces},
             )
             sanitized = v_res.sanitized_answer or text_to_verify
             n_res = None
@@ -4991,6 +5033,7 @@ class ResearchChatOrchestrator:
                     sections_by_cid=sections_by_cid,
                     hydrated_tables=hydrated_tables,
                     calculator_traces=calculator_traces,
+                    scenario_traces=scenario_traces,
                     graph_hops=graph_hops,
                     screening_results=screening_results,
                     recalled_memories=evidence.recalled_memories,
@@ -5003,6 +5046,10 @@ class ResearchChatOrchestrator:
         # Deterministic 0-LLM Stage-7 clause pruning (preserves warning banner & honest rejection telemetry!)
         has_stage7_flags = bool(
             ver_res.rejected_citations
+            or any(
+                b.get("code") in ("HALLUCINATED_SCENARIO_ID", "HALLUCINATED_CALC_ID", "HALLUCINATED_MEMORY_ID")
+                for b in ver_res.blindspots
+            )
             or (num_ver is not None and (num_ver.unsupported_claims or num_ver.uncited_claims))
         )
         if has_stage7_flags:
@@ -5041,7 +5088,12 @@ class ResearchChatOrchestrator:
         unsupported_num_count = 0
         if num_ver is not None:
             unsupported_num_count = len(num_ver.unsupported_claims)
+            existing_bs_keys = {(b.code, b.scope) for b in blindspots}
             for bs in num_ver.blindspots:
+                key = (str(bs.get("code") or ""), str(bs.get("scope") or ""))
+                if key[0] in ("HALLUCINATED_SCENARIO_ID", "HALLUCINATED_CALC_ID") and key in existing_bs_keys:
+                    continue
+                existing_bs_keys.add(key)
                 blindspots.append(DeclaredBlindspotItem(**bs))
 
         final_answer = _prepend_verification_warning_banner(final_answer, blindspots)
@@ -5106,6 +5158,7 @@ class ResearchChatOrchestrator:
             story_workspace=outcome_story_workspace,
             verdict_cards=[],
             calculator_traces=calculator_traces,
+            scenario_traces=scenario_traces,
             graph_hops=graph_hops,
             discrepancy_alerts=discrepancy_alerts,
             declared_blindspots=blindspots,
@@ -6206,6 +6259,7 @@ class ResearchChatOrchestrator:
             rejected_citations=rejected_citations,
             hydrated_tables=hydrated_tables,
             calculator_traces=calculator_traces,
+            scenario_traces=[],
             graph_hops=graph_hops,
             discrepancy_alerts=discrepancy_alerts,
             declared_blindspots=blindspots,

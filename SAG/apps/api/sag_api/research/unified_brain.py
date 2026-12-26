@@ -870,6 +870,186 @@ def _resolve_scope_tickers_zero_token(
     return list(dict.fromkeys(resolved))
 
 
+async def _hydrate_quarterly_derived_series(
+    ctx: ResearchToolContext,
+    fs: Any,
+    tickers: Sequence[str],
+    *,
+    max_quarters: int = 8,
+) -> list[str]:
+    """Precompute 5-8 recent quarters of derived margins & YoY growth (0 LLM calls) as `[CALC-n]` traces.
+
+    Eliminates mental division by the LLM (Stage-7 K9 = 0) for both corporate issuers
+    (GPM, NPM, Revenue YoY, NPAT YoY) and banks (NIM proxy, CIR, Credit Cost, NII YoY, NPAT YoY).
+    """
+    from sag_api.research.analytics import PeriodRef
+    from sag_api.research.facts import LookupStatus, Template
+
+    blocks: list[str] = []
+    for tk in tickers:
+        tmpl = fs.templates.get(tk)
+        if tmpl is None:
+            continue
+        q_periods = sorted({(f.fiscal_year, f.fiscal_quarter) for f in fs.facts_for(tk) if f.period_type == "Q"})[
+            -max_quarters:
+        ]
+        if not q_periods:
+            continue
+
+        def _val(item: str, y: int, q: int, *, _tk: str = tk) -> float | None:
+            res = fs.get(_tk, item, "Q", y, q)
+            if res.status is LookupStatus.OK and res.fact is not None and res.fact.value is not None:
+                return float(res.fact.value)
+            return None
+
+        inputs: dict[str, dict[str, Any]] = {}
+        period_labels = [PeriodRef("Q", y, q).label for y, q in q_periods]
+
+        if tmpl is Template.BANK:
+            metric_specs: list[tuple[str, str]] = [
+                ("nim_proxy", "NIM proxy (NII×4/Tổng TS)"),
+                ("cir", "CIR (Chi phí HĐ/TOI)"),
+                ("credit_cost", "Chi phí tín dụng (DP×4/Dư nợ)"),
+                ("nii_yoy", "Tăng trưởng NII YoY"),
+                ("npat_yoy", "Tăng trưởng LNST YoY"),
+            ]
+            grid: dict[str, list[str]] = {k: [] for k, _ in metric_specs}
+            latest_primary: float | None = None
+            for (y, q), p_lbl in zip(q_periods, period_labels, strict=True):
+                nii = _val("nii", y, q)
+                toi = _val("toi", y, q)
+                opex = _val("opex", y, q)
+                prov = _val("credit_provision_expense", y, q)
+                loans = _val("customer_loans_gross", y, q)
+                assets = _val("total_assets", y, q)
+                nii_prev = _val("nii", y - 1, q)
+                npat = _val("npat", y, q)
+                npat_prev = _val("npat", y - 1, q)
+
+                nim_proxy = (nii * 4.0) / assets if (nii is not None and assets is not None and assets > 0) else None
+                cir = abs(opex) / toi if (opex is not None and toi is not None and toi > 0) else None
+                credit_cost = (
+                    (abs(prov) * 4.0) / loans
+                    if (prov is not None and loans is not None and loans > 0)
+                    else (abs(prov) / toi if (prov is not None and toi is not None and toi > 0) else None)
+                )
+                nii_yoy = (
+                    (nii - nii_prev) / abs(nii_prev)
+                    if (nii is not None and nii_prev is not None and abs(nii_prev) > 0)
+                    else None
+                )
+                npat_yoy = (
+                    (npat - npat_prev) / abs(npat_prev)
+                    if (npat is not None and npat_prev is not None and abs(npat_prev) > 0)
+                    else None
+                )
+
+                vals_map = {
+                    "nim_proxy": nim_proxy,
+                    "cir": cir,
+                    "credit_cost": credit_cost,
+                    "nii_yoy": nii_yoy,
+                    "npat_yoy": npat_yoy,
+                }
+                if nim_proxy is not None:
+                    latest_primary = nim_proxy
+                for m_key, m_val in vals_map.items():
+                    if m_val is not None:
+                        inputs[f"{m_key}@{p_lbl}"] = {"value": m_val, "unit": "RATIO"}
+                        grid[m_key].append(f"{m_val * 100:.2f}%")
+                    else:
+                        grid[m_key].append("-")
+
+            if not inputs:
+                continue
+            saved = await ctx.evidence.register_calculator_trace(
+                {
+                    "formula": "quarterly_bank_derived_series",
+                    "description": f"Chuỗi NIM proxy, CIR & chi phí tín dụng theo quý {tk} ({len(q_periods)} quý gần nhất)",
+                    "inputs": inputs,
+                    "result": latest_primary,
+                    "formatted": f"{latest_primary * 100:.2f}%" if latest_primary is not None else "",
+                    "ticker": tk,
+                    "format_style": "percent",
+                    "source": "DETERMINISTIC_QUARTERLY_SERIES",
+                }
+            )
+            cid = str(saved["calc_id"])
+            rows_txt = ["\t".join(["Chỉ tiêu dẫn xuất", *period_labels])]
+            for m_key, m_lbl in metric_specs:
+                if any(cell != "-" for cell in grid[m_key]):
+                    rows_txt.append("\t".join([m_lbl, *grid[m_key]]))
+            blocks.append(f"[{cid}] {tk} (Ngân hàng) — Chuỗi tỷ số dẫn xuất theo quý (PIT {ctx.as_of_date.isoformat()})\n" + "\n".join(rows_txt))
+        else:
+            rev_item = "net_premium" if tmpl is Template.INSURANCE else "revenue_net"
+            gp_item = "insurance_gross_profit" if tmpl is Template.INSURANCE else "gross_profit"
+            metric_specs = [
+                ("gpm", "Biên lợi nhuận gộp (GPM)"),
+                ("npm", "Biên lợi nhuận ròng (NPM)"),
+                ("rev_yoy", "Tăng trưởng Doanh thu YoY"),
+                ("npat_yoy", "Tăng trưởng LNST YoY"),
+            ]
+            grid = {k: [] for k, _ in metric_specs}
+            latest_primary = None
+            for (y, q), p_lbl in zip(q_periods, period_labels, strict=True):
+                rev = _val(rev_item, y, q)
+                gp = _val(gp_item, y, q)
+                npat = _val("npat_parent", y, q)
+                npat_item = "npat_parent"
+                if npat is None:
+                    npat = _val("npat", y, q)
+                    npat_item = "npat"
+                rev_prev = _val(rev_item, y - 1, q)
+                npat_prev = _val(npat_item, y - 1, q)
+
+                gpm = gp / rev if (gp is not None and rev is not None and rev > 0) else None
+                npm = npat / rev if (npat is not None and rev is not None and rev > 0) else None
+                rev_yoy = (
+                    (rev - rev_prev) / abs(rev_prev)
+                    if (rev is not None and rev_prev is not None and abs(rev_prev) > 0)
+                    else None
+                )
+                npat_yoy = (
+                    (npat - npat_prev) / abs(npat_prev)
+                    if (npat is not None and npat_prev is not None and abs(npat_prev) > 0)
+                    else None
+                )
+
+                vals_map = {"gpm": gpm, "npm": npm, "rev_yoy": rev_yoy, "npat_yoy": npat_yoy}
+                if gpm is not None:
+                    latest_primary = gpm
+                elif npm is not None and latest_primary is None:
+                    latest_primary = npm
+                for m_key, m_val in vals_map.items():
+                    if m_val is not None:
+                        inputs[f"{m_key}@{p_lbl}"] = {"value": m_val, "unit": "RATIO"}
+                        grid[m_key].append(f"{m_val * 100:.2f}%")
+                    else:
+                        grid[m_key].append("-")
+
+            if not inputs:
+                continue
+            saved = await ctx.evidence.register_calculator_trace(
+                {
+                    "formula": "quarterly_derived_series",
+                    "description": f"Chuỗi biên lợi nhuận & tăng trưởng YoY theo quý {tk} ({len(q_periods)} quý gần nhất)",
+                    "inputs": inputs,
+                    "result": latest_primary,
+                    "formatted": f"{latest_primary * 100:.2f}%" if latest_primary is not None else "",
+                    "ticker": tk,
+                    "format_style": "percent",
+                    "source": "DETERMINISTIC_QUARTERLY_SERIES",
+                }
+            )
+            cid = str(saved["calc_id"])
+            rows_txt = ["\t".join(["Chỉ tiêu dẫn xuất", *period_labels])]
+            for m_key, m_lbl in metric_specs:
+                if any(cell != "-" for cell in grid[m_key]):
+                    rows_txt.append("\t".join([m_lbl, *grid[m_key]]))
+            blocks.append(f"[{cid}] {tk} ({tmpl.value}) — Chuỗi biên & tăng trưởng YoY theo quý (PIT {ctx.as_of_date.isoformat()})\n" + "\n".join(rows_txt))
+    return blocks
+
+
 async def _hydrate_core_financial_desk(
     ctx: ResearchToolContext,
     tickers: Sequence[str],
@@ -932,6 +1112,11 @@ async def _hydrate_core_financial_desk(
             continue
         executed.append(step_name)
         sections.append(f"### [{step_name}]\n{txt}")
+
+    derived_blocks = await _hydrate_quarterly_derived_series(ctx, fs, clean_tks)
+    if derived_blocks:
+        executed.append("quarterly_derived_series")
+        sections.append("### [Chuỗi dẫn xuất theo quý]\n" + "\n\n".join(derived_blocks))
 
     footprint_blocks: list[str] = []
     if not light_mode:

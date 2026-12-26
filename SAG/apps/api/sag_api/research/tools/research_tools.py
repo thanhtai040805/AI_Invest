@@ -12,7 +12,7 @@ import json
 import logging
 import time
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, Literal
 
 from sag_agent.tools import AgentTool, ToolContext, ToolRegistry, function_tool
 
@@ -1997,23 +1997,46 @@ async def load_analysis_method_tool(
 
 @function_tool(
     name="run_grounded_calc",
-    label="Tính toán và kiểm chứng chỉ tiêu",
+    label="Tính toán và kiểm chứng chỉ tiêu / kịch bản",
     description=(
         "Chạy batch tối đa 12 bước tính toán Python có kiểm nguồn (GroundedCodeMode v2): "
-        "chặn hằng số bịa ngoài nguồn (như tự đặt biên lợi nhuận giả định hay chia tùy ý), từ chối mẫu số 0, "
-        "tự chuẩn hóa lỗi nhân đôi % và hỗ trợ truyền biến trung gian qua các bước. "
-        "Chỉ dùng cho các phép kiểm chứng chuyên sâu chưa có sẵn trong `<CORE_FINANCIAL_SNAPSHOT>`."
+        "chặn hằng số bịa ngoài nguồn, từ chối mẫu số 0, tự chuẩn hóa lỗi nhân đôi % và hỗ trợ truyền biến trung gian. "
+        "Hỗ trợ 2 chế độ: `mode='fact'` (mặc định, trả `[CALC-n]` cho số liệu thực tế) và `mode='scenario'` "
+        "(bắt buộc khai báo mảng `assumptions: [{name, value, rationale}]`, trả `[SCEN-n]` cho phân tích độ nhạy / kịch bản tương lai)."
     ),
     parameters={
         "type": "object",
         "properties": {
             "ticker": {"type": "string", "description": "Mã cổ phiếu sở hữu phép tính."},
+            "mode": {
+                "type": "string",
+                "enum": ["fact", "scenario"],
+                "default": "fact",
+                "description": "'fact' cho tính toán từ số liệu nguồn ([CALC-n]); 'scenario' cho mô phỏng/độ nhạy có giả định tường minh ([SCEN-n]).",
+            },
             "inputs": {
                 "type": "object",
                 "description": (
                     "BẮT BUỘC: Từ điển các biến số nguồn {tên_biến: số} trích từ BCTC/thuyết minh/đề bài "
-                    "(VD {'gpm_total_prev': 0.2, 'gpm_total_curr': 0.226, 'share_a_prev': 0.5, 'share_a_curr': 0.7, 'gpm_a_prev': 0.3})."
+                    "(VD {'gpm_total_prev': 0.2, 'gpm_total_curr': 0.226, 'total_debt_vnd': 5000000000000})."
                 ),
+            },
+            "assumptions": {
+                "type": "array",
+                "description": (
+                    "BẮT BUỘC khi mode='scenario': danh sách giả định tường minh [{name, value, rationale}] "
+                    "(VD [{'name': 'rate_shock', 'value': 0.01, 'rationale': 'Giả định lãi suất tăng thêm 100 bps'}])."
+                ),
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string"},
+                        "value": {"type": "number"},
+                        "rationale": {"type": "string"},
+                    },
+                    "required": ["name", "value", "rationale"],
+                    "additionalProperties": False,
+                },
             },
             "steps": {
                 "type": "array",
@@ -2050,13 +2073,21 @@ async def run_grounded_calc_tool(
     ctx = _require_ctx(tool_ctx)
     started = time.perf_counter()
     ticker = str(arguments.get("ticker") or "*").strip().upper() or "*"
+    raw_mode = str(arguments.get("mode") or "fact").strip().lower()
+    mode: Literal["fact", "scenario"] = "scenario" if raw_mode == "scenario" else "fact"
     raw_inputs = arguments.get("inputs")
+    raw_assumptions = arguments.get("assumptions")
+    assumptions = list(raw_assumptions) if isinstance(raw_assumptions, (list, tuple)) else []
     raw_steps = arguments.get("steps")
     steps = list(raw_steps) if isinstance(raw_steps, (list, tuple)) else []
 
-    # Merge any prior verified calc results + supplied grounded inputs
+    # Merge any prior verified calc results + supplied grounded inputs.
+    # Epistemic boundary: `"fact"` mode NEVER imports prior `scenario_traces`!
     vars_pool: dict[str, float] = {}
-    for prev_tr in ctx.evidence.calculator_traces:
+    prior_sources: list[dict[str, Any]] = list(ctx.evidence.calculator_traces)
+    if mode == "scenario":
+        prior_sources.extend(ctx.evidence.scenario_traces)
+    for prev_tr in prior_sources:
         for k_in, v_in in (prev_tr.get("inputs") or {}).items():
             if isinstance(v_in, Mapping) and isinstance(v_in.get("value"), (int, float)):
                 if k_in.isidentifier() and not k_in.startswith("_"):
@@ -2080,17 +2111,37 @@ async def run_grounded_calc_tool(
         enforce_grounded_constants=True,
         reject_zero_denominator=True,
     )
-    res = cm.execute_script(steps)
+    res = cm.execute_script(
+        steps,
+        mode=mode,
+        assumptions=assumptions,
+        scenario_id_offset=len(ctx.evidence.scenario_traces),
+    )
     lines: list[str] = []
     saved_traces: list[dict[str, Any]] = []
-    for td in res.calc_traces:
-        saved = await ctx.evidence.register_calculator_trace(td)
-        saved_traces.append(saved)
-        coerced_note = " [tự chuẩn hóa đơn vị số tuyệt đối thay vì %]" if td.get("unit_coerced") else ""
-        lines.append(
-            f"[{saved['calc_id']}] {saved['description']}: {saved['formatted']}{coerced_note} "
-            f"(formula=`{saved['formula']}`)"
-        )
+    if mode == "scenario":
+        for td in res.scenario_traces:
+            saved = await ctx.evidence.register_scenario_trace(td)
+            saved_traces.append(saved)
+            coerced_note = " [tự chuẩn hóa đơn vị số tuyệt đối thay vì %]" if td.get("unit_coerced") else ""
+            a_summary = "; ".join(
+                f"{a['name']}={a['value']:g} ({a['rationale']})"
+                for a in (saved.get("assumptions") or ())
+                if isinstance(a, Mapping)
+            )
+            lines.append(
+                f"[{saved['scen_id']}] (Kịch bản/Giả định) {saved['description']}: {saved['formatted']}{coerced_note} "
+                f"(formula=`{saved['formula']}`; Giả định: {a_summary})"
+            )
+    else:
+        for td in res.calc_traces:
+            saved = await ctx.evidence.register_calculator_trace(td)
+            saved_traces.append(saved)
+            coerced_note = " [tự chuẩn hóa đơn vị số tuyệt đối thay vì %]" if td.get("unit_coerced") else ""
+            lines.append(
+                f"[{saved['calc_id']}] {saved['description']}: {saved['formatted']}{coerced_note} "
+                f"(formula=`{saved['formula']}`)"
+            )
     for err in res.errors:
         lines.append(err)
 
@@ -2098,6 +2149,7 @@ async def run_grounded_calc_tool(
     await ctx.evidence.record_tool_trace(
         {
             "tool": "run_grounded_calc",
+            "mode": mode,
             "duration_ms": elapsed_ms,
             "steps_executed": len(saved_traces),
             "errors_count": len(res.errors),
@@ -2105,7 +2157,7 @@ async def run_grounded_calc_tool(
     )
     return ToolResult(
         content="\n".join(lines) if lines else "Không có phép tính hợp lệ được thực thi.",
-        details={"traces": saved_traces, "errors": list(res.errors)},
+        details={"mode": mode, "traces": saved_traces, "errors": list(res.errors)},
     )
 
 

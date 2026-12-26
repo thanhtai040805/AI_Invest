@@ -7,6 +7,7 @@ import {
   Calculator,
   CheckCircle2,
   FileText,
+  GitBranch,
   History,
   MessageSquareQuote,
   Network,
@@ -55,6 +56,7 @@ function AuditBadgeButton({
         : "border-teal/30 bg-teal/10 text-teal hover:bg-teal/18",
     table: "border-mineral/30 bg-mineral/10 text-mineral hover:bg-mineral/18",
     calculator: "border-gold/35 bg-gold/12 text-warning hover:bg-gold/20",
+    scenario: "border-ceiling/35 bg-ceiling/10 text-ceiling hover:bg-ceiling/18",
     kg:
       badge.tier === "CONFLICT_FLAG"
         ? "border-warning/40 bg-warning/12 text-warning hover:bg-warning/20"
@@ -80,7 +82,9 @@ function AuditBadgeButton({
         ? Table2
         : badge.kind === "calculator"
           ? Calculator
-          : badge.kind === "memory"
+          : badge.kind === "scenario"
+            ? GitBranch
+            : badge.kind === "memory"
             ? isUnverifiedMemoryBadge
               ? ShieldAlert
               : Brain
@@ -102,7 +106,9 @@ function AuditBadgeButton({
       : undefined
 
   const title =
-    badge.kind === "portfolio"
+    badge.kind === "scenario"
+      ? "Kịch bản / độ nhạy có giả định tường minh — nhấn để xem bảng giả định ở cột Inspector"
+      : badge.kind === "portfolio"
       ? isUnverifiedMemoryBadge
         ? "Trạng thái danh mục chưa được xác thực trong lượt này"
         : "Danh mục trực tiếp từ AIInvest Core DB"
@@ -308,7 +314,7 @@ function renderBlock(
 }
 
 const CITATION_BADGE_RE = /\[(C\d+)\]/gi
-const CALC_BADGE_RE = /\[(CALC-\d+)\]/gi
+const CALC_BADGE_RE = /\[(CALC-\d+|SCEN-\d+)\]/gi
 
 function extractExcerptBadges(text: string): { citationIds: string[]; calcIds: string[] } {
   const citationIds = Array.from(

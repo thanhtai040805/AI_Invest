@@ -76,6 +76,7 @@ export function Pill({ children, tone = "neutral" }: { children: ReactNode; tone
     mineral: "bg-mineral/10 text-mineral border-mineral/25",
     teal: "bg-teal/10 text-teal border-teal/25",
     gold: "bg-gold/12 text-gold border-gold/30",
+    ceiling: "bg-ceiling/10 text-ceiling border-ceiling/30",
     gain: "bg-gain/10 text-gain border-gain/25",
     loss: "bg-loss/10 text-loss border-loss/25",
     warning: "bg-warning/12 text-warning border-warning/30",

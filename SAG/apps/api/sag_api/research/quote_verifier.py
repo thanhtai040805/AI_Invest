@@ -91,11 +91,22 @@ class CanonicalBlockRecord:
 
 
 _INLINE_CITATION_BADGE_RE = re.compile(r"\[(C\d+)\]")
+_INLINE_CALC_BADGE_STRICT_RE = re.compile(r"\[(CALC-\d+)\]")
+_INLINE_SCEN_BADGE_STRICT_RE = re.compile(r"\[(SCEN-\d+)\]")
+_INLINE_CALC_BADGE_RE = re.compile(r"\[(CALC-\d+)(?:\s+UNVERIFIED_CLAIM)?\]")
+_INLINE_SCEN_BADGE_RE = re.compile(r"\[(SCEN-\d+)(?:\s+UNVERIFIED_CLAIM)?\]")
 _INLINE_MEM_BADGE_RE = re.compile(r"\[MEM:(M\d+)\]")
 _INLINE_PORT_BADGE_RE = re.compile(r"\[PORT:([A-Z0-9._-]{1,16})\]")
 _INLINE_SESS_BADGE_RE = re.compile(r"\[SESS:(S\d+)\]")
 _FINANCIAL_BADGE_RE = re.compile(
-    r"\[(?:C\d+(?:\s+UNVERIFIED_CLAIM)?|TBL:[^\]]+|CALC-\d+|KG:[^\]]+|SCR:[^\]]+|DISC-\d+)\]"
+    r"\[(?:C\d+(?:\s+UNVERIFIED_CLAIM)?|TBL:[^\]]+|CALC-\d+(?:\s+UNVERIFIED_CLAIM)?|"
+    r"SCEN-\d+(?:\s+UNVERIFIED_CLAIM)?|KG:[^\]]+|SCR:[^\]]+|DISC-\d+)\]"
+)
+_NON_CALC_SCEN_STRUCT_BADGE_RE = re.compile(r"\[(?:TBL:[^\]]+|KG:[^\]]+|SCR:[^\]]+|DISC-\d+)\]")
+_SCENARIO_CUE_RE = re.compile(
+    r"\b(?:giả\s+định|kịch\s+bản|nếu|mô\s+phỏng|độ\s+nhạy|trường\s+hợp|"
+    r"scenario|sensitivity|assuming|what-?if|stress\s*test)\b",
+    re.IGNORECASE | re.UNICODE,
 )
 
 
@@ -267,7 +278,7 @@ def _claim_content_overlaps_section(claim_sentences: Sequence[str], section_text
     }
     for sent in claim_sentences:
         # If the sentence also cites structured badges, allow cross-evidence synthesis
-        if any(tag in sent for tag in ("[TBL:", "[CALC-", "[SCR:", "[KG:")):
+        if any(tag in sent for tag in ("[TBL:", "[CALC-", "[SCEN-", "[SCR:", "[KG:")):
             return True
         clean = _ANY_EVIDENCE_BADGE_RE.sub(" ", sent).lower()
         cand_tokens = [
@@ -298,6 +309,8 @@ def verify_citations(
     valid_memory_ids: set[str] | None = None,
     valid_portfolio_symbols: set[str] | None = None,
     valid_session_ids: set[str] | None = None,
+    valid_calc_ids: set[str] | None = None,
+    valid_scenario_ids: set[str] | None = None,
 ) -> QuoteVerificationResult:
     """Verify every citation against `quote_hash`, `canonical_blocks`, page/slot, and PIT date.
 
@@ -563,6 +576,54 @@ def verify_citations(
                 sanitized,
             )
 
+        if valid_scenario_ids is not None:
+            allowed_scens = {str(s).strip().upper() for s in valid_scenario_ids if str(s).strip()}
+            seen_bad_scen: set[str] = set()
+            for scen_id in _INLINE_SCEN_BADGE_STRICT_RE.findall(sanitized):
+                norm_sid = scen_id.upper()
+                if norm_sid in allowed_scens or norm_sid in seen_bad_scen:
+                    continue
+                seen_bad_scen.add(norm_sid)
+                blindspots.append(
+                    {
+                        "code": "HALLUCINATED_SCENARIO_ID",
+                        "reason": (
+                            f"Scenario badge [{norm_sid}] referenced in answer does not map to any "
+                            "executed scenario trace in this turn."
+                        ),
+                        "scope": norm_sid,
+                    }
+                )
+                sanitized = re.sub(
+                    rf"\[{re.escape(scen_id)}\]",
+                    f"[{norm_sid} UNVERIFIED_CLAIM]",
+                    sanitized,
+                )
+
+        if valid_calc_ids is not None:
+            allowed_calcs = {str(c).strip().upper() for c in valid_calc_ids if str(c).strip()}
+            seen_bad_calc: set[str] = set()
+            for calc_id in _INLINE_CALC_BADGE_STRICT_RE.findall(sanitized):
+                norm_cid = calc_id.upper()
+                if norm_cid in allowed_calcs or norm_cid in seen_bad_calc:
+                    continue
+                seen_bad_calc.add(norm_cid)
+                blindspots.append(
+                    {
+                        "code": "HALLUCINATED_CALC_ID",
+                        "reason": (
+                            f"Calculator badge [{norm_cid}] referenced in answer does not map to any "
+                            "executed calculator trace in this turn."
+                        ),
+                        "scope": norm_cid,
+                    }
+                )
+                sanitized = re.sub(
+                    rf"\[{re.escape(calc_id)}\]",
+                    f"[{norm_cid} UNVERIFIED_CLAIM]",
+                    sanitized,
+                )
+
     total = len(all_out)
     rate = round(len(verified) / total, 4) if total > 0 else 1.0
     return QuoteVerificationResult(
@@ -578,7 +639,8 @@ def verify_citations(
 # ── Claim-to-Evidence Numeric Cross-Check (Anti-Numeric-Hallucination) ──────
 
 _ANY_EVIDENCE_BADGE_RE = re.compile(
-    r"\[(?:C\d+(?:\s+UNVERIFIED_CLAIM)?|TBL:[^\]]+|CALC-\d+|KG:[^\]]+|SCR:[^\]]+|DISC-\d+|"
+    r"\[(?:C\d+(?:\s+UNVERIFIED_CLAIM)?|TBL:[^\]]+|CALC-\d+(?:\s+UNVERIFIED_CLAIM)?|"
+    r"SCEN-\d+(?:\s+UNVERIFIED_CLAIM)?|KG:[^\]]+|SCR:[^\]]+|DISC-\d+|"
     r"MEM:M\d+(?:\s+UNVERIFIED_CLAIM)?|PORT:[A-Z0-9._-]+(?:\s+UNVERIFIED_CLAIM)?|"
     r"SESS:S\d+(?:\s+UNVERIFIED_CLAIM)?)\]"
 )
@@ -933,6 +995,128 @@ def _collect_typed_table_numbers(hydrated_tables: Sequence[Any]) -> dict[str, di
     return by_ticker
 
 
+def _extract_single_calc_trace_pool(tr: Any) -> tuple[str, dict[str, list[float]]]:
+    """Build typed numeric pool + owner ticker from one calculator or scenario trace (`result` + `inputs`)."""
+    res = tr.get("result") if isinstance(tr, Mapping) else getattr(tr, "result", None)
+    fmt = str(tr.get("formatted") if isinstance(tr, Mapping) else getattr(tr, "formatted", "") or "")
+    inputs = tr.get("inputs") if isinstance(tr, Mapping) else getattr(tr, "inputs", None)
+    owner = (
+        str((tr.get("ticker") if isinstance(tr, Mapping) else getattr(tr, "ticker", None)) or "*")
+        .strip()
+        .upper()
+        or "*"
+    )
+    fmt_style = str(
+        (tr.get("format_style") if isinstance(tr, Mapping) else getattr(tr, "format_style", "")) or ""
+    ).lower()
+    bucket = _new_typed_pool()
+
+    if isinstance(res, (int, float)) and not isinstance(res, bool):
+        rv = abs(float(res))
+        if fmt_style in ("percent", "signed_percent", "bps") or "%" in fmt or "bps" in fmt.lower():
+            bucket["PERCENT"].extend([rv, rv * 100.0, rv * 10000.0])
+        elif fmt_style == "ratio" or fmt.lower().endswith("x"):
+            bucket["MULTIPLE"].append(rv)
+        else:
+            bucket["MONETARY"].extend(_expand_numeric_scales(rv))
+            bucket["RAW"].extend(_expand_numeric_scales(rv))
+            if rv <= 2.5:
+                bucket["PERCENT"].extend([rv, rv * 100.0])
+            if rv <= 100.0:
+                bucket["MULTIPLE"].append(rv)
+    if fmt:
+        _merge_typed_pools(bucket, _extract_typed_numbers_from_text(fmt))
+    if isinstance(inputs, Mapping):
+        for inp_key, inp in inputs.items():
+            key_low = str(inp_key or "").lower()
+            if isinstance(inp, Mapping) and isinstance(inp.get("value"), (int, float)):
+                mult = float(inp.get("unit_multiplier") or 1.0)
+                iv = abs(float(inp["value"]))
+                u_str = str(inp.get("unit") or "").lower()
+                if u_str == "bps" or key_low.endswith("_bps"):
+                    bucket["PERCENT"].extend([iv, iv / 100.0])
+                elif u_str in ("ratio", "percent", "%", "pct") or "%" in key_low:
+                    bucket["PERCENT"].extend([iv, iv * 100.0, iv * 10000.0])
+                elif u_str in ("x", "multiple"):
+                    bucket["MULTIPLE"].append(iv)
+                else:
+                    bucket["MONETARY"].extend(_expand_numeric_scales(iv, unit_multiplier=mult))
+                    bucket["RAW"].extend(_expand_numeric_scales(iv, unit_multiplier=mult))
+            elif isinstance(inp, (int, float)) and not isinstance(inp, bool):
+                iv = abs(float(inp))
+                bucket["MONETARY"].extend(_expand_numeric_scales(iv))
+                bucket["RAW"].extend(_expand_numeric_scales(iv))
+                if iv <= 2.5:
+                    bucket["PERCENT"].extend([iv, iv * 100.0])
+                if iv <= 100.0:
+                    bucket["MULTIPLE"].append(iv)
+    return owner, bucket
+
+
+def _collect_calc_pools_by_id(
+    calculator_traces: Sequence[Any],
+) -> tuple[dict[str, dict[str, list[float]]], dict[str, str]]:
+    pools: dict[str, dict[str, list[float]]] = {}
+    owners: dict[str, str] = {}
+    for idx, tr in enumerate(calculator_traces or (), 1):
+        raw_cid = tr.get("calc_id") if isinstance(tr, Mapping) else getattr(tr, "calc_id", None)
+        cid = str(raw_cid or f"CALC-{idx}").strip().upper()
+        owner, bucket = _extract_single_calc_trace_pool(tr)
+        pools[cid] = bucket
+        owners[cid] = owner
+    return pools, owners
+
+
+def _collect_scenario_pools_by_id(
+    scenario_traces: Sequence[Any],
+) -> tuple[dict[str, dict[str, list[float]]], dict[str, str]]:
+    """Build strict per-`SCEN-n` typed numeric pools (result + grounded inputs + declared assumptions)."""
+    pools: dict[str, dict[str, list[float]]] = {}
+    owners: dict[str, str] = {}
+    for idx, tr in enumerate(scenario_traces or (), 1):
+        raw_sid = tr.get("scen_id") if isinstance(tr, Mapping) else getattr(tr, "scen_id", None)
+        sid = str(raw_sid or f"SCEN-{idx}").strip().upper()
+        owner, bucket = _extract_single_calc_trace_pool(tr)
+        assumptions = tr.get("assumptions") if isinstance(tr, Mapping) else getattr(tr, "assumptions", None)
+        for raw_a in assumptions or ():
+            if isinstance(raw_a, Mapping):
+                a_name = str(raw_a.get("name") or "").lower()
+                a_val = raw_a.get("value")
+                a_rat = str(raw_a.get("rationale") or "").lower()
+            else:
+                a_name = str(getattr(raw_a, "name", "") or "").lower()
+                a_val = getattr(raw_a, "value", None)
+                a_rat = str(getattr(raw_a, "rationale", "") or "").lower()
+            if isinstance(a_val, bool) or not isinstance(a_val, (int, float)):
+                continue
+            av = abs(float(a_val))
+            combined = f"{a_name} {a_rat}"
+            if "bps" in combined or "điểm cơ bản" in combined:
+                bucket["PERCENT"].extend([av, av / 100.0, av * 100.0, av * 10000.0] if av <= 2.0 else [av, av / 100.0])
+                bucket["RAW"].append(av)
+            elif any(
+                tok in combined
+                for tok in ("%", "pct", "rate", "lãi suất", "lai suat", "margin", "biên", "bien", "growth", "tăng trưởng", "ratio", "yield", "shock", "delta")
+            ):
+                bucket["PERCENT"].extend([av, av * 100.0, av * 10000.0] if av <= 2.5 else [av, av / 100.0])
+                bucket["RAW"].append(av)
+            elif any(tok in combined for tok in ("multiple", "p/e", "p/b", "lần", "ratio")):
+                bucket["MULTIPLE"].append(av)
+                bucket["RAW"].append(av)
+            else:
+                bucket["MONETARY"].extend(_expand_numeric_scales(av))
+                bucket["RAW"].extend(_expand_numeric_scales(av))
+                if av <= 2.5:
+                    bucket["PERCENT"].extend([av, av * 100.0])
+                if av <= 100.0:
+                    bucket["MULTIPLE"].append(av)
+            if a_rat:
+                _merge_typed_pools(bucket, _extract_typed_numbers_from_text(a_rat))
+        pools[sid] = bucket
+        owners[sid] = owner
+    return pools, owners
+
+
 def _collect_typed_calc_kg_and_screen_numbers(
     calculator_traces: Sequence[Any],
     graph_hops: Sequence[Any],
@@ -941,59 +1125,8 @@ def _collect_typed_calc_kg_and_screen_numbers(
     by_ticker: dict[str, dict[str, list[float]]] = {}
 
     for tr in calculator_traces or ():
-        res = tr.get("result") if isinstance(tr, Mapping) else getattr(tr, "result", None)
-        fmt = str(tr.get("formatted") if isinstance(tr, Mapping) else getattr(tr, "formatted", "") or "")
-        inputs = tr.get("inputs") if isinstance(tr, Mapping) else getattr(tr, "inputs", None)
-        owner = (
-            str((tr.get("ticker") if isinstance(tr, Mapping) else getattr(tr, "ticker", None)) or "*")
-            .strip()
-            .upper()
-            or "*"
-        )
-        fmt_style = str(
-            (tr.get("format_style") if isinstance(tr, Mapping) else getattr(tr, "format_style", "")) or ""
-        ).lower()
-        bucket = by_ticker.setdefault(owner, _new_typed_pool())
-
-        if isinstance(res, (int, float)) and not isinstance(res, bool):
-            rv = abs(float(res))
-            if fmt_style in ("percent", "signed_percent", "bps") or "%" in fmt or "bps" in fmt.lower():
-                bucket["PERCENT"].extend([rv, rv * 100.0, rv * 10000.0])
-            elif fmt_style == "ratio" or fmt.lower().endswith("x"):
-                bucket["MULTIPLE"].append(rv)
-            else:
-                bucket["MONETARY"].extend(_expand_numeric_scales(rv))
-                bucket["RAW"].extend(_expand_numeric_scales(rv))
-                if rv <= 2.5:
-                    bucket["PERCENT"].extend([rv, rv * 100.0])
-                if rv <= 100.0:
-                    bucket["MULTIPLE"].append(rv)
-        if fmt:
-            _merge_typed_pools(bucket, _extract_typed_numbers_from_text(fmt))
-        if isinstance(inputs, Mapping):
-            for inp_key, inp in inputs.items():
-                key_low = str(inp_key or "").lower()
-                if isinstance(inp, Mapping) and isinstance(inp.get("value"), (int, float)):
-                    mult = float(inp.get("unit_multiplier") or 1.0)
-                    iv = abs(float(inp["value"]))
-                    u_str = str(inp.get("unit") or "").lower()
-                    if u_str == "bps" or key_low.endswith("_bps"):
-                        bucket["PERCENT"].extend([iv, iv / 100.0])
-                    elif u_str in ("ratio", "percent", "%", "pct") or "%" in key_low:
-                        bucket["PERCENT"].extend([iv, iv * 100.0, iv * 10000.0])
-                    elif u_str in ("x", "multiple"):
-                        bucket["MULTIPLE"].append(iv)
-                    else:
-                        bucket["MONETARY"].extend(_expand_numeric_scales(iv, unit_multiplier=mult))
-                        bucket["RAW"].extend(_expand_numeric_scales(iv, unit_multiplier=mult))
-                elif isinstance(inp, (int, float)) and not isinstance(inp, bool):
-                    iv = abs(float(inp))
-                    bucket["MONETARY"].extend(_expand_numeric_scales(iv))
-                    bucket["RAW"].extend(_expand_numeric_scales(iv))
-                    if iv <= 2.5:
-                        bucket["PERCENT"].extend([iv, iv * 100.0])
-                    if iv <= 100.0:
-                        bucket["MULTIPLE"].append(iv)
+        owner, bucket = _extract_single_calc_trace_pool(tr)
+        _merge_typed_pools(by_ticker.setdefault(owner, _new_typed_pool()), bucket)
 
     for hop in graph_hops or ():
         src_lbl = str(hop.get("src_label") if isinstance(hop, Mapping) else getattr(hop, "src_label", "") or "")
@@ -1331,48 +1464,56 @@ def _extract_claims_from_text(clause_text: str) -> list[tuple[str, str, str, lis
 
 def _split_single_level_clauses(
     text: str,
-) -> list[tuple[str, list[str], list[str], list[str], bool]]:
+) -> list[tuple[str, list[str], list[str], list[str], bool, list[str], list[str]]]:
     raw_parts = [p.strip() for p in _CLAUSE_SPLIT_RE.split(text) if p and p.strip()]
     if not raw_parts:
         return []
 
     seg_has_fin = bool(_FINANCIAL_BADGE_RE.search(text))
-    resolved: list[tuple[str, list[str], list[str], list[str], bool]] = []
+    resolved: list[tuple[str, list[str], list[str], list[str], bool, list[str], list[str]]] = []
     for part in raw_parts:
         cids = _INLINE_CITATION_BADGE_RE.findall(part)
         mids = _INLINE_MEM_BADGE_RE.findall(part)
         psyms = _INLINE_PORT_BADGE_RE.findall(part)
+        calc_ids = [c.upper() for c in _INLINE_CALC_BADGE_RE.findall(part)]
+        scen_ids = [s.upper() for s in _INLINE_SCEN_BADGE_RE.findall(part)]
         has_fin = bool(_FINANCIAL_BADGE_RE.search(part))
-        resolved.append((part, cids, mids, psyms, has_fin))
+        resolved.append((part, cids, mids, psyms, has_fin, calc_ids, scen_ids))
 
-    # Step A: Forward-propagate ONLY 0-claim attribution lead-ins (e.g. "Theo [MEM:M1]," or "Tiêu chí [MEM:M1]:")
+    # Step A: Forward-propagate ONLY 0-claim attribution lead-ins (e.g. "Theo [MEM:M1]," or "Theo [SCEN-1]:")
     # onto the immediately following badge-less clause.
     for i in range(len(resolved) - 1):
-        txt, cids, mids, psyms, has_fin = resolved[i]
-        if (mids or psyms) and not has_fin and not cids and not _extract_claims_from_text(txt):
-            n_txt, n_cids, n_mids, n_psyms, n_fin = resolved[i + 1]
-            if not n_cids and not n_mids and not n_psyms and not n_fin:
-                resolved[i + 1] = (n_txt, [], list(mids), list(psyms), False)
+        txt, cids, mids, psyms, has_fin, calc_ids, scen_ids = resolved[i]
+        has_any_here = bool(cids or mids or psyms or has_fin or calc_ids or scen_ids)
+        if has_any_here and not _extract_claims_from_text(txt):
+            n_txt, n_cids, n_mids, n_psyms, n_fin, n_calcs, n_scens = resolved[i + 1]
+            if not (n_cids or n_mids or n_psyms or n_fin or n_calcs or n_scens):
+                if (mids or psyms) and not has_fin and not cids:
+                    resolved[i + 1] = (n_txt, [], list(mids), list(psyms), False, [], [])
+                elif calc_ids or scen_ids or cids or has_fin:
+                    resolved[i + 1] = (n_txt, list(cids), [], [], has_fin, list(calc_ids), list(scen_ids))
 
     # Step B: Safe backward propagation for trailing badges ONLY:
-    # - Financial badges may propagate backward across badge-less financial sub-clauses.
+    # - Financial / calc / scenario badges may propagate backward across badge-less sibling sub-clauses.
     # - [MEM:*]/[PORT:*] may NEVER propagate backward across a clause boundary when the sentence
     #   also contains any financial badge (blocks laundering like "FPT P/E 15x - tiêu chí 15x [MEM:M1] - [SCR:FPT]").
     for i in range(len(resolved) - 2, -1, -1):
-        txt, cids, mids, psyms, has_fin = resolved[i]
-        if not cids and not mids and not psyms and not has_fin:
-            _, n_cids, n_mids, n_psyms, n_fin = resolved[i + 1]
-            if n_fin or n_cids:
-                resolved[i] = (txt, list(n_cids), [], [], n_fin)
+        txt, cids, mids, psyms, has_fin, calc_ids, scen_ids = resolved[i]
+        if not (cids or mids or psyms or has_fin or calc_ids or scen_ids):
+            _, n_cids, n_mids, n_psyms, n_fin, n_calcs, n_scens = resolved[i + 1]
+            if n_fin or n_cids or n_calcs or n_scens:
+                resolved[i] = (txt, list(n_cids), [], [], n_fin, list(n_calcs), list(n_scens))
             elif (n_mids or n_psyms) and not seg_has_fin:
-                resolved[i] = (txt, [], list(n_mids), list(n_psyms), False)
+                resolved[i] = (txt, [], list(n_mids), list(n_psyms), False, [], [])
     return resolved
 
 
-def _split_sentence_into_badge_scoped_clauses(seg: str) -> list[tuple[str, list[str], list[str], list[str], bool]]:
-    """Split a sentence containing `[MEM:*]`/`[PORT:*]` into isolated clauses.
+def _split_sentence_into_badge_scoped_clauses(
+    seg: str,
+) -> list[tuple[str, list[str], list[str], list[str], bool, list[str], list[str]]]:
+    """Split a sentence containing multiple/scoped badges into isolated clauses.
 
-    Each returned tuple is `(clause_text, cited_cids, mem_ids, port_syms, has_fin_badge)`.
+    Each returned tuple is `(clause_text, cited_cids, mem_ids, port_syms, has_fin_badge, calc_ids, scen_ids)`.
     Balanced parentheticals containing any evidence badge are detached first so an embedded
     `(theo tiêu chí < 15x [MEM:M1])` can NEVER hijack an outer financial clause's badge scope.
     """
@@ -1395,7 +1536,7 @@ def _split_sentence_into_badge_scoped_clauses(seg: str) -> list[tuple[str, list[
         if not changed:
             break
 
-    clauses: list[tuple[str, list[str], list[str], list[str], bool]] = []
+    clauses: list[tuple[str, list[str], list[str], list[str], bool, list[str], list[str]]] = []
     if outer.strip():
         clauses.extend(_split_single_level_clauses(outer.strip()))
     for frag in detached_fragments:
@@ -1410,22 +1551,26 @@ def verify_numeric_claims_against_evidence(
     sections_by_cid: Mapping[str, Any],
     hydrated_tables: Sequence[Any] = (),
     calculator_traces: Sequence[Any] = (),
+    scenario_traces: Sequence[Any] = (),
     graph_hops: Sequence[Any] = (),
     screening_results: Sequence[Any] = (),
     recalled_memories: Mapping[str, Any] | Sequence[Any] = (),
     portfolio_snapshots: Mapping[str, Any] | Sequence[Any] = (),
     max_blindspots: int = 5,
 ) -> NumericClaimVerificationResult:
-    """Cross-check salient financial numbers partitioned strictly by clause, `(owner_ticker, unit_class)`,
-    and evidence boundary.
+    """Cross-check salient financial numbers partitioned strictly by clause, provenance badge,
+    `(owner_ticker, unit_class)`, and evidence boundary.
 
-    Clause-Scoped Partitioning guarantees:
+    Provenance & Clause-Scoped Partitioning guarantees:
+    - Numbers in a clause carrying ONLY `[CALC-n]` are checked strictly against that exact trace's
+      `result` and `inputs` (preventing fabricated numbers from borrowing unrelated traces).
+    - Numbers in a clause carrying ONLY `[SCEN-n]` are checked strictly against that exact scenario
+      trace's `result`, grounded `inputs`, and declared `assumptions`, AND require explicit
+      conditional/scenario phrasing (`"giả định"`, `"kịch bản"`, `"nếu"`, `"độ nhạy"`, `"mô phỏng"`).
+      Nonexistent `[SCEN-99]` / `[CALC-99]` badges fail closed.
+    - Scenario traces NEVER merge into factual pools (preventing scenario-to-fact laundering).
     - Numbers in a clause carrying ONLY `[MEM:M#]` or `[PORT:<SYM>]` are checked strictly
-      against that exact `M#` pool (eligible only for `USER_INVESTING_CRITERIA` /
-      `USER_EXTERNAL_HOLDING`) or `PORT:<SYM>` pool — NEVER merged into BCTC/Screener/Table/Calc pools.
-    - Numbers in a clause carrying `[C#]`/`[TBL:]`/`[SCR:]`/`[CALC-]`/`[KG:]` NEVER borrow
-      numbers from `[MEM:M#]` or `[PORT:<SYM>]` (blocking numeric laundering attacks such as
-      `"Theo tiêu chí P/E < 15x [MEM:M1], FPT có P/E 15x [SCR:FPT]"`).
+      against that exact `M#` or `PORT:<SYM>` pool.
     """
     text = (answer_text or "").strip()
     if not text or _ABSTENTION_PREFIX_RE.match(text):
@@ -1434,10 +1579,12 @@ def verify_numeric_claims_against_evidence(
         not sections_by_cid
         and not hydrated_tables
         and not calculator_traces
+        and not scenario_traces
         and not graph_hops
         and not screening_results
         and not recalled_memories
         and not portfolio_snapshots
+        and not _INLINE_SCEN_BADGE_RE.search(text)
     ):
         return NumericClaimVerificationResult()
 
@@ -1485,6 +1632,12 @@ def verify_numeric_claims_against_evidence(
         if tk != "*":
             known_tickers.add(tk)
 
+    calc_pools_by_id, calc_owners_by_id = _collect_calc_pools_by_id(calculator_traces)
+    scen_pools_by_id, scen_owners_by_id = _collect_scenario_pools_by_id(scenario_traces)
+    for owner in (*calc_owners_by_id.values(), *scen_owners_by_id.values()):
+        if owner != "*":
+            known_tickers.add(owner)
+
     memory_pools_by_badge, portfolio_pools_by_symbol = _collect_memory_and_portfolio_pools(
         recalled_memories, portfolio_snapshots
     )
@@ -1506,9 +1659,31 @@ def verify_numeric_claims_against_evidence(
 
     brand_to_owner = _extract_subsidiary_brand_owners(graph_hops)
 
+    def _select_trace_pool(
+        *,
+        trace_ids: Sequence[str],
+        pools_by_id: Mapping[str, Mapping[str, list[float]]],
+        owners_by_id: Mapping[str, str],
+        single_tk: str | None,
+        unit_class: str,
+    ) -> list[float]:
+        out: list[float] = []
+        for tid in trace_ids:
+            norm_id = tid.upper()
+            bucket = pools_by_id.get(norm_id)
+            if bucket is None:
+                continue
+            t_owner = owners_by_id.get(norm_id, "*")
+            if single_tk and t_owner != "*" and t_owner != single_tk:
+                continue
+            out.extend(_extract_bucket_values(bucket, unit_class))
+        return out
+
     def _select_pool(
         *,
         cited_cids: Sequence[str],
+        calc_ids: Sequence[str],
+        scen_ids: Sequence[str],
         seg_text: str,
         unit_class: str,
     ) -> list[float]:
@@ -1517,10 +1692,49 @@ def verify_numeric_claims_against_evidence(
             known_tickers,
             brand_to_owner=brand_to_owner,
         )
-        has_struct_badge = any(
-            tag in seg_text for tag in ("[TBL:", "[CALC-", "[KG:", "[SCR:")
-        )
+        has_other_struct_badge = bool(_NON_CALC_SCEN_STRUCT_BADGE_RE.search(seg_text))
+
+        # Strict provenance for pure [SCEN-n] clauses (never borrow factual pools!)
+        if scen_ids and not cited_cids and not calc_ids and not has_other_struct_badge:
+            return _select_trace_pool(
+                trace_ids=scen_ids,
+                pools_by_id=scen_pools_by_id,
+                owners_by_id=scen_owners_by_id,
+                single_tk=single_tk,
+                unit_class=unit_class,
+            )
+
+        # Strict provenance for pure [CALC-n] clauses (only that trace's result + inputs!)
+        if calc_ids and not cited_cids and not scen_ids and not has_other_struct_badge:
+            return _select_trace_pool(
+                trace_ids=calc_ids,
+                pools_by_id=calc_pools_by_id,
+                owners_by_id=calc_owners_by_id,
+                single_tk=single_tk,
+                unit_class=unit_class,
+            )
+
         out: list[float] = []
+        if scen_ids:
+            out.extend(
+                _select_trace_pool(
+                    trace_ids=scen_ids,
+                    pools_by_id=scen_pools_by_id,
+                    owners_by_id=scen_owners_by_id,
+                    single_tk=single_tk,
+                    unit_class=unit_class,
+                )
+            )
+        if calc_ids:
+            out.extend(
+                _select_trace_pool(
+                    trace_ids=calc_ids,
+                    pools_by_id=calc_pools_by_id,
+                    owners_by_id=calc_owners_by_id,
+                    single_tk=single_tk,
+                    unit_class=unit_class,
+                )
+            )
 
         if cited_cids:
             expanded_cids: list[str] = []
@@ -1550,19 +1764,21 @@ def verify_numeric_claims_against_evidence(
                             expanded_cids.append(sib_id)
             for cid in expanded_cids:
                 out.extend(_extract_bucket_values(section_typed[cid], unit_class))
-        else:
+        elif not calc_ids and not scen_ids:
             for tk, b in all_sections_by_ticker.items():
                 if single_tk and tk != "*" and tk != single_tk:
                     continue
                 out.extend(_extract_bucket_values(b, unit_class))
 
-        if has_struct_badge or not cited_cids or single_tk is not None:
+        if has_other_struct_badge or (not cited_cids and not calc_ids and not scen_ids):
             for tk, b in structured_by_ticker.items():
                 if single_tk and tk != "*" and tk != single_tk:
                     continue
                 out.extend(_extract_bucket_values(b, unit_class))
-        else:
-            for b in structured_by_ticker.values():
+        elif cited_cids and not calc_ids and not scen_ids:
+            for tk, b in structured_by_ticker.items():
+                if single_tk and tk != "*" and tk != single_tk:
+                    continue
                 out.extend(_extract_bucket_values(b, unit_class))
         return out
 
@@ -1588,6 +1804,7 @@ def verify_numeric_claims_against_evidence(
     blindspots: list[dict[str, str]] = []
     seen_unsupported_keys: set[str] = set()
     seen_uncited_sentences: set[str] = set()
+    seen_bad_trace_badges: set[str] = set()
 
     segments = [
         seg.strip()
@@ -1599,30 +1816,127 @@ def verify_numeric_claims_against_evidence(
     for seg in segments:
         if _ABSTENTION_PREFIX_RE.match(seg):
             continue
+
+        # Fail-closed check for nonexistent [SCEN-99] / [CALC-99] badges anywhere in the segment
+        seg_scen_ids = [s.upper() for s in _INLINE_SCEN_BADGE_RE.findall(seg)]
+        seg_calc_ids = [c.upper() for c in _INLINE_CALC_BADGE_RE.findall(seg)]
+        for sid in seg_scen_ids:
+            if sid not in scen_pools_by_id and sid not in seen_bad_trace_badges:
+                seen_bad_trace_badges.add(sid)
+                if len(blindspots) < max_blindspots:
+                    blindspots.append(
+                        {
+                            "code": "HALLUCINATED_SCENARIO_ID",
+                            "reason": (
+                                f"Mã kịch bản [{sid}] trong câu trả lời không khớp với kịch bản nào đã chạy."
+                            ),
+                            "scope": sid,
+                        }
+                    )
+        for cid_badge in seg_calc_ids:
+            if cid_badge not in calc_pools_by_id and cid_badge not in seen_bad_trace_badges:
+                seen_bad_trace_badges.add(cid_badge)
+                if len(blindspots) < max_blindspots:
+                    blindspots.append(
+                        {
+                            "code": "HALLUCINATED_CALC_ID",
+                            "reason": (
+                                f"Mã phép tính [{cid_badge}] trong câu trả lời không khớp với phép tính nào đã chạy."
+                            ),
+                            "scope": cid_badge,
+                        }
+                    )
+
         has_any_badge = bool(_ANY_EVIDENCE_BADGE_RE.search(seg))
         has_mem_or_port = bool(_INLINE_MEM_BADGE_RE.search(seg) or _INLINE_PORT_BADGE_RE.search(seg))
+        needs_clause_split = bool(
+            has_mem_or_port
+            or seg_scen_ids
+            or len(set(seg_calc_ids)) > 1
+            or (seg_calc_ids and bool(_INLINE_CITATION_BADGE_RE.search(seg) or _NON_CALC_SCEN_STRUCT_BADGE_RE.search(seg)))
+        )
 
-        if has_mem_or_port:
+        if needs_clause_split:
             eval_units = _split_sentence_into_badge_scoped_clauses(seg)
         else:
-            eval_units = [(seg, _INLINE_CITATION_BADGE_RE.findall(seg), [], [], bool(_FINANCIAL_BADGE_RE.search(seg)))]
+            eval_units = [
+                (
+                    seg,
+                    _INLINE_CITATION_BADGE_RE.findall(seg),
+                    [],
+                    [],
+                    bool(_FINANCIAL_BADGE_RE.search(seg)),
+                    seg_calc_ids,
+                    seg_scen_ids,
+                )
+            ]
 
         any_claim_in_seg: list[tuple[str, str, str, list[float]]] = []
         uncited_clause_claims: list[str] = []
-        for clause_text, clause_cids, clause_mids, clause_psyms, clause_has_fin in eval_units:
+        for (
+            clause_text,
+            clause_cids,
+            clause_mids,
+            clause_psyms,
+            clause_has_fin,
+            clause_calc_ids,
+            clause_scen_ids,
+        ) in eval_units:
             claims = _extract_claims_from_text(clause_text)
             if not claims:
                 continue
             any_claim_in_seg.extend(claims)
-            if has_mem_or_port and not (clause_cids or clause_mids or clause_psyms or clause_has_fin):
+            if has_mem_or_port and not (
+                clause_cids or clause_mids or clause_psyms or clause_has_fin or clause_calc_ids or clause_scen_ids
+            ):
                 uncited_clause_claims.append(claims[0][0])
 
             # Determine STRICT isolated pool for this clause:
             # - Clause with ONLY [MEM:*]/[PORT:*] (no financial badge) -> check ONLY that M#/PORT pool.
-            # - Clause with ANY financial badge ([C#]/[TBL]/[SCR]/[CALC]/[KG]) -> check ONLY financial pool.
-            use_mem_port_only = bool((clause_mids or clause_psyms) and not clause_has_fin and not clause_cids)
+            # - Clause with ONLY [SCEN-n] -> require conditional framing & check ONLY that SCEN-n pool.
+            # - Clause with ONLY [CALC-n] -> check ONLY that CALC-n trace's result + inputs pool.
+            use_mem_port_only = bool(
+                (clause_mids or clause_psyms)
+                and not clause_has_fin
+                and not clause_cids
+                and not clause_calc_ids
+                and not clause_scen_ids
+            )
+            pure_scenario_clause = bool(
+                clause_scen_ids
+                and not clause_cids
+                and not clause_calc_ids
+                and not _NON_CALC_SCEN_STRUCT_BADGE_RE.search(clause_text)
+            )
+            has_scenario_framing = bool(_SCENARIO_CUE_RE.search(clause_text) or _SCENARIO_CUE_RE.search(seg))
 
             for claim_text, unit, uclass, vals in claims:
+                if pure_scenario_clause and not has_scenario_framing:
+                    ckey = f"scen-framing:{claim_text.lower()}:{normalize_ws(clause_text)[:60]}"
+                    if ckey not in seen_unsupported_keys:
+                        seen_unsupported_keys.add(ckey)
+                        unsupported.append(
+                            {
+                                "claim_text": claim_text,
+                                "unit_class": uclass,
+                                "values": vals,
+                                "sentence_excerpt": normalize_ws(seg)[:180],
+                                "reason_code": "SCENARIO_WITHOUT_CONDITIONAL_FRAMING",
+                            }
+                        )
+                        if len(blindspots) < max_blindspots:
+                            blindspots.append(
+                                {
+                                    "code": "SCENARIO_WITHOUT_CONDITIONAL_FRAMING",
+                                    "reason": (
+                                        f"Số liệu kịch bản '{claim_text}' gắn {', '.join(clause_scen_ids)} "
+                                        "nhưng câu không nêu rõ từ khóa giả định/kịch bản ('giả định', 'kịch bản', 'nếu', 'độ nhạy')."
+                                    ),
+                                    "scope": "numeric_audit",
+                                }
+                            )
+                    continue
+
                 expanded_claim = list(vals)
                 if uclass == "MONETARY":
                     if unit in ("tỷ", "tỉ", "billion", "bn"):
@@ -1640,6 +1954,8 @@ def verify_numeric_claims_against_evidence(
                 else:
                     active_pool = _select_pool(
                         cited_cids=clause_cids,
+                        calc_ids=clause_calc_ids,
+                        scen_ids=clause_scen_ids,
                         seg_text=clause_text,
                         unit_class=uclass,
                     )

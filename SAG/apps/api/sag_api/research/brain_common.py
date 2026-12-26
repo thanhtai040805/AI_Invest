@@ -174,6 +174,7 @@ class SentenceStreamGate:
 
     valid_cid_ceiling: Callable[[], int]
     valid_calc_ids: Callable[[], set[str]] | None = None
+    valid_scen_ids: Callable[[], set[str]] | None = None
     valid_memory_ids: Callable[[], set[str]] | None = None
     valid_portfolio_symbols: Callable[[], set[str]] | None = None
     valid_session_ids: Callable[[], set[str]] | None = None
@@ -240,6 +241,7 @@ class SentenceStreamGate:
     def _sanitize_sentence(self, text: str) -> str:
         max_cid = max(0, int(self.valid_cid_ceiling()))
         allowed_calcs = set(self.valid_calc_ids()) if self.valid_calc_ids is not None else None
+        allowed_scens = set(self.valid_scen_ids()) if self.valid_scen_ids is not None else None
         allowed_mems = set(self.valid_memory_ids()) if self.valid_memory_ids is not None else set()
         allowed_ports = (
             {str(s).strip().upper() for s in self.valid_portfolio_symbols() if str(s).strip()}
@@ -259,6 +261,12 @@ class SentenceStreamGate:
             if allowed_calcs is None or cid in allowed_calcs:
                 return match.group(0)
             return ""
+
+        def _check_scen(match: re.Match[str]) -> str:
+            sid = match.group(1)
+            if allowed_scens is None or sid in allowed_scens:
+                return match.group(0)
+            return f"[{sid} UNVERIFIED_CLAIM]"
 
         def _check_mem(match: re.Match[str]) -> str:
             mid = match.group(1)
@@ -280,6 +288,7 @@ class SentenceStreamGate:
 
         out = _INLINE_C_BADGE_RE.sub(_check_c, text)
         out = _INLINE_CALC_BADGE_RE.sub(_check_calc, out)
+        out = _INLINE_SCEN_BADGE_RE.sub(_check_scen, out)
         out = _INLINE_MEM_BADGE_RE.sub(_check_mem, out)
         out = _INLINE_PORT_BADGE_RE.sub(_check_port, out)
         out = _INLINE_SESS_BADGE_RE.sub(_check_sess, out)
@@ -351,7 +360,8 @@ class AgentTurnOutcome:
 
 
 _STAGE7_BADGE_STRIP_RE = re.compile(
-    r"\[(?:C\d+(?:\s+UNVERIFIED_CLAIM)?|TBL:[^\]]+|CALC-\d+|SCEN-\d+|KG:[^\]]+|SCR:[^\]]+|"
+    r"\[(?:C\d+(?:\s+UNVERIFIED_CLAIM)?|TBL:[^\]]+|CALC-\d+(?:\s+UNVERIFIED_CLAIM)?|"
+    r"SCEN-\d+(?:\s+UNVERIFIED_CLAIM)?|KG:[^\]]+|SCR:[^\]]+|"
     r"MEM:[^\]]+|PORT:[^\]]+|NEWS-\d+)\]"
 )
 _CLAUSE_SPLIT_RE = re.compile(r"(?<=[.;!?])\s+|;\s*")

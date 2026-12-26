@@ -161,6 +161,24 @@ export interface CalculatorTrace {
   formatted: string
 }
 
+export interface ScenarioAssumption {
+  name: string
+  value: number
+  rationale: string
+}
+
+export interface ScenarioTrace {
+  scen_id: string
+  ticker?: string | null
+  formula: string
+  description?: string
+  inputs: Record<string, CalculatorTraceInputRecord> | Array<CalculatorTraceInputRecord & { name: string }>
+  assumptions: ScenarioAssumption[]
+  result?: number | null
+  formatted: string
+  format_style?: string | null
+}
+
 export interface GraphHop {
   layer?: "MACRO" | "VALUE_CHAIN" | "TRUE_PEER" | string
   src_label?: string
@@ -419,6 +437,7 @@ export interface ResearchChatMetadata {
   research_brief?: ResearchBriefSummary | null
   verdict_cards?: VerdictCardSummary[]
   calculator_traces?: CalculatorTrace[]
+  scenario_traces?: ScenarioTrace[]
   graph_hops?: GraphHop[]
   discrepancy_alerts?: DiscrepancyAlert[]
   declared_blindspots?: Array<DeclaredBlindspot | string>
@@ -1053,7 +1072,7 @@ export function extractFollowUpSuggestions(markdown: string): {
     if (!bullet) continue
     const cleanPrompt = bullet[1]
       .replace(/\*\*/g, "")
-      .replace(/`?\[(C\d+|CALC-\d+|TBL:[^\]]+|SCR:[^\]]+|KG:[^\]]+|MEM:[^\]]+)\]`?/gi, "")
+      .replace(/`?\[(C\d+|CALC-\d+|SCEN-\d+|TBL:[^\]]+|SCR:[^\]]+|KG:[^\]]+|MEM:[^\]]+)\]`?/gi, "")
       .replace(/\(\s*\)/g, "")
       .replace(/^["“”'‘’]+|["“”'‘’]+$/g, "")
       .replace(/\s+/g, " ")
@@ -1074,6 +1093,14 @@ export function extractFollowUpSuggestions(markdown: string): {
 
 const CALC_METRIC_LABELS_VI: Record<string, string> = {
   // Corporate IS / BS / CF
+  gpm: "Biên lợi nhuận gộp (GPM)",
+  npm: "Biên lợi nhuận ròng (NPM)",
+  rev_yoy: "Tăng trưởng Doanh thu YoY",
+  npat_yoy: "Tăng trưởng LNST YoY",
+  nim_proxy: "NIM proxy (NII×4/Tổng TS)",
+  cir: "CIR (Chi phí HĐ/TOI)",
+  credit_cost: "Chi phí tín dụng",
+  nii_yoy: "Tăng trưởng NII YoY",
   revenue_net: "Doanh thu thuần",
   gross_profit: "Lợi nhuận gộp",
   operating_profit: "LN từ HĐKD",
@@ -1234,6 +1261,9 @@ export function getCalcSourceBanner(formula?: string): {
   if (f === "fact_sheet" || f === "fact_sheet_slice") {
     return { isInternalCode: true, label: "Dữ liệu BCTC chuẩn hóa theo kỳ" }
   }
+  if (f === "quarterly_derived_series" || f === "quarterly_bank_derived_series") {
+    return { isInternalCode: true, label: "Chuỗi tỷ số biên lợi nhuận & tăng trưởng dẫn xuất theo quý" }
+  }
   if (f.startsWith("CORE_DB:macro_indicators")) {
     return { isInternalCode: true, label: "Dữ liệu vĩ mô & chế độ thị trường PIT" }
   }
@@ -1382,7 +1412,11 @@ export function pivotFactSheetInputs(
     })
   }
 
-  const isExplicitFactSheet = formula === "fact_sheet" || formula === "fact_sheet_slice"
+  const isExplicitFactSheet =
+    formula === "fact_sheet" ||
+    formula === "fact_sheet_slice" ||
+    formula === "quarterly_derived_series" ||
+    formula === "quarterly_bank_derived_series"
   if (!isExplicitFactSheet && (parsed.length < 4 || parsed.length / inputs.length < 0.8)) {
     return null
   }

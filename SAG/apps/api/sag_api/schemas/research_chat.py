@@ -161,6 +161,24 @@ class CalculatorTraceItem(BaseModel):
     formatted: str
 
 
+class ScenarioAssumptionItem(BaseModel):
+    name: str
+    value: float
+    rationale: str
+
+
+class ScenarioTraceItem(BaseModel):
+    scen_id: str
+    ticker: str | None = None
+    formula: str
+    description: str
+    inputs: dict[str, Any] = Field(default_factory=dict)
+    assumptions: list[ScenarioAssumptionItem] = Field(default_factory=list)
+    result: float | None = None
+    formatted: str
+    format_style: str | None = None
+
+
 class GraphHopItem(BaseModel):
     layer: Literal["MACRO", "VALUE_CHAIN", "TRUE_PEER"]
     src_label: str
@@ -254,6 +272,7 @@ class ResearchChatMetadata(BaseModel):
     story_workspace: dict[str, Any] | None = None
     verdict_cards: list[dict[str, Any]] = Field(default_factory=list)
     calculator_traces: list[CalculatorTraceItem] = Field(default_factory=list)
+    scenario_traces: list[ScenarioTraceItem] = Field(default_factory=list)
     graph_hops: list[GraphHopItem] = Field(default_factory=list)
     discrepancy_alerts: list[DiscrepancyAlertItem] = Field(default_factory=list)
     declared_blindspots: list[DeclaredBlindspotItem] = Field(default_factory=list)

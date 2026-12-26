@@ -30,13 +30,14 @@ export function EvidenceInspector({
     ? metadata.screening_results
     : []
   const calculators = Array.isArray(metadata?.calculator_traces) ? metadata.calculator_traces : []
+  const scenarios = Array.isArray(metadata?.scenario_traces) ? metadata.scenario_traces : []
   const graphHops = Array.isArray(metadata?.graph_hops) ? metadata.graph_hops : []
   const expandedTickers = Array.isArray(metadata?.expanded_tickers)
     ? metadata.expanded_tickers
     : []
 
   const tablesAndCalcsCount =
-    tables.length + calculators.length + (screeningResults.length > 0 ? 1 : 0)
+    tables.length + calculators.length + scenarios.length + (screeningResults.length > 0 ? 1 : 0)
 
   const tabs: Array<{
     id: InspectorTabId
@@ -145,6 +146,7 @@ export function EvidenceInspector({
           <InspectorTablesCalcTab
             tables={tables}
             calculators={calculators}
+            scenarios={scenarios}
             screeningResults={screeningResults}
             focus={focus}
           />
