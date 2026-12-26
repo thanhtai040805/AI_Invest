@@ -1,7 +1,6 @@
-"""Unified Adaptive Brain v1.0 (`ARCH_U+`) — Single-Head Bounded Research Orchestrator.
+"""Unified Adaptive Brain — Single-Head Bounded Research Orchestrator.
 
-Implements the empirically verified 7-Step Problem-Solving Architecture (`111` live DeepSeek-V4-Flash
-controlled trials: PILOT_24, E3, E2, E4, E4b) mapped cleanly onto the 5 Groups · 18 Skills · 65 Sub-skills:
+Implements the bounded 7-Step Problem-Solving Architecture mapped cleanly onto enterprise analysis skills:
 - Step 2 (0-Token Pre-Turn Hydrator): SQL/PIT facts + `EnterpriseUnderstandingWorkspace` +
   `<SELECTED_EXCERPT>` (`E4.3`) + `PIT Document Manifest` + Conservative 0-Token High-Confidence Skill Pre-Router.
 - Vertical Axis (`LiveWorkingState`): 5-slot intra-turn metacognitive ledger updated in Python after
@@ -46,9 +45,7 @@ from sag_api.research.agent_runner import (
     strip_reasoning_tags,
 )
 from sag_api.research.skill_catalog import (
-    load_method_card,
     render_skill_index_prompt,
-    route_high_confidence_method_zero_token,
 )
 from sag_api.research.tools.context import ResearchToolContext, coerce_str_list, is_strict_int
 from sag_api.research.tools.research_tools import build_unified_brain_tools
@@ -145,7 +142,7 @@ _UNIFIED_SYSTEM_CORE = (
     "Bạn là Chuyên Viên Phân Tích Doanh Nghiệp Cao Cấp của AIInvest (Unified Adaptive Brain v1.1) "
     "chuyên mổ xẻ bản chất kinh doanh doanh nghiệp niêm yết Việt Nam (VAS).\n\n"
     "1. ĐẢO CỰC TƯ DUY — CÂU CHUYỆN DOANH NGHIỆP LÀ NHÂN VẬT CHÍNH, CON SỐ LÀ BẰNG CHỨNG (STORY-FIRST):\n"
-    "   - Khi người dùng hỏi mở về một doanh nghiệp (VD 'Phân tích MWG', 'Tìm hiểu HPG'):\n"
+    "   - Khi người dùng hỏi mở về một doanh nghiệp:\n"
     "     + TUYỆT ĐỐI KHÔNG viết khuôn mẫu báo cáo giáo khoa 7 mục kiểu ChatGPT "
     "(I. Tổng quan -> II. KQKD -> III. Từng mảng -> IV. Cơ cấu tài chính -> V. Chiến lược -> VI. Rủi ro -> VII. Tổng kết) "
     "và TUYỆT ĐỐI KHÔNG rải 4–6 bảng chỉ số rời rạc vô hồn!\n"
@@ -175,7 +172,7 @@ _UNIFIED_SYSTEM_CORE = (
     "tồn kho DIO, biên theo quý, kế hoạch mở rộng) với thuyết minh chi tiết để giải mã cơ chế thật.\n\n"
     "2. TRUNG THỰC TUYỆT ĐỐI VỚI CĂN CỨ (ZERO-HALLUCINATION & PIT):\n"
     "   - Mọi con số, phép tính và nhận định phải bám sát dữ liệu PIT trên bàn hoặc kết quả công cụ trong lượt này.\n"
-    "   - TUYỆT ĐỐI KHÔNG bịa số, KHÔNG tự đặt hằng số giả định ngoài nguồn (như tự chọn biên lợi nhuận 2,5%–4,5% "
+    "   - TUYỆT ĐỐI KHÔNG bịa số, KHÔNG tự đặt hằng số giả định ngoài nguồn (như tự chọn biên lợi nhuận "
     "hay hệ số chia tùy ý), KHÔNG tự chia nhẩm % hay viết 'gấp ~X lần' nếu chưa có sẵn trong `[CALC-#]` hoặc `[C#]`.\n"
     "   - Gắn mã nguồn `[C#]`, `[CALC-#]`, `[TBL:...]` có thật ngay sau số liệu trọng yếu. "
     "CHỈ dùng `[C#]` khi khối trích đoạn `[C#]` đó thực sự xuất hiện trong ngữ cảnh; số lấy từ `<CORE_FINANCIAL_SNAPSHOT>` "
@@ -287,10 +284,10 @@ def resolve_initial_thinking_mode(
         return True, "counter_argument"
     if pre_method_id:
         return True, f"pre_method:{pre_method_id}"
-    if task_action in {"fact_lookup", "screening_ranking"}:
-        return False, "narrow_fact_lookup"
     if has_selected_excerpt:
         return True, "selected_excerpt"
+    if task_action in {"fact_lookup", "screening_ranking"}:
+        return False, "narrow_fact_lookup"
     if _DEEP_ANALYTICAL_CUE_RE.search(query or "") or _MACRO_CUE_RE.search(query or ""):
         return True, "analytical_cue"
     return False, "default_fast"
@@ -1416,11 +1413,7 @@ async def run_unified_adaptive_turn(
 
     eu_block = ws.render_prompt_block(selected_excerpt=ctx.selected_excerpt)
     route_task_action = str(route_decision.get("task_action") or "").strip().lower()
-    pre_method_prelim = route_high_confidence_method_zero_token(
-        query=query,
-        on_desk_vars=None,
-        on_desk_text=eu_block,
-    )
+    pre_method_prelim = None
     # Preliminary light check so narrow fact lookups & buy/sell boundaries skip heavy risk/footprint DB prefetch!
     thinking_prelim, trigger_prelim = resolve_initial_thinking_mode(
         query=query,
@@ -1437,16 +1430,8 @@ async def run_unified_adaptive_turn(
         light_mode=prelim_light_mode,
     )
 
-    pre_method_id = pre_method_prelim or (
-        None
-        if is_buy_sell_boundary
-        else route_high_confidence_method_zero_token(
-            query=query,
-            on_desk_vars=None,
-            on_desk_text=f"{eu_block}\n{core_snapshot_block[:1200]}",
-        )
-    )
-    pre_method_block = load_method_card(pre_method_id) if pre_method_id else ""
+    pre_method_id = None
+    pre_method_block = ""
 
     # ── Tier-1 Thinking Gate (Decision Router + Query Complexity, 0 extra LLM tokens) ──
     thinking_active, thinking_trigger = resolve_initial_thinking_mode(

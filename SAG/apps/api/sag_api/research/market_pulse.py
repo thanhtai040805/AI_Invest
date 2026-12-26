@@ -623,12 +623,7 @@ async def _load_pit_subsidiary_summary(
                             "banle",
                             "duoc",
                             "taichinh",
-                            "erablue",
-                            "bachhoaxanh",
-                            "thegioididong",
                             "dienmay",
-                            "ankhang",
-                            "longchau",
                         )
                     )
                 )

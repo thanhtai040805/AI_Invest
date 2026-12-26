@@ -15,10 +15,16 @@ import argparse
 import asyncio
 import json
 import sys
+from pathlib import Path
+from typing import Any
 
-from sag_api.core.config import settings
-from sag_api.core.db import SessionLocal
-from sag_api.core.logging import get_logger
+_APP_ROOT = Path(__file__).resolve().parent.parent
+if str(_APP_ROOT) not in sys.path:
+    sys.path.insert(0, str(_APP_ROOT))
+
+from sag_api.core.config import settings  # noqa: E402
+from sag_api.core.db import SessionLocal  # noqa: E402
+from sag_api.core.logging import get_logger  # noqa: E402
 
 log = get_logger("sag_ops")
 
@@ -114,6 +120,141 @@ def run_cache_status() -> None:
     print(json.dumps(status, indent=2))
 
 
+async def run_rebuild_foundation_graph(
+    *,
+    tickers: list[str] | None = None,
+    rebuild_all: bool = False,
+    tenant_id: str | None = None,
+    dry_run: bool = False,
+    session_factory: Any = None,
+) -> dict[str, Any]:
+    """Rebuild KnowledgeUnit epistemic profiles + foundation graph edges (`0` OCR, `0` embedding, `0` LLM).
+
+    Reuses stored `KnowledgeUnit.features_json["dense"]` vectors so no external API calls occur.
+    When `dry_run=True`, computes before/after edge counts inside a rolled-back transaction (0 DB writes).
+    """
+    from sqlalchemy import func, select
+
+    from sag_api.db.models import Document, DocumentVersion, KnowledgeGraphBuild, KnowledgeUnitEdge
+    from sag_api.services.knowledge_service import (
+        build_financial_knowledge_config,
+        persist_project_foundation_graph,
+        rebuild_knowledge_version,
+    )
+
+    if not rebuild_all and not tickers:
+        raise ValueError("Must specify either --tickers or --all")
+
+    normalized_tickers = sorted({t.strip().upper() for t in (tickers or []) if t and t.strip()})
+    sf = session_factory if session_factory is not None else SessionLocal
+    cfg = build_financial_knowledge_config()
+
+    async with sf() as discover_session:
+        stmt = (
+            select(Document.tenant_id, Document.project_id)
+            .join(DocumentVersion, DocumentVersion.document_id == Document.id)
+            .where(
+                Document.is_active.is_(True),
+                DocumentVersion.search_status.in_(("READY", "SEARCH_READY")),
+            )
+            .distinct()
+            .order_by(Document.tenant_id, Document.project_id)
+        )
+        if tenant_id:
+            stmt = stmt.where(Document.tenant_id == tenant_id.strip())
+        if normalized_tickers:
+            stmt = stmt.where(Document.project_id.in_(normalized_tickers))
+        targets = [(str(tid), str(pid)) for tid, pid in (await discover_session.execute(stmt)).all() if tid and pid]
+
+    reports: list[dict[str, Any]] = []
+    for tid, pid in targets:
+        async with sf() as session:
+            edges_before = int(
+                await session.scalar(
+                    select(func.count())
+                    .select_from(KnowledgeUnitEdge)
+                    .join(KnowledgeGraphBuild, KnowledgeGraphBuild.id == KnowledgeUnitEdge.build_id)
+                    .where(
+                        KnowledgeGraphBuild.tenant_id == tid,
+                        KnowledgeGraphBuild.project_id == pid,
+                    )
+                )
+                or 0
+            )
+            ver_ids = list(
+                (
+                    await session.scalars(
+                        select(DocumentVersion.id)
+                        .join(Document, Document.id == DocumentVersion.document_id)
+                        .where(
+                            Document.tenant_id == tid,
+                            Document.project_id == pid,
+                            Document.is_active.is_(True),
+                            DocumentVersion.search_status.in_(("READY", "SEARCH_READY")),
+                        )
+                        .order_by(DocumentVersion.id)
+                    )
+                ).all()
+            )
+            units_rebuilt = 0
+            versions_rebuilt = 0
+            for vid in ver_ids:
+                units = await rebuild_knowledge_version(session, str(vid), cfg)
+                ver_row = await session.get(DocumentVersion, str(vid))
+                if ver_row is not None:
+                    ver_row.knowledge_status = "DATA_READY"
+                units_rebuilt += len(units)
+                versions_rebuilt += 1
+            await session.flush()
+
+            build = await persist_project_foundation_graph(
+                session,
+                tenant_id=tid,
+                project_id=pid,
+                config=cfg,
+            )
+            build_id = str(build.id) if build is not None else None
+            edges_after = (
+                int(
+                    await session.scalar(
+                        select(func.count())
+                        .select_from(KnowledgeUnitEdge)
+                        .where(KnowledgeUnitEdge.build_id == build_id)
+                    )
+                    or 0
+                )
+                if build_id is not None
+                else 0
+            )
+
+            if dry_run:
+                await session.rollback()
+            else:
+                await session.commit()
+
+            reports.append(
+                {
+                    "tenant_id": tid,
+                    "project_id": pid,
+                    "versions_rebuilt": versions_rebuilt,
+                    "units_rebuilt": units_rebuilt,
+                    "edges_before": edges_before,
+                    "edges_after": edges_after,
+                    "build_id": build_id,
+                    "dry_run": dry_run,
+                }
+            )
+
+    return {
+        "status": "success",
+        "dry_run": dry_run,
+        "projects_processed": len(reports),
+        "total_edges_before": sum(r["edges_before"] for r in reports),
+        "total_edges_after": sum(r["edges_after"] for r in reports),
+        "projects": reports,
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="SAG Operations & Disaster Recovery CLI Tool")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -129,6 +270,16 @@ def main() -> None:
 
     subparsers.add_parser("cache-status", help="Inspect this CLI process's in-memory route decision cache")
 
+    fg_parser = subparsers.add_parser(
+        "rebuild-foundation-graph",
+        help="Rebuild KnowledgeUnit epistemic profiles and foundation graph edges (0 OCR, 0 embedding, 0 LLM)",
+    )
+    scope_group = fg_parser.add_mutually_exclusive_group(required=True)
+    scope_group.add_argument("--tickers", nargs="+", help="One or more ticker symbols (space or comma separated)")
+    scope_group.add_argument("--all", action="store_true", dest="rebuild_all", help="Rebuild all active tickers")
+    fg_parser.add_argument("--tenant-id", default=None, help="Optional tenant ID filter")
+    fg_parser.add_argument("--dry-run", action="store_true", help="Compute edge deltas without committing DB writes")
+
     args = parser.parse_args()
 
     success = True
@@ -138,6 +289,19 @@ def main() -> None:
         success = asyncio.run(run_rollback_tree(args.project_id, args.target_version))
     elif args.command == "cache-status":
         run_cache_status()
+    elif args.command == "rebuild-foundation-graph":
+        flat_tickers: list[str] = []
+        for item in args.tickers or []:
+            flat_tickers.extend(part.strip() for part in str(item).split(",") if part.strip())
+        result = asyncio.run(
+            run_rebuild_foundation_graph(
+                tickers=flat_tickers or None,
+                rebuild_all=bool(args.rebuild_all),
+                tenant_id=args.tenant_id,
+                dry_run=bool(args.dry_run),
+            )
+        )
+        print(json.dumps(result, indent=2, ensure_ascii=False))
 
     if not success:
         sys.exit(1)

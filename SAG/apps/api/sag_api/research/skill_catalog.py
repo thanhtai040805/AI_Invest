@@ -8,18 +8,13 @@ Implements the 10 compact (~380-480 char) Group C analytical method cards coveri
 - C4: `jv_ownership_and_breakeven`, `debt_leverage_and_coverage`
 - C5: `conditional_threshold_and_comparison`
 
-Design rules validated by Experiment E2 & E4b:
-1. Never inject wrong-topic cards (E2 proved irrelevant cards actively harm accuracy).
-2. `route_high_confidence_method_zero_token` attaches at most 1 card ONLY on 100%-clear structural triggers.
-3. For all nuanced or mid-turn discoveries, the Unified Adaptive Brain pulls cards on demand via
-   `load_analysis_method(method_id)`.
+Design rules:
+1. Never inject wrong-topic cards unconditionally.
+2. Method cards describe general financial-analysis accounting mechanics without company-specific literals.
 """
 
 from __future__ import annotations
 
-import re
-import unicodedata
-from collections.abc import Mapping
 from dataclasses import dataclass
 
 
@@ -132,7 +127,7 @@ SKILL_CATALOG: dict[str, AnalysisMethodCard] = {
             '<METHOD_CARD id="jv_ownership_and_breakeven" skill="C4">\n'
             "- RANH GIỚI PHÁP NHÂN: Công ty liên doanh/liên kết (<50% sở hữu) hạch toán theo phương pháp vốn chủ sở hữu: "
             "chỉ ghi nhận tỷ lệ % lợi nhuận/lỗ vào dòng Lãi/lỗ từ LDLK, KHÔNG hợp nhất doanh thu hay 100% lợi nhuận như công ty con.\n"
-            "- KỶ LUẬT D1: TUYỆT ĐỐI KHÔNG tự giả định biên lợi nhuận mục tiêu (như 2,5%–4,5%) khi báo cáo không công bố. "
+            "- KỶ LUẬT D1: TUYỆT ĐỐI KHÔNG tự giả định biên lợi nhuận mục tiêu khi báo cáo không công bố. "
             "Chỉ rõ biến còn thiếu (lãi tuyệt đối, biên mục tiêu, vốn góp mở rộng), và đính chính thẳng nếu nhận định cũ xếp hạng vượt căn cứ.\n"
             "</METHOD_CARD>"
         ),
@@ -165,11 +160,6 @@ SKILL_CATALOG: dict[str, AnalysisMethodCard] = {
 }
 
 
-def _fold_ascii(text: str) -> str:
-    s = unicodedata.normalize("NFD", str(text or "")).replace("đ", "d").replace("Đ", "d")
-    return re.sub(r"\s+", " ", s.encode("ascii", "ignore").decode("ascii").lower()).strip()
-
-
 def load_method_card(method_id: str) -> str:
     card = SKILL_CATALOG.get(str(method_id or "").strip())
     if card is None:
@@ -183,57 +173,3 @@ def render_skill_index_prompt() -> str:
     for cid, card in SKILL_CATALOG.items():
         lines.append(f"- `{cid}` ({card.skill_code}): {card.index_hint}")
     return "\n".join(lines)
-
-
-def route_high_confidence_method_zero_token(
-    *,
-    query: str,
-    on_desk_vars: Mapping[str, float] | None = None,
-    on_desk_text: str = "",
-) -> str | None:
-    """Conservative 0-token Pre-Router: returns at most 1 method_id ONLY on 100%-unambiguous structural signals.
-
-    Per Experiment E2, a wrong-topic method card degrades accuracy, so whenever unsure return `None`
-    and let the Unified Adaptive Brain pull the exact card mid-turn via `load_analysis_method`.
-    """
-    q = _fold_ascii(query)
-    desk = _fold_ascii(on_desk_text)
-    vars_map = on_desk_vars or {}
-
-    # 1. Growth contribution vs revenue share (e.g., HPG S2: "ty trong ... thap ... phan lon muc tang")
-    if (
-        ("ty trong" in q or "ti trong" in q)
-        and any(k in q for k in ("muc tang", "tang truong", "dong gop", "phan lon"))
-        and not any(k in q for k in ("bien gop", "bien loi nhuan", "mix shift", "noi tai tung mang"))
-    ):
-        return "growth_contribution_vs_share"
-
-    # 2. Mix-shift gross/operating margin trap (e.g., S4: margin + segment share change)
-    if (
-        any(k in q for k in ("bien gop", "bien loi nhuan", "gross margin"))
-        and any(k in q for k in ("ty trong", "ti trong", "co cau", "mix shift"))
-    ):
-        return "mix_shift_margin"
-
-    # 3. JV / equity-method ownership < 50% compared against consolidated subsidiary profit (e.g., MWG EraBlue S5)
-    has_jv_stake_var = any(
-        ("stake" in k.lower() or "jv" in k.lower() or "ownership" in k.lower()) and 0.0 < float(v) < 0.50
-        for k, v in vars_map.items()
-        if isinstance(v, (int, float))
-    )
-    if (has_jv_stake_var or ("lien doanh" in desk and "45%" in desk)) and any(
-        k in q for k in ("loi nhuan", "dong luc", "dong gop", "lien doanh", "erablue")
-    ):
-        return "jv_ownership_and_breakeven"
-
-    # 4. Organic vs M&A acquisition bridge
-    if any(k in q for k in ("m&a", "thau tom", "mua lai", "hop nhat moi", "tang truong noi tai", "organic")) and any(
-        k in desk for k in ("m&a", "thau tom", "cong ty con moi mua", "hop nhat kinh doanh")
-    ):
-        return "organic_vs_acquisition_bridge"
-
-    # 5. One-off gain / period & tax boundary
-    if any(k in q for k in ("bat thuong", "chuyen nhuong", "ban cong ty con", "ban tai san", "loi nhuan loi", "one-off")):
-        return "oneoff_tax_and_period_boundary"
-
-    return None

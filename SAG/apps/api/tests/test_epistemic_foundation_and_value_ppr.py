@@ -1,11 +1,17 @@
-"""TDD Suite for V3 Epistemic Foundation, Bipartite Upgrade Graph & Value-Gradient PPR."""
+"""TDD Suite for V3 Epistemic Foundation, Bipartite Upgrade Graph, Value-Gradient PPR & Graph Rebuild CLI.
+
+Uses neutral synthetic corporate fixtures (`AAA`, `BBB`, synthetic entities) so tests verify
+universal epistemic mechanisms rather than company-specific benchmark answers.
+"""
 
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from sag_api.db.base import Base
@@ -13,6 +19,8 @@ from sag_api.db.models import (
     CanonicalBlock,
     Document,
     DocumentVersion,
+    KnowledgeGraphBuild,
+    KnowledgeUnitEdge,
     Source,
     SourceProjectMapping,
 )
@@ -37,12 +45,12 @@ def _utc(y: int, m: int, d: int) -> datetime:
 
 
 def test_l1_discourse_state_machine_handles_ocr_typos_bilingual_questions_and_noise() -> None:
-    """Verify:
-    1) OCR-glitched reply headers (`Trà lòi:`, `Ông Truong Gia Bình cho biết:`) inherit `Toshikazu Nambu`
-       and `Nhật Bản` from Question 1 under one shared `discourse_id`.
-    2) Bilingual English Question (`Question 11: ... Masterise ...`) passes `Masterise` onto the
-       Vietnamese `Trả lời:` block while marking the duplicate English block itself as `Tier 0` noise.
-    3) Ballot tallying (`99,9245%`), hypothetical ESOP (`ông Nguyễn Văn A`), and PR awards score `Tier 0`.
+    """Verify generic epistemic discourse mechanics on neutral synthetic corporate fixtures:
+    1) OCR-glitched reply headers (`Trà lòi:`, `Ông ... cho biết:`) inherit proper anchors and facets
+       from Question 1 under one shared `discourse_id`.
+    2) Bilingual English Question passes entity anchors onto the Vietnamese `Trả lời:` block while
+       marking the duplicate English block itself as `Tier 0` noise.
+    3) Ballot tallying, hypothetical ESOP examples, and generic VAS policy boilerplate are isolated.
     """
     blocks = [
         SimpleNamespace(
@@ -51,8 +59,8 @@ def test_l1_discourse_state_machine_handles_ocr_typos_bilingual_questions_and_no
             block_type="paragraph",
             section_path="AGM > IV. THẢO LUẬN",
             normalized_text=(
-                "Câu hỏi số 1: Tôi đánh giá rất cao việc đề cử ông Toshikazu Nambu vào HĐQT FPT. "
-                "Ban lãnh đạo kỳ vọng gì vào việc ký kết những hợp đồng lớn tại Nhật Bản?"
+                "Câu hỏi số 1: Cổ đông đánh giá cao việc đề cử ông Kenji Sato vào HĐQT AAA. "
+                "Ban lãnh đạo kỳ vọng gì vào việc ký kết các hợp đồng lớn tại thị trường nước ngoài?"
             ),
         ),
         SimpleNamespace(
@@ -61,9 +69,9 @@ def test_l1_discourse_state_machine_handles_ocr_typos_bilingual_questions_and_no
             block_type="paragraph",
             section_path="AGM > Trà lòi:",
             normalized_text=(
-                "Ông Phạm Minh Tuân cho biết: Khách Nhật hợp tác đầu tiên phải đủ tin cậy. "
-                "FPT có 1 thành viên HĐQT là đương kim PCT của Tập đoàn lớn nhất của Nhật là sự bảo chứng "
-                "giúp ký hợp đồng Chuyển đổi AI trọn gói."
+                "Ông Trần Minh Khôi cho biết: Khách hàng quốc tế hợp tác đầu tiên cần độ tin cậy. "
+                "AAA có 1 thành viên HĐQT giàu kinh nghiệm toàn cầu là sự bảo chứng giúp ký hợp đồng "
+                "chuyển đổi hệ thống trọn gói."
             ),
         ),
         SimpleNamespace(
@@ -73,7 +81,7 @@ def test_l1_discourse_state_machine_handles_ocr_typos_bilingual_questions_and_no
             section_path="AGM > Trà lòi:",
             normalized_text=(
                 "Question 11: In the context of credit growth limits, while demand for capital remains strong "
-                "for large-scale projects developed by Masterise, how does the Bank manage concentration risk "
+                "for large-scale projects developed by AlphaLandCorp, how does the bank manage concentration risk "
                 "and arrange funding for shareholders and corporate clients?"
             ),
         ),
@@ -83,8 +91,8 @@ def test_l1_discourse_state_machine_handles_ocr_typos_bilingual_questions_and_no
             block_type="paragraph",
             section_path="AGM > Trả lời:",
             normalized_text=(
-                "Thứ nhất, nguồn vốn và tỷ lệ đòn bẩy tài chính gần như thấp nhất thị trường, "
-                "Techcombank đẩy mạnh vai trò thu xếp vốn trái phiếu và thẩm định chặt chẽ."
+                "Thứ nhất, nguồn vốn và tỷ lệ đòn bẩy tài chính ở mức an toàn, "
+                "ngân hàng đẩy mạnh vai trò thu xếp vốn trái phiếu và thẩm định chặt chẽ."
             ),
         ),
         SimpleNamespace(
@@ -108,10 +116,10 @@ def test_l1_discourse_state_machine_handles_ocr_typos_bilingual_questions_and_no
 
     ctxs = build_document_discourse_contexts(blocks, version_id="ver-agm", sub_doc_slot="AGM_TARGETS")
 
-    # b1 and b2 share discourse_id and b2 inherits "Toshikazu Nambu"
+    # b1 and b2 share discourse_id and b2 inherits "Kenji Sato"
     assert ctxs["b1"].discourse_id == ctxs["b2"].discourse_id
     assert ctxs["b2"].discourse_role == "EXECUTIVE_ANSWER"
-    assert any("Toshikazu Nambu" in e for e in ctxs["b2"].inherited_entities)
+    assert any("Kenji Sato" in e for e in ctxs["b2"].inherited_entities)
     assert "F1_GROWTH_BACKLOG_MARKET" in ctxs["b2"].inherited_facets
 
     p_b2 = compute_epistemic_profile(
@@ -122,9 +130,9 @@ def test_l1_discourse_state_machine_handles_ocr_typos_bilingual_questions_and_no
     )
     assert p_b2["tier"] == 3 and p_b2["insight_score"] >= 0.88
 
-    # b3 (English question) is Tier 0 noise, YET b4 (Vietnamese reply) inherits "Masterise"!
+    # b3 (English question) is Tier 0 noise, YET b4 (Vietnamese reply) inherits "AlphaLandCorp"!
     assert ctxs["b3"].discourse_id == ctxs["b4"].discourse_id
-    assert any("Masterise" in e for e in ctxs["b4"].inherited_entities)
+    assert any("AlphaLandCorp" in e for e in ctxs["b4"].inherited_entities)
     p_b3 = compute_epistemic_profile(
         blocks[2].normalized_text, blocks[2].section_path, sub_doc_slot="AGM_TARGETS", discourse_ctx=ctxs["b3"]
     )
@@ -134,20 +142,14 @@ def test_l1_discourse_state_machine_handles_ocr_typos_bilingual_questions_and_no
     assert p_b3["tier"] == 0 and p_b3["insight_score"] == 0.0
     assert p_b4["tier"] == 3 and p_b4["insight_score"] >= 0.88
 
-    # Ballot tallying & hypothetical ESOP Nguyễn Văn A -> strictly Tier 0!
+    # Ballot tallying & hypothetical ESOP -> strictly Tier 0!
     p_b5 = compute_epistemic_profile(blocks[4].normalized_text, blocks[4].section_path, sub_doc_slot="AGM_TARGETS")
     p_b6 = compute_epistemic_profile(blocks[5].normalized_text, blocks[5].section_path, sub_doc_slot="AGM_TARGETS")
     assert p_b5["tier"] == 0 and p_b5["insight_score"] == 0.0
     assert p_b6["tier"] == 0 and p_b6["insight_score"] == 0.0
-    p_acb_ballot = compute_epistemic_profile(
-        "Tổng số phiếu không tham gia biểu quyết: 123.807.778 phiếu, chiếm 3,82% trên tổng số phiếu biểu quyết.",
-        "ACB AGM > BIÊN BẢN KIỂM PHIẾU",
-        sub_doc_slot="AGM_TARGETS",
-    )
-    assert p_acb_ballot["tier"] == 0 and p_acb_ballot["insight_score"] == 0.0
 
-    # Generic Note 2/3 VAS accounting-policy textbook text -> Tier 1 (NOT Tier 2/3 Story Spine!),
-    # while real Note 1 corporate ownership transfer (SCIC -> Bộ Công an, CV 1906) stays Tier 3!
+    # Generic Note 2/3 VAS accounting-policy textbook text -> Tier 1,
+    # while real Note 1 corporate ownership transfer stays Tier 3!
     p_note2_vas = compute_epistemic_profile(
         (
             "Những giao dịch làm thay đổi tỷ lệ sở hữu của Tập đoàn trong công ty con mà không dẫn đến "
@@ -161,8 +163,8 @@ def test_l1_discourse_state_machine_handles_ocr_typos_bilingual_questions_and_no
 
     p_note1_real = compute_epistemic_profile(
         (
-            "Ngày 16/07/2025, SCIC đã chuyển giao quyền đại diện chủ sở hữu phần vốn nhà nước (50,16%) "
-            "tại Công ty Cổ phần Viễn thông FPT về Bộ Công an theo Công văn số 1906/TTg-ĐMDN."
+            "Ngày 16/07/2025, cổ đông nhà nước đã chuyển giao quyền đại diện chủ sở hữu phần vốn (50,16%) "
+            "tại Công ty Cổ phần Hạ tầng AAA theo văn bản phê duyệt số 204/BTC."
         ),
         "Thuyết minh BCTC quý > 1. Thông tin khái quát > Cấu trúc Tập đoàn",
         sub_doc_slot="QUARTER_NOTES",
@@ -172,21 +174,12 @@ def test_l1_discourse_state_machine_handles_ocr_typos_bilingual_questions_and_no
 
 
 @pytest.mark.asyncio
-async def test_l2_bipartite_upgrade_graph_checksum_integrity_and_zero_hint_value_ppr(tmp_path) -> None:
-    """End-to-end verification of the core scientific breakthrough:
-    1) `rebuild_knowledge_version` + `persist_graph` + `verify_graph` passes 100% SHA-256 manifest checksums.
-    2) From a pure `QUARTER_NOTES` segment revenue node (`CNTT nước ngoài đạt 28.538 tỷ, +11,6%`),
-       `graph_payload` builds Bipartite Epistemic-Upgrade edges directly to `Toshikazu Nambu` (`AGM_TARGETS`)
-       and `xMainframe COBOL` (`BCTN_CORE`), while suppressing duplicate accounting definitions and ballot noise!
-    3) `propagate_epistemic_value_ppr` autonomously discovers `Toshikazu Nambu` and `xMainframe` WITHOUT
-       the seed node ever mentioning `"Nambu"`, `"Nhật Bản"`, or `"COBOL"`.
-    """
+async def test_l2_bipartite_upgrade_graph_checksum_integrity_and_value_ppr(tmp_path) -> None:
+    """Verify Bipartite Epistemic-Upgrade Graph & Value-Gradient PPR on neutral synthetic ticker `AAA`."""
     eng = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'epistemic_v3.db'}")
     async with eng.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     sf = async_sessionmaker(eng, expire_on_commit=False, class_=AsyncSession)
-
-    import hashlib
 
     def _blk(vid: str, ord_no: int, sec: str, txt: str) -> CanonicalBlock:
         return CanonicalBlock(
@@ -208,7 +201,7 @@ async def test_l2_bipartite_upgrade_graph_checksum_integrity_and_zero_hint_value
                 id="spm-v3",
                 source_id="src-v3",
                 organization_id="t1",
-                project_id="FPT",
+                project_id="AAA",
                 state="CONFIRMED",
                 mapping_version=1,
                 confirmed_at=_utc(2026, 1, 1),
@@ -221,7 +214,7 @@ async def test_l2_bipartite_upgrade_graph_checksum_integrity_and_zero_hint_value
                 Document(
                     id="doc-q3",
                     source_id="src-v3",
-                    project_id="FPT",
+                    project_id="AAA",
                     tenant_id="t1",
                     filename="q3.pdf",
                     storage_path="/q3.pdf",
@@ -230,7 +223,7 @@ async def test_l2_bipartite_upgrade_graph_checksum_integrity_and_zero_hint_value
                 Document(
                     id="doc-agm",
                     source_id="src-v3",
-                    project_id="FPT",
+                    project_id="AAA",
                     tenant_id="t1",
                     filename="agm.pdf",
                     storage_path="/agm.pdf",
@@ -239,7 +232,7 @@ async def test_l2_bipartite_upgrade_graph_checksum_integrity_and_zero_hint_value
                 Document(
                     id="doc-bctn",
                     source_id="src-v3",
-                    project_id="FPT",
+                    project_id="AAA",
                     tenant_id="t1",
                     filename="bctn.pdf",
                     storage_path="/bctn.pdf",
@@ -311,26 +304,24 @@ async def test_l2_bipartite_upgrade_graph_checksum_integrity_and_zero_hint_value
         await s.flush()
 
         blocks_all = [
-            # Q3: Accounting symptom (NO mention of Nambu, Japan, or COBOL!) + Echo clone definition
             _blk(
                 "ver-q3",
                 1,
                 "QUARTER_NOTES > 4. BÁO CÁO BỘ PHẬN",
-                "Doanh thu mảng Sản phẩm và dịch vụ CNTT nước ngoài 9 tháng 2026 đạt 28.538 tỷ đồng, tăng 11,59%.",
+                "Doanh thu mảng xuất khẩu thị trường nước ngoài 9 tháng 2026 đạt 12.500 tỷ đồng, tăng 14,2%.",
             ),
             _blk(
                 "ver-q3",
                 2,
                 "QUARTER_NOTES > 4. BÁO CÁO BỘ PHẬN",
-                "Sản phẩm và Dịch vụ CNTT nước ngoài: bao gồm hoạt động sản xuất phần mềm và cung cấp dịch vụ CNTT.",
+                "Hoạt động chính của Tập đoàn là cung cấp sản phẩm công nghiệp và dịch vụ kỹ thuật.",
             ),
             _blk(
                 "ver-q3",
                 3,
                 "QUARTER_NOTES > 4. BÁO CÁO BỘ PHẬN",
-                "Doanh thu mảng CNTT trong nước đạt 6.976,7 tỷ đồng, biên lợi nhuận bộ phận cải thiện mạnh +333 bps.",
+                "Doanh thu mảng nội địa đạt 4.200 tỷ đồng, biên lợi nhuận bộ phận cải thiện mạnh +280 bps.",
             ),
-            # AGM: Ballot noise + Nambu Q&A + Public-sector labor pricing Q&A
             _blk(
                 "ver-agm",
                 1,
@@ -341,52 +332,58 @@ async def test_l2_bipartite_upgrade_graph_checksum_integrity_and_zero_hint_value
                 "ver-agm",
                 2,
                 "AGM_TARGETS > IV. THẢO LUẬN",
-                "Câu hỏi số 1: Đề cử ông Toshikazu Nambu vào HĐQT FPT mang lại kỳ vọng gì cho các "
-                "hợp đồng lớn tại Nhật Bản?",
+                (
+                    "Câu hỏi số 1: Đề cử ông Kenji Sato vào HĐQT AAA mang lại kỳ vọng gì cho "
+                    "đơn hàng lớn tại thị trường nước ngoài?"
+                ),
             ),
             _blk(
                 "ver-agm",
                 3,
                 "AGM_TARGETS > Trà lòi:",
-                "Ông Phạm Minh Tuân cho biết: Thành viên HĐQT là đương kim PCT Tập đoàn lớn nhất của Nhật "
-                "là sự bảo chứng giúp FPT ký các hợp đồng lớn Chuyển đổi AI trọn gói; sáng 16/4 đón "
-                "30 doanh nghiệp Nhật Bản.",
+                (
+                    "Ông Trần Minh Khôi cho biết: Thành viên HĐQT quốc tế là sự bảo chứng giúp AAA "
+                    "ký các hợp đồng lớn trọn gói và tiếp đón 25 đối tác khách hàng quốc tế trong quý."
+                ),
             ),
             _blk(
                 "ver-agm",
                 4,
                 "AGM_TARGETS > IV. THẢO LUẬN",
-                "Câu hỏi số 6: Đánh giá biên lợi nhuận các dự án chuyển đổi số khu vực công theo Nghị quyết 57?",
+                "Câu hỏi số 6: Đánh giá biên lợi nhuận các dự án hạ tầng theo chính sách giá mới?",
             ),
             _blk(
                 "ver-agm",
                 5,
                 "AGM_TARGETS > Trà lòi:",
-                "Ông Nguyễn Thế Phương cho biết: Từ năm ngoái Chính phủ đã thay đổi cách tính đơn giá nhân "
-                "công thay vì tính theo lương cơ bản, nhờ đó biên lợi nhuận các dự án trong nước sắp tới "
-                "tốt hơn rất nhiều.",
+                (
+                    "Bà Lê Thu Hà cho biết: Cơ quan quản lý đã thay đổi cách tính đơn giá nhân công "
+                    "thay vì tính theo lương cơ bản, nhờ đó biên lợi nhuận các dự án nội địa cải thiện rõ rệt."
+                ),
             ),
-            # BCTN: xMainframe COBOL moat + 1.5B USD bookings
             _blk(
                 "ver-bctn",
                 1,
                 "BCTN_CORE > THÔNG ĐIỆP TỔNG GIÁM ĐỐC",
-                "Doanh thu ký mới khối Công nghệ vượt mốc 1,5 tỷ USD (40.636 tỷ đồng, tăng 23,2%), "
-                "số hợp đồng lớn trên 10 triệu USD tăng gấp đôi so với năm trước.",
+                (
+                    "Doanh thu ký mới mảng xuất khẩu vượt mốc 800 triệu USD (tăng 21,5%), "
+                    "số hợp đồng lớn trên 10 triệu USD tăng gấp đôi."
+                ),
             ),
             _blk(
                 "ver-bctn",
                 2,
                 "BCTN_CORE > CÔNG NGHỆ CHIẾN LƯỢC",
-                "Giải pháp AI xMainframe hỗ trợ phân tích và chuyển đổi hàng tỷ dòng mã COBOL di sản "
-                "sang mô hình dịch vụ quản trị trọn gói Managed Services giúp nâng biên lợi nhuận.",
+                (
+                    "Nền tảng tự động hóa LegacyCore hỗ trợ chuyển đổi hệ thống di sản sang mô hình "
+                    "dịch vụ trọn gói giúp tối ưu chi phí và nâng biên lợi nhuận."
+                ),
             ),
         ]
         s.add_all(blocks_all)
         await s.commit()
 
     cfg = build_financial_knowledge_config()
-    # Provide realistic gentle embeddings (moderate similarity across business units, high on clones)
     dense_map = {
         "ver-q3-b1": [0.85, 0.25, 0.10, 0.15],
         "ver-q3-b2": [0.84, 0.24, 0.11, 0.14],
@@ -421,12 +418,12 @@ async def test_l2_bipartite_upgrade_graph_checksum_integrity_and_zero_hint_value
     ballot_uid = next(u.id for u in all_units if "729 đại diện" in u.text)
     assert ballot_uid not in adj
 
-    # Seed ONLY on Q3 accounting segment nodes (`CNTT nước ngoài` + `CNTT trong nước`) — ZERO Nambu/COBOL hints!
-    seed_it_global = next(u.id for u in all_units if "28.538 tỷ" in u.text)
-    seed_it_dom = next(u.id for u in all_units if "6.976,7 tỷ" in u.text)
+    # Seed ONLY on Q3 accounting segment nodes
+    seed_export = next(u.id for u in all_units if "12.500 tỷ" in u.text)
+    seed_dom = next(u.id for u in all_units if "4.200 tỷ" in u.text)
 
     ranked = propagate_epistemic_value_ppr(
-        seed_unit_ids=[seed_it_global, seed_it_dom],
+        seed_unit_ids=[seed_export, seed_dom],
         units_by_id=units_by_id,
         adjacency=adj,
         max_hops=3,
@@ -434,18 +431,43 @@ async def test_l2_bipartite_upgrade_graph_checksum_integrity_and_zero_hint_value
     )
     discovered_texts = "\n".join(units_by_id[uid].text for _, _, uid in ranked)
 
-    # Autonomous discovery of ALL THREE hidden causal stories!
-    assert "30 doanh nghiệp Nhật Bản" in discovered_texts or "Toshikazu Nambu" in discovered_texts
-    assert "xMainframe" in discovered_texts or "1,5 tỷ USD" in discovered_texts
+    assert "25 đối tác khách hàng quốc tế" in discovered_texts or "Kenji Sato" in discovered_texts
+    assert "LegacyCore" in discovered_texts or "800 triệu USD" in discovered_texts
     assert "đơn giá nhân công" in discovered_texts
 
-    # And `select_company_story_spine` extracts clean orthogonal Tier-3 peaks with zero ballot/boilerplate noise
     spine = select_company_story_spine(all_units, max_peaks=5)
     spine_texts = "\n".join(u.text for u in spine)
     assert "729 đại diện" not in spine_texts
-    assert "bao gồm hoạt động sản xuất phần mềm" not in spine_texts
-    assert "30 doanh nghiệp Nhật Bản" in spine_texts
+    assert "cung cấp sản phẩm công nghiệp" not in spine_texts
+    assert "25 đối tác khách hàng quốc tế" in spine_texts
     assert "đơn giá nhân công" in spine_texts
+
+    # L2 seam test for `sag_ops.run_rebuild_foundation_graph` (dry-run writes 0 rows; live commits rebuilt graph)
+    from scripts.sag_ops import run_rebuild_foundation_graph
+
+    async with sf() as s:
+        builds_before = int(await s.scalar(select(func.count(KnowledgeGraphBuild.id))) or 0)
+        edges_before = int(await s.scalar(select(func.count()).select_from(KnowledgeUnitEdge)) or 0)
+
+    dry_res = await run_rebuild_foundation_graph(tickers=["AAA"], dry_run=True, session_factory=sf)
+    assert dry_res["status"] == "success"
+    assert dry_res["dry_run"] is True
+    assert dry_res["projects_processed"] == 1
+    assert dry_res["projects"][0]["project_id"] == "AAA"
+    assert dry_res["projects"][0]["versions_rebuilt"] == 3
+    assert dry_res["projects"][0]["edges_before"] == edges_before
+    assert dry_res["projects"][0]["edges_after"] > 0
+
+    async with sf() as s:
+        # Dry-run MUST leave database untouched
+        assert int(await s.scalar(select(func.count(KnowledgeGraphBuild.id))) or 0) == builds_before
+        assert int(await s.scalar(select(func.count()).select_from(KnowledgeUnitEdge)) or 0) == edges_before
+
+    real_res = await run_rebuild_foundation_graph(rebuild_all=True, dry_run=False, session_factory=sf)
+    assert real_res["status"] == "success"
+    assert real_res["dry_run"] is False
+    assert real_res["projects"][0]["build_id"] is not None
+    assert real_res["projects"][0]["edges_after"] > 0
 
     await eng.dispose()
 
@@ -457,7 +479,7 @@ def test_l1_quote_verifier_table_card_percent_header_without_vnd_laundering() ->
     from sag_api.research.quote_verifier import verify_numeric_claims_against_evidence
 
     sec_pct_tbl = {
-        "ticker": "ACB",
+        "ticker": "BBB",
         "heading": "Giải trình KQKD Q3/2026",
         "content": (
             "| Chỉ tiêu | Q3/2026 | Q3/2025 | Tăng/giảm (%) |\n"
@@ -467,19 +489,18 @@ def test_l1_quote_verifier_table_card_percent_header_without_vnd_laundering() ->
         ),
     }
     ok_res = verify_numeric_claims_against_evidence(
-        "Trả lãi giấy tờ có giá của ACB tăng +110,5% và biên LNTT điều chỉnh đạt 21,6% [C1].",
+        "Trả lãi giấy tờ có giá của BBB tăng +110,5% và biên LNTT điều chỉnh đạt 21,6% [C1].",
         sections_by_cid={"C1": sec_pct_tbl},
     )
     assert ok_res.unsupported_claims == []
 
     sec_vnd_only = {
-        "ticker": "ACB",
+        "ticker": "BBB",
         "heading": "Thuyết minh doanh thu",
         "content": "Doanh thu hoạt động khác đạt 110,5 tỷ đồng trong quý.",
     }
     bad_res = verify_numeric_claims_against_evidence(
-        "Tăng trưởng lợi nhuận của ACB đạt +110,5% [C1].",
+        "Tăng trưởng lợi nhuận của BBB đạt +110,5% [C1].",
         sections_by_cid={"C1": sec_vnd_only},
     )
     assert len(bad_res.unsupported_claims) == 1
-

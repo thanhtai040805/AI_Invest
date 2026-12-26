@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import pytest
 
+from sag_api.research import skill_catalog
 from sag_api.research.calculator import FinancialCalculator, ZeroDenominatorError
 from sag_api.research.sag_codemode import StoryProofCodeMode
 from sag_api.research.skill_catalog import (
     SKILL_CATALOG,
     load_method_card,
     render_skill_index_prompt,
-    route_high_confidence_method_zero_token,
 )
 
 
@@ -171,11 +171,12 @@ def test_c2_8_step_batch_and_cross_round_variable_propagation() -> None:
     assert r2.calc_traces[0]["formatted"] == "-1.40%"
 
 
-def test_c1_to_c5_progressive_skill_catalog_and_conservative_zero_token_prerouter() -> None:
+def test_c1_to_c5_progressive_skill_catalog_without_hardcoded_prerouter() -> None:
     # Covers all 5 Group C skills (C1..C5) with 10 focused cards
     assert len(SKILL_CATALOG) == 10
     codes = {card.skill_code for card in SKILL_CATALOG.values()}
     assert codes == {"C1", "C2", "C3", "C4", "C5"}
+    assert not hasattr(skill_catalog, "route_high_confidence_method_zero_token")
 
     idx_prompt = render_skill_index_prompt()
     assert "mix_shift_margin" in idx_prompt
@@ -183,30 +184,4 @@ def test_c1_to_c5_progressive_skill_catalog_and_conservative_zero_token_preroute
     assert "organic_vs_acquisition_bridge" in idx_prompt
     assert len(idx_prompt) < 1800
 
-    # High-confidence Pre-Router hits exact structural cases and returns None on ambiguous queries
-    assert (
-        route_high_confidence_method_zero_token(
-            query="Nhưng tỉ trọng xuất khẩu của HPG thấp (26,35%) thì có phải phần lớn mức tăng doanh thu đến từ nội địa?"
-        )
-        == "growth_contribution_vs_share"
-    )
-    assert (
-        route_high_confidence_method_zero_token(
-            query="Biên lợi nhuận gộp tăng khi mảng A nâng tỷ trọng từ 50% lên 70% thì biên nội tại có cải thiện?"
-        )
-        == "mix_shift_margin"
-    )
-    assert (
-        route_high_confidence_method_zero_token(
-            query="Tại sao lượt trước gọi EraBlue là động lực lợi nhuận chính?",
-            on_desk_vars={"mwg_erablue_stake": 0.45},
-        )
-        == "jv_ownership_and_breakeven"
-    )
-    assert (
-        route_high_confidence_method_zero_token(
-            query="Doanh thu thực hiện nửa đầu năm của doanh nghiệp là bao nhiêu?"
-        )
-        is None
-    )
     assert "NOT_FOUND" in load_method_card("nonexistent_card")

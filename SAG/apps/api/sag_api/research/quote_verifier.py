@@ -1073,18 +1073,68 @@ def _number_supported_by_pool(
     return False
 
 
-_SUBSIDIARY_BRAND_RE = re.compile(
-    r"\bFPT\s+(?:Long\s+Châu|Shop|Retail)\b",
+_CORP_LEGAL_PREFIX_RE = re.compile(
+    r"^(?:công\s+ty\s+(?:cổ\s+phần|tnhh(?:\s+một\s+thành\s+viên|\s+mtv)?)|ctcp|tập\s+đoàn|ngân\s+hàng(?:\s+tmcp)?)\s+",
     re.IGNORECASE | re.UNICODE,
 )
+_CORP_TRAILING_PARENS_RE = re.compile(r"\s*\([^)]*\)\s*$")
 
 
-def _detect_single_owner_ticker(seg: str, known_tickers: set[str]) -> str | None:
+def _extract_subsidiary_brand_owners(graph_hops: Sequence[Any]) -> list[tuple[str, str]]:
+    """Build generic `(brand_phrase, owner_ticker)` mappings from KG ownership hops (`0` hardcoded brands)."""
+    pairs: dict[str, str] = {}
+    for hop in graph_hops:
+        if isinstance(hop, Mapping):
+            rel = str(hop.get("relation_type") or "").upper()
+            src = str(hop.get("src_label") or "")
+            dst = str(hop.get("dst_label") or "")
+        else:
+            rel = str(getattr(hop, "relation_type", "") or "").upper()
+            src = str(getattr(hop, "src_label", "") or "")
+            dst = str(getattr(hop, "dst_label", "") or "")
+        if rel not in ("OWNS_SUBSIDIARY", "ASSOCIATE_OF"):
+            continue
+        m_src = re.search(r"\bTICKER:([A-Z0-9]{2,10})\b", src)
+        if not m_src:
+            continue
+        owner_tk = m_src.group(1).upper()
+        clean_dst = dst.strip()
+        if clean_dst.startswith("TICKER:"):
+            # Strip TICKER:SYM prefix if followed by human label in parentheses
+            m_par = re.search(r"\(([^()]{4,80})\)", clean_dst)
+            clean_dst = m_par.group(1).strip() if m_par else ""
+        else:
+            clean_dst = _CORP_TRAILING_PARENS_RE.sub("", clean_dst).strip()
+        if not clean_dst:
+            continue
+        brand_candidates = {clean_dst}
+        stripped = _CORP_LEGAL_PREFIX_RE.sub("", clean_dst).strip()
+        if stripped and len(stripped) >= 4:
+            brand_candidates.add(stripped)
+        for cand in brand_candidates:
+            if len(cand) >= 4 and cand.upper() != owner_tk:
+                pairs.setdefault(cand, owner_tk)
+    return sorted(pairs.items(), key=lambda kv: -len(kv[0]))
+
+
+def _detect_single_owner_ticker(
+    seg: str,
+    known_tickers: set[str],
+    *,
+    brand_to_owner: Sequence[tuple[str, str]] = (),
+) -> str | None:
     if not known_tickers:
         return None
-    # Prevent retail brand names ("FPT Long Châu", "FPT Shop", "FPT Retail" = FRT) from misbinding to parent FPT
-    frt_repl = " FRT " if "FRT" in known_tickers else " "
-    norm_seg = _SUBSIDIARY_BRAND_RE.sub(frt_repl, seg or "")
+    norm_seg = seg or ""
+    # Resolve KG-declared subsidiary/associate brand labels to their owning ticker generically
+    for brand_label, owner_tk in brand_to_owner:
+        if owner_tk in known_tickers:
+            norm_seg = re.sub(
+                rf"\b{re.escape(brand_label)}\b",
+                f" {owner_tk} ",
+                norm_seg,
+                flags=re.IGNORECASE | re.UNICODE,
+            )
     found: list[str] = []
     for m in _EXPLICIT_TICKER_TOKEN_RE.finditer(norm_seg):
         cand = m.group(1)
@@ -1454,13 +1504,19 @@ def verify_numeric_claims_against_evidence(
             vals_out.extend(bucket.get("MULTIPLE", ()))
         return vals_out
 
+    brand_to_owner = _extract_subsidiary_brand_owners(graph_hops)
+
     def _select_pool(
         *,
         cited_cids: Sequence[str],
         seg_text: str,
         unit_class: str,
     ) -> list[float]:
-        single_tk = _detect_single_owner_ticker(seg_text, known_tickers)
+        single_tk = _detect_single_owner_ticker(
+            seg_text,
+            known_tickers,
+            brand_to_owner=brand_to_owner,
+        )
         has_struct_badge = any(
             tag in seg_text for tag in ("[TBL:", "[CALC-", "[KG:", "[SCR:")
         )

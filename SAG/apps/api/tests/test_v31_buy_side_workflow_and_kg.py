@@ -705,50 +705,64 @@ def test_t5_stage7_verifies_kg_ownership_pct_strictly_by_owner_and_percent_unit(
     assert len(bad_unit.unsupported_claims) == 1
 
 
-def test_t6_stage7_allows_related_party_disclosure_and_fpt_long_chau_brand_without_cross_laundering() -> None:
-    """Verify exact fixes for B1_FPT (`Doanh thu từ FRT ... [C1]` in FPT's BCTC) and B3_FRT (`FPT Long Châu`)."""
+def test_t6_stage7_allows_related_party_disclosure_and_kg_subsidiary_brand_without_cross_laundering() -> None:
+    """Verify generic KG-driven subsidiary brand resolution (`AAA RetailChain` -> `BBB`) with 0 hardcoded brands."""
     sections = {
         "C1": {
-            "ticker": "FPT",
-            "doc_id": "d-fpt",
+            "ticker": "AAA",
+            "doc_id": "d-aaa",
             "page_from": 38,
             "heading": "Giao dịch bên liên quan",
-            "content": "Bán hàng hóa và dịch vụ cho Công ty CP Bán lẻ Kỹ thuật số FPT (FRT): 535.438.239.866 đồng.",
+            "content": "Bán hàng hóa và dịch vụ cho Công ty CP Bán lẻ Kỹ thuật số BBB (BBB): 535.438.239.866 đồng.",
         },
         "C2": {
-            "ticker": "FRT",
-            "doc_id": "d-frt",
+            "ticker": "BBB",
+            "doc_id": "d-bbb",
             "page_from": 5,
             "heading": "Kết quả kinh doanh 2025",
-            "content": "Lợi nhuận trước thuế hợp nhất đạt 1.219 tỷ đồng, tăng 131,35% dẫn dắt bởi FPT Long Châu.",
+            "content": "Lợi nhuận trước thuế hợp nhất đạt 1.219 tỷ đồng, tăng 131,35% nhờ hệ thống bán lẻ.",
         },
     }
-    # 1) Related-party disclosure in FPT's BCTC mentioning FRT (`535.438.239.866 đồng [C1]`) MUST pass!
+    kg_hops = [
+        GraphHopItem(
+            layer="VALUE_CHAIN",
+            src_label="TICKER:BBB (CTCP Bán lẻ BBB)",
+            relation_type="OWNS_SUBSIDIARY",
+            dst_label="Công ty Cổ phần AAA RetailChain (80.0%)",
+            verification_tier="DOC_ONLY",
+            effective_from="2026-01-01",
+            ownership_pct=80.0,
+        )
+    ]
+    # 1) Related-party disclosure in AAA's BCTC mentioning BBB (`535.438.239.866 đồng [C1]`) MUST pass!
     r1 = verify_numeric_claims_against_evidence(
-        "Doanh thu từ FRT năm 2025 đạt 535.438.239.866 đồng [C1].",
+        "Doanh thu từ BBB năm 2025 đạt 535.438.239.866 đồng [C1].",
         sections_by_cid=sections,
+        graph_hops=kg_hops,
     )
     assert r1.unsupported_claims == []
 
-    # 2) `FPT Long Châu` brand phrase on FRT sentence (`1.219 tỷ đồng [C2]`) MUST bind to FRT (NOT FPT)!
+    # 2) KG-owned subsidiary brand (`AAA RetailChain`, owned by BBB) MUST bind to BBB (NOT parent AAA)!
     r2 = verify_numeric_claims_against_evidence(
-        "Lợi nhuận trước thuế năm 2025 đạt 1.219 tỷ đồng, tăng 131,35% nhờ chuỗi FPT Long Châu [C2].",
+        "Lợi nhuận trước thuế năm 2025 đạt 1.219 tỷ đồng, tăng 131,35% nhờ chuỗi AAA RetailChain [C2].",
         sections_by_cid=sections,
+        graph_hops=kg_hops,
     )
     assert r2.unsupported_claims == []
 
-    # 3) Unrelated cross-ticker laundering (`ACB đạt 1.219 tỷ đồng [C2]` when C2 never mentions ACB) MUST fail!
+    # 3) Unrelated cross-ticker laundering (`CCC đạt 1.219 tỷ đồng [C2]` when C2 never mentions CCC) MUST fail!
     r3 = verify_numeric_claims_against_evidence(
-        "ACB đạt lợi nhuận 1.219 tỷ đồng [C2].",
+        "CCC đạt lợi nhuận 1.219 tỷ đồng [C2].",
         sections_by_cid={
             **sections,
             "C3": {
-                "ticker": "ACB",
-                "doc_id": "d-acb",
+                "ticker": "CCC",
+                "doc_id": "d-ccc",
                 "page_from": 1,
                 "heading": "H",
                 "content": "LNTT đạt 20.000 tỷ.",
             },
         },
+        graph_hops=kg_hops,
     )
     assert len(r3.unsupported_claims) == 1

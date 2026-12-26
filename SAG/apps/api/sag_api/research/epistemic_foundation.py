@@ -10,8 +10,7 @@ a Homophilic Echo Graph (`A ≈ B` surface similarity) into a **Heterophilic Cau
      Strategic Proposals (`Đề án`, `Thông điệp Chủ tịch/TGĐ`, `Định hướng chiến lược`).
    - Binds Question + Executive Answers under a shared `discourse_id` and propagates subject entities &
      economic facets from questions/proposals down to every reply paragraph (resolving implicit
-     coreference like `"ông Toshikazu Nambu"` -> `"PCT Tập đoàn lớn nhất Nhật Bản"` or `"Masterise"` /
-     `"Yeah1"` -> Vietnamese executive answers).
+     coreference from shareholder questions to executive answers).
 2. **4-Tier Epistemic Role & Insight Potential Scorer (`I(u) in [0.0, 0.98]`)**:
    - `Tier 0` (`PROCEDURAL_NOISE`, `0.0`): Ballot tallying (`99,9245%`), vote sealing, charter templates,
      hypothetical ESOP examples (`Nguyễn Văn A`), PR trophy lists, and duplicate English mirror blocks.
@@ -22,8 +21,8 @@ a Homophilic Echo Graph (`A ≈ B` surface similarity) into a **Heterophilic Cau
      wedges, strategic capital allocation & new business bets.
 3. **8 Universal Bipartite Economic Facets (`ECONOMIC_FACETS`)**:
    - Bridges Accounting Outcome vocabulary (`doanh thu bộ phận`, `CASA`, `biên lợi nhuận`, `phí bảo lãnh`,
-     `công ty liên kết`) with Concrete Operational/Strategic Mechanism vocabulary (`hợp đồng Nhật Bản`,
-     `bầu HĐQT quốc tế`, `xMainframe COBOL`, `đơn giá nhân công`, `concert Yeah1`, `Masterise`, `bảo hiểm`).
+     `công ty liên kết`) with Concrete Operational/Strategic Mechanism vocabulary (`hợp đồng quốc tế`,
+     `quản trị HĐQT`, `tự động hóa`, `đơn giá nhân công`, `thương hiệu`, `thẩm định rủi ro`, `bảo hiểm`).
 4. **Value-Gradient Personalized PageRank (`propagate_epistemic_value_ppr`) & `select_company_story_spine`**:
    - Climbs upward along `I(v) * Novelty(v | Seed)` without requiring target mechanisms to repeat the
      seed's surface accounting entity names, and extracts orthogonal company-wide narrative peaks via
@@ -56,60 +55,57 @@ FACET_IDS: tuple[str, ...] = (
 # Each facet unites Outcome/Accounting cues with Operational/Strategic Mechanism cues.
 _FACET_ASCII_PATTERNS: dict[str, re.Pattern[str]] = {
     "F1_GROWTH_BACKLOG_MARKET": re.compile(
-        r"(?:\bdoanh\s+thu\b|cntt\s+nuoc\s+ngoai|xuat\s+khau|thi\s+phan|tong\s+thu\s+nhap|"
-        r"ky\s+moi|backlog|hop\s+dong\s+lon|mega\s*deal|nhat\s+ban|han\s+quoc|chaebol|"
-        r"hoa\s+ky|chau\s+au|apac|mo\s+moi|cua\s+hang|nha\s+thuoc|long\s+chau|bach\s+hoa\s+xanh|"
-        r"sieu\s+thi|omni[\s-]*channel|khach\s+hang\s+lon|doi\s+tac\s+chien\s+luoc|bao\s+chung|"
-        r"fdi|mang\s+luoi\s+cua\s+hang)",
+        r"(?:\bdoanh\s+thu\b|thi\s+truong\s+nuoc\s+ngoai|khach\s+hang\s+quoc\s+te|don\s+hang|"
+        r"xuat\s+khau|thi\s+phan|tong\s+thu\s+nhap|ky\s+moi|backlog|hop\s+dong\s+lon|mega\s*deal|"
+        r"mo\s+moi|cua\s+hang|nha\s+thuoc|sieu\s+thi|omni[\s-]*channel|khach\s+hang\s+lon|"
+        r"doi\s+tac\s+chien\s+luoc|bao\s+chung|fdi|mang\s+luoi\s+cua\s+hang|mo\s+rong\s+mang\s+luoi)",
         re.IGNORECASE,
     ),
     "F2_MARGIN_PRICING_COST": re.compile(
         r"(?:bien\s+loi\s+nhuan|loi\s+nhuan\s+gop|bien\s+gop|bien\s+bo\s+phan|ket\s+qua.*bo\s+phan|"
-        r"gia\s+von|chi\s+phi\s+hoat\s+dong|\bcir\b|cntt\s+trong\s+nuoc|don\s+gia\s+nhan\s+cong|"
-        r"luong\s+co\s+ban|dinh\s+muc|nghi\s+quyet\s+57|dich\s+vu\s+cong|thi\s+hanh\s+an|"
-        r"managed\s+services|time\s*&\s*materials|tron\s+goi|\bcobol\b|mainframe|xmainframe|"
-        r"tu\s+dong\s+hoa|nang\s+suat|toi\s+uu\s+chi\s+phi|gia\s+dau\s+vao|gia\s+nguyen\s+lieu)",
+        r"gia\s+von|chi\s+phi\s+hoat\s+dong|\bcir\b|don\s+gia\s+nhan\s+cong|chinh\s+sach\s+gia|"
+        r"luong\s+co\s+ban|dinh\s+muc|tron\s+goi|tu\s+dong\s+hoa|nang\s+suat|toi\s+uu\s+chi\s+phi|"
+        r"gia\s+dau\s+vao|gia\s+nguyen\s+lieu|chuyen\s+doi\s+he\s+thong)",
         re.IGNORECASE,
     ),
     "F3_FUNDING_CASA_LIQUIDITY": re.compile(
         r"(?:\bcasa\b|tien\s+gui\s+khong\s+ky\s+han|chi\s+phi\s+lai|chi\s+phi\s+von|\bcof\b|"
         r"\bnim\b|bien\s+lai\s+thuan|giay\s+to\s+co\s+gia|tien\s+gui\s+co\s+ky\s+han|"
         r"dau\s+tu\s+tai\s+chinh\s+ngan\s+han|huy\s+dong\s+von|thu\s+hut\s+khach\s+hang|"
-        r"concert|yeah1|thuong\s+hieu|ngan\s+hang\s+giao\s+dich|khach\s+hang\s+ca\s+nhan)",
+        r"thuong\s+hieu|ngan\s+hang\s+giao\s+dich|khach\s+hang\s+ca\s+nhan)",
         re.IGNORECASE,
     ),
     "F4_FEE_ECOSYSTEM_IB": re.compile(
         r"(?:thu\s+nhap\s+dich\s+vu|lai\s+thuan.*dich\s+vu|bao\s+lanh\s+phat\s+hanh|"
         r"thu\s+nhap\s+ngoai\s+lai|bancassurance|phi\s+bao\s+hiem|cong\s+ty\s+bao\s+hiem|"
-        r"bao\s+hiem\s+phi\s+nhan\s+tho|acb\s+insurance|thu\s+xep\s+von|trai\s+phieu\s+doanh\s+nghiep|"
-        r"quan\s+ly\s+gia\s+san|beerich|ban\s+cheo|ngan\s+hang\s+dau\s+tu)",
+        r"bao\s+hiem\s+phi\s+nhan\s+tho|thu\s+xep\s+von|trai\s+phieu\s+doanh\s+nghiep|"
+        r"quan\s+ly\s+gia\s+san|ban\s+cheo|ngan\s+hang\s+dau\s+tu)",
         re.IGNORECASE,
     ),
     "F5_ASSET_CREDIT_RISK": re.compile(
         r"(?:no\s+xau|\bnpl\b|no\s+nhom\s+2|bao\s+phu\s+no\s+xau|\bllr\b|du\s+phong\s+rui\s+ro|"
         r"chi\s+phi\s+tin\s+dung|tang\s+truong\s+tin\s+dung|han\s+muc\s+tin\s+dung|room\s+tin\s+dung|"
-        r"du\s+no\s+cho\s+vay|bat\s+dong\s+san|masterise|tham\s+dinh|phan\s+tan\s+rui\s+ro|"
+        r"du\s+no\s+cho\s+vay|bat\s+dong\s+san|tham\s+dinh|phan\s+tan\s+rui\s+ro|"
         r"ton\s+kho|phai\s+thu\s+kho\s+doi|xung\s+dot|dut\s+gay\s+chuoi\s+cung\s+ung)",
         re.IGNORECASE,
     ),
     "F6_CONSOLIDATION_MNA_DIVIDEND": re.compile(
         r"(?:hop\s+nhaat|hop\s+nhat|cong\s+ty\s+con|cong\s+ty\s+lien\s+ket|lien\s+doanh|"
         r"phuong\s+phap\s+von\s+chu|phan\s+lai\s+trong\s+cong\s+ty\s+lien\s+ket|co\s+tuc|"
-        r"chuyen\s+giao.*von|scic|bo\s+cong\s+an|\bbca\b|cong\s+van\s*(?:so\s*)?1906|"
+        r"chuyen\s+giao.*von|chuyen\s+nhuong\s+von|co\s+dong\s+nha\s+nuoc|"
         r"quyen\s+kiem\s+soat|dai\s+dien\s+chu\s+so\s+huu|thoai\s+von|m&a|bang\s+can\s+doi)",
         re.IGNORECASE,
     ),
     "F7_CAPEX_TECH_NEW_BET": re.compile(
-        r"(?:tai\s+san\s+co\s+dinh|xdcb\s+do\s+dang|\bcapex\b|khau\s+hao|nha\s+may\s+ai|"
-        r"ai\s+factory|ai\s+first|trung\s+tam\s+du\s+lieu|data\s+center|fornix|tu\s+rack|"
-        r"\bgpu\b|\bram\b|\bcpu\b|ban\s+dan|vi\s+mach|\bchip\b|\buav\b|duong\s+sat|luong\s+tu|"
-        r"tai\s+san\s+so|kinh\s+doanh\s+vang|to\s+hop\s+hoa\s+chat|nghi\s+son|cong\s+suat|"
-        r"chu\s+quyen\s+cong\s+nghe|de\s+an\s+06)",
+        r"(?:tai\s+san\s+co\s+dinh|xdcb\s+do\s+dang|\bcapex\b|khau\s+hao|"
+        r"du\s+an\s+moi|dau\s+tu\s+mo\s+rong|nha\s+may\s+moi|cong\s+suat|"
+        r"trung\s+tam\s+du\s+lieu|data\s+center|ha\s+tang\s+so|chuyen\s+doi\s+so|"
+        r"ban\s+dan|vi\s+mach|\bchip\b|tai\s+san\s+so|nang\s+luong\s+tai\s+tao)",
         re.IGNORECASE,
     ),
     "F8_GOVERNANCE_HUMAN_CAPITAL": re.compile(
         r"(?:bau\s+bo\s+sung|de\s+cu.*hdqt|thanh\s+vien\s+hdqt|chuyen\s+giao\s+the\s+he|"
-        r"ke\s+thua|tuyen\s+dung|nguon\s+nhan\s+luc|dao\s+tao\s+ai|\besop\b|chinh\s+sach\s+nhan\s+su)",
+        r"ke\s+thua|tuyen\s+dung|nguon\s+nhan\s+luc|dao\s+tao\s+nhan\s+luc|\besop\b|chinh\s+sach\s+nhan\s+su)",
         re.IGNORECASE,
     ),
 }
@@ -194,7 +190,7 @@ _CAUSAL_MECHANISM_CUES_ASCII_RE = re.compile(
     r"(?:\bnho\b|\bgiup\b|nguyen\s+nhan|dong\s+luc|loi\s+the\s+canh\s+tranh|bao\s+chung|"
     r"giai\s+quyet\s+(?:bai\s+toan|thach\s+thuc)|loi\s+giai|thay\s+doi\s+cach\s+tinh|"
     r"chuyen\s+tu\s+.*sang\s+|uu\s+tien\s+khai\s+thac|khong\s+anh\s+huong|phuong\s+phap\s+von\s+chu|"
-    r"chuyen\s+giao.*bo\s+cong\s+an|cong\s+van\s*(?:so\s*)?1906|nghi\s+quyet\s+\d+)",
+    r"chuyen\s+giao\s+(?:von|quyen\s+dai\s+dien)|van\s+ban\s+phe\s+duyet|nghi\s+quyet\s+\d+)",
     re.IGNORECASE,
 )
 
@@ -204,7 +200,7 @@ _EN_STOPWORDS_RE = re.compile(
 )
 _PROPER_PHRASE_RE = re.compile(
     r"\b(?:[A-ZÀ-Ỹ][a-zà-ỹA-ZÀ-Ỹ0-9&\-]{1,25}(?:\s+[A-ZÀ-Ỹ0-9][a-zà-ỹA-ZÀ-Ỹ0-9&\-]{1,25}){1,4}"
-    r"|[A-Z]{2,10}\d{0,3}|xMainframe|Masterise|Yeah1|BeeRich|Fornix)\b"
+    r"|[A-Z]{2,10}\d{0,3}|[a-z][A-Z][A-Za-z0-9]{2,20}|[A-Z][a-z]{1,15}[A-Z0-9][A-Za-z0-9]{0,15})\b"
 )
 _GENERIC_PROPER_STOP_ASCII = frozenset(
     {
@@ -304,9 +300,8 @@ def build_document_discourse_contexts(
     Solves implicit coreference & Q&A splitting:
     - Links `Câu hỏi số k` / `Question k` with all consecutive Executive Reply blocks (`Trả lời:`,
       `Trà lòi:`, `Ông ... cho biết:`) under a single `discourse_id`.
-    - Propagates question anchors (`Toshikazu Nambu`, `Nhật Bản`, `Masterise`, `Yeah1`, `COBOL`, `FTEL`)
-      and economic facets onto every reply block in that exchange — even if the question header in a
-      bilingual AGM was in English!
+    - Propagates proper-name anchors and economic facets from question headers onto every reply block
+      in that exchange — even if the question header in a bilingual AGM was in English!
     """
     out: dict[str, BlockDiscourseContext] = {}
     in_qa_zone = False
@@ -622,7 +617,7 @@ def propagate_epistemic_value_ppr(
                     * Novelty(v | Seed)
 
     Critically: NEVER requires `v` to share the surface accounting entity string of `Seed`, enabling
-    autonomous discovery of `Toshikazu Nambu`, `xMainframe COBOL`, `Masterise`, `Yeah1`, `ACB Insurance`, etc.!
+    autonomous discovery of cross-document operational mechanisms and executive testimony.
     """
     seeds = [uid for uid in seed_unit_ids if uid in units_by_id]
     if not seeds:
@@ -847,9 +842,9 @@ _SINGLE_QUARTER_COL_RE = re.compile(
 def is_unaligned_chart_dump_noise(text: str) -> bool:
     """Detect MinerU scrambled multi-pie/bar chart dumps where bare `%` lines are detached from labels.
 
-    Example (MWG BCTN p.24): 8 short category labels (`THEO CHUỖI`, `THEO NGÀNH`, `Bách Hóa Xanh`...)
-    followed by 8 consecutive bare percentage lines (`43,8%`, `30%`, `5,8%`, `26%`...) with no pipe-table
-    structure, causing sequential 1-to-1 mispairing (`BHX -> 5,8%`).
+    Example: 8 short category labels (`THEO CHUỖI`, `THEO NGÀNH`, `Mảng A`...) followed by 8 consecutive
+    bare percentage lines (`43,8%`, `30%`, `5,8%`, `26%`...) with no pipe-table structure, causing
+    sequential 1-to-1 mispairing.
     """
     if not text or "|" in text:
         return False

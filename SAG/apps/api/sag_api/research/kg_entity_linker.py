@@ -1004,8 +1004,7 @@ def extract_corporate_structure_from_tables(
 
     - `0` LLM tokens; `100%` Point-in-Time safe (`table.valid_from.date() <= as_of_date`).
     - Links listed subsidiaries/associates directly to `TICKER:<SYM>` and creates `CORP_ENTITY:<HASH>`
-      nodes (`SUBSIDIARY` / `ASSOCIATE`) for crown-jewel unlisted subsidiaries (e.g. `FTEL`, `FPT Software`,
-      `Long Châu`, `Bách Hóa Xanh`, `TCBS`, `ACBS`).
+      nodes (`SUBSIDIARY` / `ASSOCIATE`) for unlisted operating subsidiaries and associates.
     """
     compiled_issuers = (
         compile_issuer_registry_from_rows(stocks_df.to_dict(orient="records"))

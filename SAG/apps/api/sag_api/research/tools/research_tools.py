@@ -2000,7 +2000,7 @@ async def load_analysis_method_tool(
     label="Tính toán và kiểm chứng chỉ tiêu",
     description=(
         "Chạy batch tối đa 12 bước tính toán Python có kiểm nguồn (GroundedCodeMode v2): "
-        "chặn hằng số bịa ngoài nguồn (như tự đặt biên 2,5%–4,5% hay chia tùy ý), từ chối mẫu số 0, "
+        "chặn hằng số bịa ngoài nguồn (như tự đặt biên lợi nhuận giả định hay chia tùy ý), từ chối mẫu số 0, "
         "tự chuẩn hóa lỗi nhân đôi % và hỗ trợ truyền biến trung gian qua các bước. "
         "Chỉ dùng cho các phép kiểm chứng chuyên sâu chưa có sẵn trong `<CORE_FINANCIAL_SNAPSHOT>`."
     ),

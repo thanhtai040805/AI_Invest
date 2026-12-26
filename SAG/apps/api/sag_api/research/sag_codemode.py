@@ -72,14 +72,14 @@ PROOF_SKILLS_REGISTRY: dict[str, ProofSkillSpec] = {
         compact_hint=(
             "Phân biệt liên doanh (<50% sở hữu, phương pháp vốn chủ) với công ty con hợp nhất 100%; không tự đặt biên lợi nhuận khi khuyết số."
         ),
-        keywords=("lien doanh", "lien ket", "so huu", "ty trong", "dong gop", "loi nhuan", "jv", "stake", "erablue"),
+        keywords=("lien doanh", "lien ket", "so huu", "ty trong", "dong gop", "loi nhuan", "jv", "stake"),
         detailed_guide=(
             "Skill `portfolio_role_and_jv_sizing`: Tránh đánh đồng 100% doanh thu liên doanh "
             "với lợi nhuận thuộc cổ đông mẹ.\n"
             "- Liên doanh (<50% sở hữu) hạch toán theo phương pháp vốn chủ sở hữu: chỉ ghi nhận tỷ lệ % lợi nhuận/lỗ "
             "vào dòng Lãi/lỗ liên doanh liên kết, KHÔNG hợp nhất doanh thu.\n"
             "- Quy đổi quy mô quy thuộc khi đủ đầu vào nguồn: `jv_rev_usd * fx_usd_vnd * parent_stake`.\n"
-            "- QUY TẮC D1: TUYỆT ĐỐI KHÔNG tự chọn biên lợi nhuận giả định (như 2,5%–4,5%) khi doanh nghiệp "
+            "- QUY TẮC D1: TUYỆT ĐỐI KHÔNG tự chọn biên lợi nhuận giả định khi doanh nghiệp "
             "không công bố biên ròng riêng; chỉ dùng biên do nguồn SAG hoặc người dùng cung cấp tường minh, "
             "hoặc tính ngưỡng lợi nhuận/biên cần đạt từ các đầu vào có nguồn và nêu rõ biến còn thiếu."
         ),
@@ -496,7 +496,7 @@ class StoryProofCodeMode:
             if fmt_style in ("percent", "signed_percent") and _is_already_scaled_times_100(formula):
                 effective_formula = f"({formula}) / 100"
 
-            # 5. Absolute-difference percent unit guard (calibrated E4b: |x| > 1.0 with NO division -> coerce to number)
+            # 5. Absolute-difference percent unit guard (|x| > 1.0 with NO division -> coerce to number)
             effective_fmt: FormatStyle = fmt_style
             unit_coerced = False
             if fmt_style in ("percent", "signed_percent") and not _has_division_or_ratio_call(effective_formula):
