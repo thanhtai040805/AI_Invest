@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from typing import Any
 
@@ -103,6 +104,8 @@ def fetch_imf_weo_forecasts(
     max_year: int | None = None,
     dataset_code: str | None = None,
     client: httpx.Client | None = None,
+    pace_seconds: float = 1.6,
+    sleep_fn: Callable[[float], None] = time.sleep,
 ) -> AdapterFetchResult:
     """Fetch IMF WEO macro forecasts from DBnomics v22 -> rows for `macro_forecasts`."""
     cur_year = datetime.now(timezone.utc).year
@@ -112,7 +115,11 @@ def fetch_imf_weo_forecasts(
     owns_client = client is None
     http = client or build_http_client(timeout=20.0)
     try:
-        ds_code = dataset_code or _discover_latest_weo_dataset(http)
+        ds_code = dataset_code
+        if not ds_code:
+            ds_code = _discover_latest_weo_dataset(http)
+            if pace_seconds > 0 and client is None:
+                sleep_fn(pace_seconds)
         url = assert_allowed_url(f"{DBNOMICS_SERIES_BASE}/{ds_code}")
         dimensions = json.dumps(
             {
@@ -121,14 +128,15 @@ def fetch_imf_weo_forecasts(
             },
             separators=(",", ":"),
         )
-        resp = http.get(
-            url,
-            params={
-                "observations": "1",
-                "limit": "500",
-                "dimensions": dimensions,
-            },
-        )
+        req_params = {
+            "observations": "1",
+            "limit": "500",
+            "dimensions": dimensions,
+        }
+        resp = http.get(url, params=req_params)
+        if resp.status_code in (429, 503):
+            sleep_fn(max(2.0, pace_seconds * 1.5))
+            resp = http.get(url, params=req_params)
         resp.raise_for_status()
         payload = resp.json()
         docs = payload.get("series", {}).get("docs", [])

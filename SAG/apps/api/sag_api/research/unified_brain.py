@@ -57,6 +57,7 @@ MAX_SEARCH_CALLS_THINKING = 4
 MAX_LOADED_METHODS_PER_TURN = 2
 DEFAULT_UNIFIED_OVERALL_TIMEOUT_SECONDS = 120.0
 DEFAULT_TOOL_TIMEOUT_SECONDS = 25.0
+MAX_TOOL_RESULT_CHARS_IN_CONTEXT = 12_000  # Keep LLM context compact (~3.5k tokens/tool) while ctx.evidence holds full rows
 
 _SEARCH_TOOL_NAMES: frozenset[str] = frozenset({"read_filings", "search_corporate_filings", "search_disclosures"})
 _DESK_MAX_CHARS = 20_000  # <= 6,000 token budget for initial 0-token desk
@@ -1877,6 +1878,7 @@ async def run_unified_adaptive_turn(
     fallback_scope_tickers = list(scope_tickers)
     round_cache_metrics: list[dict[str, Any]] = []
     final_round_timed_out = False
+    final_round_needs_toolfree_rescue = False
 
     # Hard cost ceiling (K7 <= 4): at most (MAX_LLM_CALLS_PER_TURN - 1) tool rounds + 1 synthesis call.
     eff_tool_rounds_cap = min(max_rounds_cap, max(0, MAX_LLM_CALLS_PER_TURN - 1))
@@ -1896,18 +1898,29 @@ async def run_unified_adaptive_turn(
                 "Hãy tổng hợp ngay câu trả lời hoàn chỉnh từ toàn bộ bằng chứng đã thu thập và nêu rõ điểm còn thiếu.]"
             )
             _fold_budget_note(messages, wrap_note)
-        active_schemas: list[dict[str, Any]] = []
-        if allow_tools:
-            # Keep the tool schema list 100% invariant across all tool-enabled rounds so provider
-            # KV prompt caching stays warm (~80-95% hit rate instead of busting to 0% on search_disabled).
-            # When `search_disabled` triggers, `_exec_one` enforces an instant 0ms short-circuit.
-            active_schemas = [t.spec.to_model_schema() for t in tools]
+
+        # Keep the 8-tool schema list 100% invariant across ALL rounds of a multi-round turn
+        # (including the final synthesis round!) so provider KV prompt caching stays ~95-98% warm
+        # instead of busting to 0% when tools drop from 8 -> 0. Only zero-tool fast-path turns
+        # (`eff_tool_rounds_cap == 0`) omit tools from Round 1.
+        is_final_synthesis_round = not allow_tools
+        keep_tools_for_cache = eff_tool_rounds_cap > 0
+        if is_final_synthesis_round and keep_tools_for_cache and not time_budget_wrap_up:
+            _fold_budget_note(
+                messages,
+                "\n[FINAL_SYNTHESIS_ONLY: Đã hết lượt gọi công cụ. Tuyệt đối KHÔNG gọi thêm bất kỳ công cụ nào; "
+                "hãy viết ngay câu trả lời phân tích hoàn chỉnh từ toàn bộ dữ liệu [C#]/[CALC-#]/[SCEN-#]/[NEWS-#] ở trên.]",
+            )
+        active_schemas: list[dict[str, Any]] = [t.spec.to_model_schema() for t in tools] if (allow_tools or keep_tools_for_cache) else []
+        # Disable extended thinking on the final synthesis call: preserves ~98% KV cache on DeepInfra,
+        # prevents reasoning-token budget starvation (`output == reasoning`, 0 visible answer), and cuts 15-25s latency.
+        round_thinking_active = thinking_active and not is_final_synthesis_round
 
         if on_stage is not None:
-            stage_name = "synthesis" if not active_schemas else "retrieval"
+            stage_name = "synthesis" if is_final_synthesis_round else "retrieval"
             stage_msg = (
                 "Đang tổng hợp phân tích từ các căn cứ đã đối chiếu"
-                if not active_schemas
+                if is_final_synthesis_round
                 else (
                     "Đang phân tích câu hỏi và tra cứu dữ liệu liên quan"
                     if rnd == 1
@@ -1925,7 +1938,7 @@ async def run_unified_adaptive_turn(
                 if rnd == 1
                 else (
                     "Tổng hợp câu chuyện và rà soát lập luận"
-                    if not active_schemas
+                    if is_final_synthesis_round
                     else "Đánh giá dữ liệu và truy manh mối tiếp theo"
                 )
             )
@@ -1961,19 +1974,22 @@ async def run_unified_adaptive_turn(
                     }
                 )
 
-        req_meta: dict[str, Any] = {"enable_thinking": thinking_active}
-        if thinking_active and thinking_budget > 0:
+        req_meta: dict[str, Any] = {"enable_thinking": round_thinking_active}
+        if round_thinking_active and thinking_budget > 0:
             req_meta["thinking_budget"] = thinking_budget
 
         rem_turn = _remaining_seconds()
-        if active_schemas and rem_turn <= synthesis_reserve + 0.05:
-            active_schemas = []
+        if allow_tools and rem_turn <= synthesis_reserve + 0.05:
+            allow_tools = False
+            is_final_synthesis_round = True
+            round_thinking_active = False
+            req_meta = {"enable_thinking": False}
             time_budget_wrap_up = True
             circuit_breaker_events.append(f"R{rnd}:TIME_BUDGET_WRAP_UP(rem={max(0.0, rem_turn):.2f}s)")
             _fold_budget_note(
                 messages,
                 "\n[HARNESS_TIME_BUDGET: Quỹ thời gian tra cứu đã đạt ngưỡng dự phòng để đảm bảo hoàn tất kiểm chứng. "
-                "Hãy tổng hợp ngay câu trả lời hoàn chỉnh từ toàn bộ bằng chứng đã thu thập và nêu rõ điểm còn thiếu.]",
+                "Tuyệt đối KHÔNG gọi thêm công cụ; hãy tổng hợp ngay câu trả lời hoàn chỉnh từ toàn bộ bằng chứng đã thu thập.]",
             )
         req = ModelRequest(
             messages=tuple(messages),
@@ -1984,7 +2000,7 @@ async def run_unified_adaptive_turn(
             metadata=req_meta,
         )
         rem_turn = _remaining_seconds()
-        if active_schemas:
+        if allow_tools:
             turn_timeout = max(0.05, rem_turn - synthesis_reserve)
         else:
             turn_timeout = max(0.05, rem_turn)
@@ -1994,7 +2010,7 @@ async def run_unified_adaptive_turn(
                     model,
                     req,
                     cancel_token,
-                    on_reasoning_delta=_on_r_delta if thinking_active else None,
+                    on_reasoning_delta=_on_r_delta if round_thinking_active else None,
                 )
         except TimeoutError:
             logger.warning(
@@ -2045,7 +2061,7 @@ async def run_unified_adaptive_turn(
         )
 
         # Finalize streamed Interleaved Thinking block for this round
-        if thinking_active:
+        if round_thinking_active:
             tail_clean = think_emitter.flush()
             if tail_clean:
                 think_streamed_parts.append(tail_clean)
@@ -2090,8 +2106,13 @@ async def run_unified_adaptive_turn(
                 if on_thought is not None:
                     await on_thought(done_think_evt)
 
-        if not tool_calls or not active_schemas:
-            draft_answer = _strip_orphan_leading_heading(strip_reasoning_tags(raw_text))
+        if not tool_calls or not allow_tools:
+            cleaned_final = _strip_orphan_leading_heading(strip_reasoning_tags(raw_text))
+            if cleaned_final:
+                draft_answer = cleaned_final
+            elif not allow_tools and tool_calls:
+                # Model ignored FINAL_SYNTHESIS_ONLY and emitted a tool call on the last round -> tool-free rescue
+                final_round_needs_toolfree_rescue = True
             break
 
         if not framing_emitted:
@@ -2349,10 +2370,16 @@ async def run_unified_adaptive_turn(
                             source_refs=[badge],
                         )
 
+            ctx_content = content
+            if len(ctx_content) > MAX_TOOL_RESULT_CHARS_IN_CONTEXT:
+                ctx_content = (
+                    ctx_content[: MAX_TOOL_RESULT_CHARS_IN_CONTEXT].rstrip()
+                    + "\n... [đã rút gọn phần thừa để tối ưu ngữ cảnh; toàn bộ trích dẫn/bảng đã lưu vào Evidence Ledger]"
+                )
             messages.append(
                 AgentMessage(
                     role="tool",
-                    content=content,
+                    content=ctx_content,
                     tool_call_id=tc.id,
                     name=tc.name,
                 )
@@ -2384,9 +2411,9 @@ async def run_unified_adaptive_turn(
                 name=prev_msg.name,
             )
 
-    # Rescue synthesis ONLY when the final round timed out (never adds an extra call on normal turns)
+    # Rescue synthesis ONLY when the final round timed out or ignored FINAL_SYNTHESIS_ONLY
     rescue_min_remaining = min(0.15, synthesis_reserve * 0.35)
-    if not draft_answer and final_round_timed_out and _remaining_seconds() > rescue_min_remaining:
+    if not draft_answer and (final_round_timed_out or final_round_needs_toolfree_rescue) and _remaining_seconds() > rescue_min_remaining:
         cancel_token.raise_if_cancelled()
         rescue_msgs = list(messages)
         _fold_budget_note(

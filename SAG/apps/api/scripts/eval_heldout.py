@@ -165,9 +165,12 @@ def _extract_record(
     input_tokens = int(telemetry.get("input_tokens") or telemetry.get("prompt_tokens") or 0)
     cached_tokens = int(telemetry.get("cached_tokens") or 0)
     cache_hit_ratio = (cached_tokens / input_tokens) if input_tokens > 0 else 0.0
+    rounds_cache = list(telemetry.get("round_cache_metrics") or [])
     llm_calls = int(
         telemetry.get("llm_calls")
+        or telemetry.get("agent_turns")
         or telemetry.get("llm_call_count")
+        or len(rounds_cache)
         or telemetry.get("synthesis_calls")
         or 0
     )

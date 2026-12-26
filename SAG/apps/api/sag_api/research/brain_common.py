@@ -494,7 +494,21 @@ def prune_stage7_flagged_lines(
         else:
             dropped_count += 1
 
-    rebuilt = re.sub(r"\n{3,}", "\n\n", "\n".join(new_lines)).strip()
+    # Strip orphaned empty markdown tables (header + |---| separator with 0 remaining data rows)
+    cleaned_lines: list[str] = []
+    i = 0
+    while i < len(new_lines):
+        cur = new_lines[i].strip()
+        nxt = new_lines[i + 1].strip() if (i + 1) < len(new_lines) else ""
+        if cur.startswith("|") and cur.endswith("|") and nxt.startswith("|") and re.fullmatch(r"[\|\s:\-]+", nxt):
+            after = new_lines[i + 2].strip() if (i + 2) < len(new_lines) else ""
+            if not (after.startswith("|") and after.endswith("|")):
+                i += 2
+                continue
+        cleaned_lines.append(new_lines[i])
+        i += 1
+
+    rebuilt = re.sub(r"\n{3,}", "\n\n", "\n".join(cleaned_lines)).strip()
     if not rebuilt:
         # Keep original text if pruning removed every line so the user never receives an empty response;
         # the Stage-7 warning banner remains attached by the caller.
