@@ -50,7 +50,9 @@ class _GreedyToolLoopModel:
         self.requests.append(request)
         rnd = len(self.requests)
         cached = 0 if rnd == 1 else int(1200 * 0.78)
-        if request.tools:
+        last_msg = str(request.messages[-1].content or "")
+        is_final_only = "FINAL_SYNTHESIS_ONLY" in last_msg
+        if request.tools and not is_final_only:
             yield ModelChunk(
                 tool_calls=(
                     ToolCall(
@@ -108,7 +110,9 @@ async def test_p6_hard_cap_4_llm_calls_and_per_round_cache_metrics(caplog: pytes
     # K7 hard cap: even on deep_4_6_steps with a greedy tool-calling model, total LLM calls <= 4!
     assert res.outcome.agent_turns == 4
     assert len(model.requests) == 4
-    assert len(model.requests[3].tools) == 0, "4th call MUST be tool-free synthesis"
+    assert len(model.requests[3].tools) == 8, "4th call MUST keep 8 tools invariant for KV prompt cache hit"
+    assert model.requests[3].metadata.get("enable_thinking") is False, "4th call disables thinking to prevent empty answer starvation"
+    assert "FINAL_SYNTHESIS_ONLY" in str(model.requests[3].messages[-1].content)
 
     # K6 prefix cache preservation: messages[0] identical across all 4 rounds
     sys_prompts = {r.messages[0].content for r in model.requests}
@@ -119,7 +123,7 @@ async def test_p6_hard_cap_4_llm_calls_and_per_round_cache_metrics(caplog: pytes
     assert len(metrics) == 4
     assert metrics[0]["round"] == 1 and metrics[0]["cached_tokens"] == 0
     assert metrics[1]["cached_tokens"] == 936 and metrics[1]["cache_hit_ratio"] == pytest.approx(0.78)
-    assert metrics[3]["tools_offered"] == 0
+    assert metrics[3]["tools_offered"] == 8
     assert any("sag.round_cache" in rec.message and "round=2" in rec.message for rec in caplog.records)
 
 

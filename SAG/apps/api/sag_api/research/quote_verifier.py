@@ -1867,28 +1867,57 @@ def verify_numeric_claims_against_evidence(
     seen_bad_trace_badges: set[str] = set()
 
     # Build audit segments while skipping fenced code blocks (``` ... ```) and propagating a lead-in
-    # line's `[NEWS-n]` / `[C#]` badge (ending with `:`) onto an immediately following `>` blockquote line.
+    # line's badges (`[CALC-n]`/`[SCEN-n]`/`[C#]`/`[NEWS-n]`) onto an immediately following `>` blockquote
+    # OR markdown table (`| ... |` data rows) when the row itself omits repeating the badge.
     audit_lines: list[str] = []
     in_code_fence = False
     pending_quote_badges: list[str] = []
+    pending_table_badges: list[str] = []
+    in_table_block = False
     for raw_ln in text.splitlines():
         st = raw_ln.strip()
         if st.startswith("```"):
             in_code_fence = not in_code_fence
             pending_quote_badges = []
+            pending_table_badges = []
+            in_table_block = False
             continue
-        if in_code_fence or not st:
+        if in_code_fence:
             continue
+        if not st:
+            in_table_block = False
+            continue
+        if st.startswith("|") and st.endswith("|"):
+            in_table_block = True
+            # Skip markdown separator rows like |---|---|
+            if re.fullmatch(r"[\|\s:\-]+", st):
+                continue
+            if pending_table_badges and not _ANY_EVIDENCE_BADGE_RE.search(st):
+                audit_lines.append(f"{st} {' '.join(pending_table_badges)}")
+            else:
+                audit_lines.append(st)
+            continue
+        if in_table_block:
+            in_table_block = False
+            pending_table_badges = []
         if st.startswith(">") and pending_quote_badges and not _ANY_EVIDENCE_BADGE_RE.search(st):
             audit_lines.append(f"{st} {' '.join(pending_quote_badges)}")
             continue
         audit_lines.append(st)
+        lead_news = [f"[{n.upper()}]" for n in _INLINE_NEWS_BADGE_RE.findall(st)]
+        lead_cids = [f"[{c}]" for c in _INLINE_CITATION_BADGE_RE.findall(st)]
+        lead_calcs = [f"[{c.upper()}]" for c in _INLINE_CALC_BADGE_RE.findall(st)]
+        lead_scens = [f"[{s.upper()}]" for s in _INLINE_SCEN_BADGE_RE.findall(st)]
+        lead_all = lead_calcs + lead_scens + lead_cids + lead_news
         if st.endswith(":"):
-            lead_news = [f"[{n.upper()}]" for n in _INLINE_NEWS_BADGE_RE.findall(st)]
-            lead_cids = [f"[{c}]" for c in _INLINE_CITATION_BADGE_RE.findall(st)]
             pending_quote_badges = lead_news or lead_cids
+            pending_table_badges = lead_all
+        elif st.startswith("#") and lead_all:
+            pending_quote_badges = []
+            pending_table_badges = lead_all
         else:
             pending_quote_badges = []
+            pending_table_badges = []
 
     segments = [
         seg.strip()

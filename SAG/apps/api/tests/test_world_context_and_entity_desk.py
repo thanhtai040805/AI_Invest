@@ -505,20 +505,46 @@ async def test_l3_external_news_pit_zero_leak_ssrf_and_calc_isolation(monkeypatc
     assert any("47,2" in c["claim_text"] for c in mixed_bad.unsupported_claims)
 
     # Commodity grade (62% Fe), fenced formula code block (x 100%), direct blockquote after `[NEWS-2]:`,
-    # AND inline lead-in `- **[NEWS-2] (2025-06-20):** *"Mức thuế tạm tính 18,5%"*`
+    # inline lead-in `- **[NEWS-2] (2025-06-20):**`, AND lead-in `[CALC-1]:` followed by markdown table rows!
     fp_guard = verify_numeric_claims_against_evidence(
         (
-            "| Quặng sắt 62% Fe (I0) | 625,5 |\n"
+            "Dữ liệu hàng hóa PIT ngày 25/12/2026 [CALC-1]:\n"
+            "| Chỉ tiêu | Giá (CNY/mt) | Biến động |\n"
+            "|---|---|---|\n"
+            "| Quặng sắt 62% Fe (I0) | 625,5 | -4,8% |\n"
             "Tin mới từ báo chí [NEWS-2]:\n"
             "> Mức thuế chống bán phá giá tạm tính 18,5%\n"
             "- **[NEWS-2] (2025-06-20, VnExpress):** *\"Mức thuế tạm tính 18,5% áp dụng cho lô hàng\"*\n"
             "```\nThay đổi % = (A / B) × 100%\n```\n"
         ),
         sections_by_cid={},
-        calculator_traces=[{"calc_id": "CALC-1", "ticker": "HPG", "inputs": {"i0": {"value": 625.5, "unit": "CNY/mt"}}, "result": 625.5}],
+        calculator_traces=[
+            {
+                "calc_id": "CALC-1",
+                "ticker": "HPG",
+                "inputs": {
+                    "i0": {"value": 625.5, "unit": "CNY/mt"},
+                    "i0_chg_1m_pct": {"value": -4.8, "unit": "%"},
+                },
+                "result": 625.5,
+            }
+        ],
         news_items=rctx.evidence.news_items,
     )
     assert fp_guard.unsupported_claims == []
+
+    # Pruning all data rows of a table MUST also remove its orphaned header/separator block!
+    from sag_api.research.brain_common import prune_stage7_flagged_lines
+
+    pruned_tbl, modified = prune_stage7_flagged_lines(
+        answer_text="### 1. Bảng\n| Chỉ tiêu | Giá trị |\n|---|---|\n| Sai số | 999,9% |\n\n### 2. Nhận định\nCòn lại nguyên vẹn.",
+        unsupported_claims=[{"claim_text": "999,9 %", "sentence_excerpt": "| Sai số | 999,9% |"}],
+        uncited_claims=[],
+        rejected_citations=[],
+    )
+    assert modified is True
+    assert "| Chỉ tiêu |" not in pruned_tbl
+    assert "Còn lại nguyên vẹn." in pruned_tbl
 
     calc_only = await run_calc_tool.execute(
         {
